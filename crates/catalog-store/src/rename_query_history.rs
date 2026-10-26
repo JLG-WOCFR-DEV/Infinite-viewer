@@ -102,7 +102,7 @@ impl CatalogStore {
         limit: usize,
     ) -> Result<SourceQueryRenameOperationsPage, CatalogError> {
         if query_id.is_nil()
-            || !(1..=super::MAX_USER_RENAME_OPERATION_PAGE_SIZE).contains(&limit)
+            || !(1..=super::rename::MAX_USER_RENAME_OPERATION_PAGE_SIZE).contains(&limit)
             || cursor.is_some_and(|cursor| {
                 cursor.query_id != query_id || cursor.created_at_ms < 0 || cursor.operation_id.is_nil()
             })
@@ -112,17 +112,17 @@ impl CatalogStore {
         ensure_owned_aggregates(&self.connection)?;
         let query = format!("{} WHERE operation.owner_kind = 'source_query' AND owner.query_id = ?1
           AND (?2 IS NULL OR operation.created_at_ms < ?2 OR (operation.created_at_ms = ?2 AND operation.operation_id < ?3))
-          ORDER BY operation.created_at_ms DESC, operation.operation_id DESC LIMIT ?4", super::USER_RENAME_OPERATION_BASE_QUERY);
+          ORDER BY operation.created_at_ms DESC, operation.operation_id DESC LIMIT ?4", super::rename::USER_RENAME_OPERATION_BASE_QUERY);
         let mut statement = self.connection.prepare(&query)?;
         let mut rows = statement.query(params![
             query_id,
             cursor.map(|cursor| cursor.created_at_ms),
             cursor.map(|cursor| cursor.operation_id),
-            super::sqlite_usize(limit + 1, "query rename history limit")?
+            super::storage::sqlite_usize(limit + 1, "query rename history limit")?
         ])?;
         let mut operations = Vec::with_capacity(limit + 1);
         while let Some(row) = rows.next()? {
-            operations.push(super::user_rename_operation_from_row(
+            operations.push(super::rename::user_rename_operation_from_row(
                 row,
                 HistoryScope::SourceQuery(query_id),
             )?);
@@ -177,13 +177,15 @@ impl CatalogStore {
         }
         let query = format!(
             "{} WHERE operation.owner_kind = 'source_query' AND owner.query_id = ?1 AND operation.operation_id = ?2",
-            super::USER_RENAME_OPERATION_BASE_QUERY
+            super::rename::USER_RENAME_OPERATION_BASE_QUERY
         );
         let mut statement = self.connection.prepare(&query)?;
         let mut rows = statement.query(params![query_id, operation_id])?;
         let result = rows
             .next()?
-            .map(|row| super::user_rename_operation_from_row(row, HistoryScope::SourceQuery(query_id)))
+            .map(|row| {
+                super::rename::user_rename_operation_from_row(row, HistoryScope::SourceQuery(query_id))
+            })
             .transpose()?;
         if rows.next()?.is_some() {
             return Err(CatalogError::MalformedRenameJournal);

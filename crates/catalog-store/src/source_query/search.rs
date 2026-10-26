@@ -55,7 +55,7 @@ impl CatalogStore {
             catalog_total: usize::try_from(catalog_total).map_err(|_| CatalogError::MalformedSourceQuery)?,
             items: Vec::new(),
         };
-        if let Some(fts_query) = super::super::fts_prefix_query(&page.query) {
+        if let Some(fts_query) = super::super::search::fts_prefix_query(&page.query) {
             // Materialize MATCH once: joining the unindexed FTS asset_id directly lets
             // SQLite rescan every matching document for each representative location.
             let total: i64 = tx.query_row(

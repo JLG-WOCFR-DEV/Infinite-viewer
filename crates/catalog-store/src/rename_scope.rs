@@ -40,7 +40,7 @@ pub fn decode_owner(
         ("source_query", Some(query_id), Some(revision)) if !query_id.is_nil() => {
             Ok(RenameOwner::SourceQuery(SourceQueryRenameContext {
                 query_id,
-                expected_revision: super::strict_u64(revision)?,
+                expected_revision: super::storage::strict_u64(revision)?,
             }))
         }
         _ => Err(CatalogError::MalformedRenameJournal),
@@ -89,7 +89,7 @@ pub fn prepare_owner(
             params![
                 operation.operation_id(),
                 context.query_id,
-                super::sqlite_integer(context.expected_revision, "rename query revision")?
+                super::storage::sqlite_integer(context.expected_revision, "rename query revision")?
             ],
         )?;
     }
@@ -115,7 +115,7 @@ fn validate_exact_inverse(
         [parent_id],
         |row| row.get(0),
     )?;
-    if super::strict_usize(count)? != operation.entries().len() {
+    if super::storage::strict_usize(count)? != operation.entries().len() {
         return Err(CatalogError::RenameUndoParentInvalid);
     }
     let mut statement = connection.prepare(
@@ -207,7 +207,7 @@ pub fn check_revision(
         )
         .optional()?
         .ok_or(CatalogError::SourceQueryNotFound(context.query_id))?;
-    let actual = super::strict_u64(revision)?;
+    let actual = super::storage::strict_u64(revision)?;
     if actual != context.expected_revision {
         return Err(CatalogError::SourceQueryRevisionConflict {
             query_id: context.query_id,

@@ -9,7 +9,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_SOURCE = (ROOT / "crates/cache-store/src/lib.rs").read_text(encoding="utf-8")
-CATALOG_SOURCE = (ROOT / "crates/catalog-store/src/lib.rs").read_text(encoding="utf-8")
+CATALOG_SOURCE = "\n".join(
+    path.read_text(encoding="utf-8") for path in sorted((ROOT / "crates/catalog-store/src").rglob("*.rs"))
+)
 PREVIEW_SOURCE = (ROOT / "apps/desktop/src-tauri/src/preview_cache.rs").read_text(encoding="utf-8")
 TAURI_SOURCE = (ROOT / "apps/desktop/src-tauri/src/lib.rs").read_text(encoding="utf-8")
 

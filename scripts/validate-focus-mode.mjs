@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { rolldown } from 'rolldown';
 
@@ -94,7 +94,12 @@ const host = await readFile(resolve('apps/desktop/src-tauri/src/viewport_host.rs
 const uiStore = await readFile(resolve('apps/desktop/src/stores/use-ui-store.ts'), 'utf8');
 const app = await readFile(resolve('apps/desktop/src/app.tsx'), 'utf8');
 const focusNavigation = await readFile(resolve('apps/desktop/src/hooks/use-focus-navigation.ts'), 'utf8');
-const catalog = await readFile(resolve('crates/catalog-store/src/lib.rs'), 'utf8');
+const catalogSources = (await readdir(resolve('crates/catalog-store/src'), { recursive: true }))
+  .filter((file) => file.endsWith('.rs'))
+  .sort();
+const catalog = (
+  await Promise.all(catalogSources.map((file) => readFile(resolve('crates/catalog-store/src', file), 'utf8')))
+).join('\n');
 
 assert(
   viewportContract.includes("Schema.Literal('grid', 'canvas', 'compare', 'focus')"),

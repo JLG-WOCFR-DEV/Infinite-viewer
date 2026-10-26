@@ -355,7 +355,7 @@ fn insert_node(
     tx.execute("INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![node.id,board,source.map(|s|s.0),source.map(|s|s.1),node.kind.storage(),rect.x,rect.y,rect.width,rect.height,now])?;
     write_state(tx, board, node, now)?;
     if let Some((_, location)) = source {
-        super::record_board_node_source(tx, node.id, location)?;
+        super::schema::record_board_node_source(tx, node.id, location)?;
     }
     Ok(())
 }

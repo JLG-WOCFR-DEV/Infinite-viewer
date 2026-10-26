@@ -1,5 +1,37 @@
-use super::{CURRENT_SCHEMA_VERSION, CatalogError, CatalogStore, CatalogStoreConfig, apply_migrations};
+use super::{
+    CatalogError, CatalogStore, CatalogStoreConfig, schema::CURRENT_SCHEMA_VERSION, schema::MIGRATIONS,
+    schema::MigrationStep, schema::apply_migrations,
+};
 use rusqlite::Connection;
+
+#[test]
+fn the_migration_table_applies_every_script_once_in_version_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files = std::fs::read_dir(&directory)?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
+    files.retain(|name| {
+        std::path::Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == "sql")
+    });
+    files.sort();
+    let versions: Vec<i64> = MIGRATIONS.iter().map(|migration| migration.version).collect();
+    assert_eq!(versions, (1..=CURRENT_SCHEMA_VERSION).collect::<Vec<_>>());
+    assert_eq!(files.len(), MIGRATIONS.len());
+    for (migration, file) in MIGRATIONS.iter().zip(&files) {
+        assert!(file.starts_with(&format!("{:04}_", migration.version)), "{file}");
+        match migration.step {
+            MigrationStep::Script(sql) | MigrationStep::Fts5Script(sql) => {
+                assert_eq!(sql, std::fs::read_to_string(directory.join(file))?, "{file}");
+            }
+            // The two Rust steps run their own script inside a checked transaction.
+            MigrationStep::NativePaths | MigrationStep::SnapshotStaging => {}
+        }
+    }
+    Ok(())
+}
 
 fn assert_future_catalogue_unchanged(
     enable_fts5: bool,

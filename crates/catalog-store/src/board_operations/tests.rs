@@ -694,28 +694,28 @@ fn concurrent_writers_reject_stale_revision_without_partial_history() -> TestRes
 fn migration_23_rolls_back_then_preserves_schema_22_documents_nodes_and_source_evidence() -> TestResult {
     let folder = tempfile::tempdir()?;
     let config = CatalogStoreConfig::local_default(folder.path().join("catalog.sqlite3"));
-    let mut store = crate::open_v22_fixture(&config)?;
+    let mut store = crate::schema::open_fixture_at(&config, 22)?;
     let (asset, location) = source(&store, folder.path())?;
     let board = Uuid::new_v4();
     let node = Uuid::new_v4();
     store.connection.execute("INSERT INTO boards(id,name,document_kind,revision,camera_x,camera_y,camera_log2_zoom,created_at,updated_at) VALUES (?1,'Existing','moodboard',7,12,24,1.5,1,2)",[board])?;
     store.connection.execute("INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,rotation_degrees,z_order,payload_json,updated_at) VALUES (?1,?2,?3,?4,'asset',10,20,320,160,15,4,'{\"kept\":true}',2)",params![node,board,asset,location])?;
     let tx = store.connection.transaction()?;
-    crate::record_board_node_source(&tx, node, location)?;
+    crate::schema::record_board_node_source(&tx, node, location)?;
     tx.commit()?;
     let before = store.board_document(board)?;
     let faulty = format!(
         "{}\nSELECT missing_column FROM boards;",
         include_str!("../../migrations/0023_board_operations.sql")
     );
-    assert!(crate::apply_migration(&mut store.connection, 23, &faulty).is_err());
+    assert!(crate::schema::apply_migration(&mut store.connection, 23, &faulty).is_err());
     assert_eq!(store.schema_version()?, 22);
     let columns:i64=store.connection.query_row("SELECT COUNT(*) FROM pragma_table_info('board_nodes') WHERE name IN ('present','instance_crop_json')",[],|r|r.get(0))?;
     assert_eq!(columns, 0);
     assert_eq!(store.board_document(board)?, before);
     drop(store);
     let mut store = CatalogStore::open(&config)?;
-    assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
     assert_eq!(store.board_document(board)?, before);
     assert_eq!(
         store.board_history_status(board)?,

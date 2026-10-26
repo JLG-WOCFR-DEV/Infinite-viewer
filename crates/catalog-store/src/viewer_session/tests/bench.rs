@@ -1,6 +1,30 @@
 use super::*;
 use std::{path::PathBuf, time::Instant};
 
+/// Files whose bytes the report hashes for provenance.
+const PROVENANCE_SOURCES: &[&str] = &[
+    "crates/catalog-store/src/viewer_session.rs",
+    "crates/catalog-store/src/viewer_session/tests.rs",
+    "crates/catalog-store/src/viewer_session/tests/bench.rs",
+    "crates/catalog-store/src/lib.rs",
+    "crates/catalog-store/src/assets.rs",
+    "crates/catalog-store/src/canvas.rs",
+    "crates/catalog-store/src/browse.rs",
+    "crates/catalog-store/src/cache.rs",
+    "crates/catalog-store/src/collections.rs",
+    "crates/catalog-store/src/file_type.rs",
+    "crates/catalog-store/src/geometry.rs",
+    "crates/catalog-store/src/rename.rs",
+    "crates/catalog-store/src/scan.rs",
+    "crates/catalog-store/src/schema.rs",
+    "crates/catalog-store/src/search.rs",
+    "crates/catalog-store/src/storage.rs",
+    "crates/catalog-store/src/board_selection.rs",
+    "crates/catalog-store/src/board_operations.rs",
+    "crates/catalog-store/migrations/0028_viewer_session.sql",
+    "Cargo.lock",
+];
+
 fn statistics(name: &str, samples: &[f64], duration: f64) -> serde_json::Value {
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -173,18 +197,8 @@ fn optimized_viewer_session_report() -> TestResult {
             }
         }
     }
-    let files = [
-        "crates/catalog-store/src/viewer_session.rs",
-        "crates/catalog-store/src/viewer_session/tests.rs",
-        "crates/catalog-store/src/viewer_session/tests/bench.rs",
-        "crates/catalog-store/src/lib.rs",
-        "crates/catalog-store/src/board_selection.rs",
-        "crates/catalog-store/src/board_operations.rs",
-        "crates/catalog-store/migrations/0028_viewer_session.sql",
-        "Cargo.lock",
-    ];
     let mut fingerprint = Sha256::new();
-    for file in files {
+    for file in PROVENANCE_SOURCES {
         fingerprint.update(file.as_bytes());
         fingerprint.update(std::fs::read(root.join(file))?);
     }
@@ -200,7 +214,7 @@ fn optimized_viewer_session_report() -> TestResult {
         return Err("missing git provenance".into());
     }
     let report = serde_json::json!({"benchmark":"viewer-session-catalogue","releaseBuild":true,"gitSha":String::from_utf8(git.stdout)?.trim(),
-        "gitDirty":!dirty.stdout.is_empty(),"machine":machine,"sourceFiles":files,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),
+        "gitDirty":!dirty.stdout.is_empty(),"machine":machine,"sourceFiles":PROVENANCE_SOURCES,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),
         "scenarios":scenarios,"hostWorkloadsControlled":false,"existingBudgetChanged":false,
         "scope":"Synthetic local WAL catalogue: first 36 scenarios use warm repeated operations; two explicitly named cold scenarios include fresh connection open; existing snapshot and SaveCamera controls on the same corpus. Checkpoint includes reservation, envelope construction, revision read, selection validation and commit. Full restore includes metadata decoding, canonical selection normalization and document read. No native IPC, renderer, gesture-idle scheduling or full application restart. No prior session implementation; controls isolate existing costs, not equivalent end-to-end behavior."});
     std::fs::write(output, serde_json::to_string_pretty(&report)? + "\n")?;

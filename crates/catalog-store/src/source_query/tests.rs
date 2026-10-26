@@ -61,7 +61,7 @@ fn reversible_file_action_keeps_distinct_copies_and_stable_overlap_bindings() ->
     {
         let transaction = store.connection.transaction()?;
         assert_eq!(
-            crate::reconcile_stale_locations_in_transaction(&transaction, roots[0], Uuid::new_v4(), 3)?,
+            crate::scan::reconcile_stale_locations_in_transaction(&transaction, roots[0], Uuid::new_v4(), 3)?,
             0
         );
         transaction.commit()?;
@@ -123,7 +123,7 @@ fn schema_20_rename_ownership_rolls_back_and_preserves_legacy_journal()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let config = CatalogStoreConfig::local_default(directory.path().join("catalog.sqlite3"));
-    let mut store = crate::open_v21_fixture(&config)?;
+    let mut store = crate::schema::open_fixture_at(&config, 21)?;
     // A scanned real file supplies exact legacy location and filesystem evidence.
     image::ImageBuffer::from_pixel(7, 5, image::Rgba([11_u8, 23, 37, 255]))
         .save(directory.path().join("before.png"))?;
@@ -138,7 +138,7 @@ fn schema_20_rename_ownership_rolls_back_and_preserves_legacy_journal()
         "{}\nSELECT missing_column FROM roots;",
         include_str!("../../migrations/0020_rename_source_ownership.sql")
     );
-    assert!(crate::apply_migration(&mut store.connection, 20, &faulty).is_err());
+    assert!(crate::schema::apply_migration(&mut store.connection, 20, &faulty).is_err());
     assert_eq!(store.schema_version()?, 19);
     let tables: i64 = store.connection.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rename_entry_roots'",
@@ -191,7 +191,7 @@ fn schema_19_availability_rolls_back_and_reopens_without_changing_location_ident
         "{}\nSELECT missing_column FROM roots;",
         include_str!("../../migrations/0019_file_location_availability.sql")
     );
-    assert!(crate::apply_migration(&mut store.connection, 19, &faulty).is_err());
+    assert!(crate::schema::apply_migration(&mut store.connection, 19, &faulty).is_err());
     assert_eq!(
         store.connection.query_row(
             "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
@@ -202,7 +202,7 @@ fn schema_19_availability_rolls_back_and_reopens_without_changing_location_ident
     );
     drop(store);
     let mut reopened = CatalogStore::open(&config)?;
-    assert_eq!(reopened.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
     let after = page(&mut reopened, query.query_id)?;
     assert_eq!(after.items, before.items);
     reopened.set_file_location_missing(asset_id, location, true, 4)?;
@@ -249,7 +249,7 @@ fn schema_17_selection_is_backfilled_without_changing_choices() -> Result<(), Ca
         "{}\nSELECT missing_column FROM roots;",
         include_str!("../../migrations/0018_source_selection_state.sql")
     );
-    assert!(super::super::apply_migration(&mut store.connection, 18, &faulty).is_err());
+    assert!(super::super::schema::apply_migration(&mut store.connection, 18, &faulty).is_err());
     assert!(store.source_selection_initialized().is_err());
     assert_eq!(store.chosen_sources()?, choices);
     drop(store);
@@ -1015,6 +1015,18 @@ fn optimized_source_query_layout_report() -> Result<(), Box<dyn std::error::Erro
     let mut fingerprint = Sha256::new();
     for relative in [
         "crates/catalog-store/src/lib.rs",
+        "crates/catalog-store/src/assets.rs",
+        "crates/catalog-store/src/canvas.rs",
+        "crates/catalog-store/src/browse.rs",
+        "crates/catalog-store/src/cache.rs",
+        "crates/catalog-store/src/collections.rs",
+        "crates/catalog-store/src/file_type.rs",
+        "crates/catalog-store/src/geometry.rs",
+        "crates/catalog-store/src/rename.rs",
+        "crates/catalog-store/src/scan.rs",
+        "crates/catalog-store/src/schema.rs",
+        "crates/catalog-store/src/search.rs",
+        "crates/catalog-store/src/storage.rs",
         "crates/catalog-store/src/source_query.rs",
         "crates/catalog-store/src/source_query/tests.rs",
         "apps/desktop/src-tauri/src/viewport_catalog.rs",
@@ -1035,9 +1047,9 @@ fn optimized_source_query_layout_report() -> Result<(), Box<dyn std::error::Erro
 }
 
 fn folder_candidate(path: &Path) -> Result<SourceFolderCandidate, CatalogError> {
-    let file_id_key = match crate::probe_path(path).map_err(std::io::Error::other)? {
-        crate::NativeFileIdProbe::Supported(key) => Some(key),
-        crate::NativeFileIdProbe::Unsupported(_) => None,
+    let file_id_key = match atlas_native_file_id::probe_path(path).map_err(std::io::Error::other)? {
+        atlas_native_file_id::NativeFileIdProbe::Supported(key) => Some(key),
+        atlas_native_file_id::NativeFileIdProbe::Unsupported(_) => None,
     };
     Ok(SourceFolderCandidate {
         provisional_root_id: Uuid::new_v4(),
@@ -1932,6 +1944,18 @@ fn optimized_source_search_report() -> Result<(), Box<dyn std::error::Error>> {
     }
     let source_files = [
         "crates/catalog-store/src/lib.rs",
+        "crates/catalog-store/src/assets.rs",
+        "crates/catalog-store/src/canvas.rs",
+        "crates/catalog-store/src/browse.rs",
+        "crates/catalog-store/src/cache.rs",
+        "crates/catalog-store/src/collections.rs",
+        "crates/catalog-store/src/file_type.rs",
+        "crates/catalog-store/src/geometry.rs",
+        "crates/catalog-store/src/rename.rs",
+        "crates/catalog-store/src/scan.rs",
+        "crates/catalog-store/src/schema.rs",
+        "crates/catalog-store/src/search.rs",
+        "crates/catalog-store/src/storage.rs",
         "crates/catalog-store/src/source_query.rs",
         "crates/catalog-store/src/source_query/search.rs",
         "crates/catalog-store/src/source_query/tests.rs",
@@ -2051,6 +2075,18 @@ fn optimized_source_selection_report() -> Result<(), Box<dyn std::error::Error>>
     }
     let files = [
         "crates/catalog-store/src/lib.rs",
+        "crates/catalog-store/src/assets.rs",
+        "crates/catalog-store/src/canvas.rs",
+        "crates/catalog-store/src/browse.rs",
+        "crates/catalog-store/src/cache.rs",
+        "crates/catalog-store/src/collections.rs",
+        "crates/catalog-store/src/file_type.rs",
+        "crates/catalog-store/src/geometry.rs",
+        "crates/catalog-store/src/rename.rs",
+        "crates/catalog-store/src/scan.rs",
+        "crates/catalog-store/src/schema.rs",
+        "crates/catalog-store/src/search.rs",
+        "crates/catalog-store/src/storage.rs",
         "crates/catalog-store/src/source_query.rs",
         "crates/catalog-store/src/source_query/selection.rs",
         "crates/catalog-store/src/source_query/tests.rs",

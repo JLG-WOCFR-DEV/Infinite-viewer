@@ -7,8 +7,9 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, CatalogError, CatalogStore, FTS5_MIGRATION_VERSION,
-    configure_connection, current_schema_version, migrations_are_complete, viewer_session,
+    CatalogError, CatalogStore, schema::BUSY_TIMEOUT, schema::CURRENT_SCHEMA_VERSION,
+    schema::FTS5_MIGRATION_VERSION, schema::configure_connection, schema::current_schema_version,
+    schema::migrations_are_complete, viewer_session,
 };
 
 impl CatalogStore {

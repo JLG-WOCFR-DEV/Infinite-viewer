@@ -1,5 +1,30 @@
 use super::*;
 use crate::{BoardNodeId, BoardNodeMutation, BoardTransform, CanvasRect};
+
+/// Files whose bytes the report hashes for provenance.
+const PROVENANCE_SOURCES: &[&str] = &[
+    "crates/catalog-store/src/lib.rs",
+    "crates/catalog-store/src/assets.rs",
+    "crates/catalog-store/src/canvas.rs",
+    "crates/catalog-store/src/browse.rs",
+    "crates/catalog-store/src/cache.rs",
+    "crates/catalog-store/src/collections.rs",
+    "crates/catalog-store/src/file_type.rs",
+    "crates/catalog-store/src/geometry.rs",
+    "crates/catalog-store/src/rename.rs",
+    "crates/catalog-store/src/scan.rs",
+    "crates/catalog-store/src/schema.rs",
+    "crates/catalog-store/src/search.rs",
+    "crates/catalog-store/src/storage.rs",
+    "crates/catalog-store/src/board_documents.rs",
+    "crates/catalog-store/src/board_operations.rs",
+    "crates/catalog-store/src/board_node_operations.rs",
+    "crates/catalog-store/src/board_operations/bench.rs",
+    "crates/catalog-store/migrations/0023_board_operations.sql",
+    "crates/catalog-store/src/board_spatial.rs",
+    "crates/catalog-store/migrations/0024_board_spatial_index.sql",
+    "Cargo.lock",
+];
 #[test]
 #[ignore = "optimized bounded document operations; explicit output and machine required"]
 fn optimized_board_operations_report() -> Result<(), Box<dyn std::error::Error>> {
@@ -106,19 +131,8 @@ fn optimized_board_operations_report() -> Result<(), Box<dyn std::error::Error>>
             scenarios.push(serde_json::json!({"name":format!("{operation}-{count}"),"nodeCount":count,"p50Ms":p(50),"p95Ms":p(95),"p99Ms":p(99),"maxMs":samples.last(),"sampleCount":samples.len(),"durationMs":duration,"scope":"warmed in-memory SQLite metadata through production operation APIs; no source image bytes, disk durability, IPC, GPU or frame measurement"}));
         }
     }
-    let source_files = [
-        "crates/catalog-store/src/lib.rs",
-        "crates/catalog-store/src/board_documents.rs",
-        "crates/catalog-store/src/board_operations.rs",
-        "crates/catalog-store/src/board_node_operations.rs",
-        "crates/catalog-store/src/board_operations/bench.rs",
-        "crates/catalog-store/migrations/0023_board_operations.sql",
-        "crates/catalog-store/src/board_spatial.rs",
-        "crates/catalog-store/migrations/0024_board_spatial_index.sql",
-        "Cargo.lock",
-    ];
     let mut fingerprint = Sha256::new();
-    for path in source_files {
+    for path in PROVENANCE_SOURCES {
         fingerprint.update(path.as_bytes());
         fingerprint.update(std::fs::read(workspace.join(path))?);
     }
@@ -129,7 +143,7 @@ fn optimized_board_operations_report() -> Result<(), Box<dyn std::error::Error>>
     if !git.status.success() {
         return Err("missing SHA".into());
     }
-    let report = serde_json::json!({"schemaVersion":1,"benchmark":"bounded-board-operations","releaseBuild":true,"gitSha":String::from_utf8(git.stdout)?.trim(),"gitDirty":true,"sourceFiles":source_files,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),"machine":machine,"hostWorkloadsControlled":false,"generatedAtUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),"scenarios":scenarios,"qualification":"new document command API with no comparable historical implementation; existing budgets unchanged; renderer/native and disk durability qualification remain separate"});
+    let report = serde_json::json!({"schemaVersion":1,"benchmark":"bounded-board-operations","releaseBuild":true,"gitSha":String::from_utf8(git.stdout)?.trim(),"gitDirty":true,"sourceFiles":PROVENANCE_SOURCES,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),"machine":machine,"hostWorkloadsControlled":false,"generatedAtUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),"scenarios":scenarios,"qualification":"new document command API with no comparable historical implementation; existing budgets unchanged; renderer/native and disk durability qualification remain separate"});
     std::fs::write(output, serde_json::to_string_pretty(&report)? + "\n")?;
     Ok(())
 }

@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def require(path: str, snippets: list[str]) -> None:
-    source = (ROOT / path).read_text(encoding="utf-8")
+    target = ROOT / path
+    files = sorted(target.rglob("*.rs")) if target.is_dir() else [target]
+    source = "\n".join(file.read_text(encoding="utf-8") for file in files)
     missing = [snippet for snippet in snippets if snippet not in source]
     if missing:
         raise SystemExit(f"{path}: missing batch mutation contracts: {missing}")
@@ -81,7 +83,7 @@ def main() -> None:
         ],
     )
     require(
-        "crates/catalog-store/src/lib.rs",
+        "crates/catalog-store/src",
         [
             "pub fn update_asset_classifications(",
             "pub fn rotate_assets(",

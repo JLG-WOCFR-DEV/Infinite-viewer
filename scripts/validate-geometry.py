@@ -290,7 +290,9 @@ def validate_straighten_fit() -> None:
 def validate_source_contracts() -> None:
     geometry = (ROOT / "crates/geometry-core/src/lib.rs").read_text(encoding="utf-8")
     shader = (ROOT / "crates/renderer-wgpu/src/shaders/synthetic.wgsl").read_text(encoding="utf-8")
-    catalog = (ROOT / "crates/catalog-store/src/lib.rs").read_text(encoding="utf-8")
+    catalog = "\n".join(
+        path.read_text(encoding="utf-8") for path in sorted((ROOT / "crates/catalog-store/src").rglob("*.rs"))
+    )
 
     for symbol in (
         "CropHandle",

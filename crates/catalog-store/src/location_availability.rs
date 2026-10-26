@@ -62,7 +62,7 @@ pub fn set_missing_in_transaction(
                WHERE locations.path_key_verified = 1 AND roots.path_key_verified = 1
                  AND atlas_query_absolute_path(roots.path_key, locations.relative_path_key) = ?1
              ) AND file_action_missing != ?2",
-        params![absolute_key, super::bool_as_integer(missing)],
+        params![absolute_key, super::storage::bool_as_integer(missing)],
     )?;
     for id in affected {
         tx.execute(

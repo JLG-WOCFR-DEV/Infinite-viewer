@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::{
     BrowseAssetRecord, BrowseClassificationFilter, BrowseLayoutAsset, BrowseSort, BrowseSortDirection,
-    BrowseSortField, CatalogError, CatalogStore, StoredBrowseAsset, sqlite_integer, sqlite_usize,
-    stored_browse_asset_from_row,
+    BrowseSortField, CatalogError, CatalogStore, browse::StoredBrowseAsset,
+    browse::stored_browse_asset_from_row, storage::sqlite_integer, storage::sqlite_usize,
 };
 
 pub const MAX_CHOSEN_SOURCES: usize = 24;
@@ -321,7 +321,7 @@ impl CatalogStore {
         let sources = folders
             .iter()
             .map(|folder| {
-                super::resolve_scan_root_in_transaction(
+                super::scan::resolve_scan_root_in_transaction(
                     &tx,
                     folder.provisional_root_id,
                     &folder.path_key,

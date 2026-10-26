@@ -285,7 +285,7 @@ fn complete_pagination_does_not_drop_or_duplicate_overlapping_nodes() -> TestRes
 fn actual_schema_23_migration_rolls_back_then_backfills_and_reopens() -> TestResult {
     let temp = tempfile::tempdir()?;
     let config = CatalogStoreConfig::local_default(temp.path().join("catalog.sqlite3"));
-    let mut store = crate::open_v23_fixture(&config)?;
+    let mut store = crate::schema::open_fixture_at(&config, 23)?;
     assert_eq!(store.schema_version()?, 23);
     let board = document(&mut store)?;
     let id = note(&mut store, board, transform(-800.0, 700.0, 30.0, 40.0, 20.0)?)?;
@@ -301,7 +301,7 @@ fn actual_schema_23_migration_rolls_back_then_backfills_and_reopens() -> TestRes
         "{}\nSELECT * FROM intentional_missing_table;",
         include_str!("../../migrations/0024_board_spatial_index.sql")
     );
-    assert!(crate::apply_migration(&mut store.connection, 24, &faulty).is_err());
+    assert!(crate::schema::apply_migration(&mut store.connection, 24, &faulty).is_err());
     assert_eq!(store.schema_version()?, 23);
     assert_eq!(
         store.connection.query_row(
@@ -313,7 +313,7 @@ fn actual_schema_23_migration_rolls_back_then_backfills_and_reopens() -> TestRes
     );
     drop(store);
     let mut store = CatalogStore::open(&config)?;
-    assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
     let page = store.board_spatial_page(board, 3, bounds(-1_000.0, 600.0, -600.0, 900.0), None, 256)?;
     assert_eq!(page.nodes[0].id, id);
     assert_eq!(

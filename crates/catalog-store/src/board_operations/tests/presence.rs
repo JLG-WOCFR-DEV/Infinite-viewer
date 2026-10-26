@@ -276,7 +276,7 @@ fn presence_history_migration_preserves_schema_26_nodes_receipts_and_legacy_hist
     let nodes = store.board_nodes_page(board, None, 256)?.nodes;
     drop(store);
     let mut store = CatalogStore::open(&config)?;
-    assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
     assert_eq!(persistent_state(&store)?, state);
     apply(&mut store, board, &BoardCommand::Undo)?;
     assert!(store.board_nodes_page(board, None, 256)?.nodes.is_empty());

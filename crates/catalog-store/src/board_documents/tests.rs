@@ -244,8 +244,8 @@ fn legacy_adapter_keeps_stable_occurrence_and_does_not_join_named_duplicates() -
 fn migration_preserves_all_node_fields_and_rolls_back_as_a_unit() -> TestResult {
     let folder = tempfile::tempdir()?;
     let mut connection = Connection::open_in_memory()?;
-    crate::configure_connection(&connection, false)?;
-    crate::apply_migrations_before_moodboard(&mut connection, false, &mut |_| Ok(()))?;
+    crate::schema::configure_connection(&connection, false)?;
+    crate::schema::apply_migrations_through(&mut connection, false, 21, &mut |_| Ok(()))?;
     let mut store = CatalogStore {
         connection,
         fts5_enabled: false,
@@ -268,7 +268,7 @@ fn migration_preserves_all_node_fields_and_rolls_back_as_a_unit() -> TestResult 
         "{}\nSELECT missing_column FROM roots;",
         include_str!("../../migrations/0022_moodboard_documents.sql")
     );
-    assert!(crate::apply_migration(&mut store.connection, 22, &faulty).is_err());
+    assert!(crate::schema::apply_migration(&mut store.connection, 22, &faulty).is_err());
     assert_eq!(store.schema_version()?, 21);
     assert_eq!(snapshot(&store)?, before);
     let old_index: bool = store.connection.query_row(
@@ -277,7 +277,7 @@ fn migration_preserves_all_node_fields_and_rolls_back_as_a_unit() -> TestResult 
         |r| r.get(0),
     )?;
     assert!(old_index);
-    crate::apply_migration(
+    crate::schema::apply_migration(
         &mut store.connection,
         22,
         include_str!("../../migrations/0022_moodboard_documents.sql"),
@@ -320,7 +320,7 @@ fn schemas_16_17_18_upgrade_with_identical_legacy_canvas_and_classification() ->
             ),
         ] {
             if migration <= version {
-                crate::apply_migration(&mut connection, migration, sql)?;
+                crate::schema::apply_migration(&mut connection, migration, sql)?;
             }
         }
         let mut store = CatalogStore {
@@ -357,7 +357,11 @@ fn schemas_16_17_18_upgrade_with_identical_legacy_canvas_and_classification() ->
         let key = crate::NativePathKey::from_relative_path(Path::new("image.png"))?;
         store.connection.execute("INSERT INTO asset_locations(location_id,asset_id,root_id,relative_path,relative_path_key,relative_path_display,path_key_verified,byte_size,modified_at,last_seen_at,asset_id_search) VALUES (?1,?2,?3,'image.png',?4,'image.png',1,100,1,1,?5)",params![location,asset,root,key.as_blob(),asset.to_string()])?;
         store.connection.execute("INSERT INTO asset_metadata(asset_id,namespace,key,value_json) VALUES (?1,'user','note',json_quote('Preserved note'))",[asset])?;
-        store.save_geometry_edit(asset, &crate::GeometryEdit::default().rotate_clockwise(), 2)?;
+        store.save_geometry_edit(
+            asset,
+            &atlas_geometry_core::GeometryEdit::default().rotate_clockwise(),
+            2,
+        )?;
         store.connection.execute("INSERT INTO boards(id,name,root_id,is_default,created_at,updated_at) VALUES (?1,'Canvas',?2,1,1,2)",params![board,root])?;
         store.connection.execute("INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,updated_at) VALUES (?1,?2,?3,?4,'asset',10,20,320,160,2)",params![node,board,asset,location])?;
         assert_eq!(store.schema_version()?, version);
@@ -368,7 +372,7 @@ fn schemas_16_17_18_upgrade_with_identical_legacy_canvas_and_classification() ->
             enable_wal: false,
             enable_fts5: false,
         })?;
-        assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+        assert_eq!(store.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
         assert_eq!(store.list_browse_assets(root, 0, 10)?, before);
         assert_eq!(store.asset_note(asset)?.as_deref(), Some("Preserved note"));
         let mapped: Uuid = store.connection.query_row(
@@ -480,7 +484,7 @@ fn migration_crash_child() -> TestResult {
         std::env::var_os("INFINITE_VIEWER_BOARD_CRASH_DATABASE").ok_or("missing owned database")?;
     let barrier = std::env::var_os("INFINITE_VIEWER_BOARD_CRASH_BARRIER").ok_or("missing owned barrier")?;
     let mut connection = Connection::open(database)?;
-    crate::configure_connection(&connection, true)?;
+    crate::schema::configure_connection(&connection, true)?;
     connection.create_scalar_function(
         "board_crash_barrier",
         0,
@@ -497,7 +501,7 @@ fn migration_crash_child() -> TestResult {
         "{}\nSELECT board_crash_barrier();",
         include_str!("../../migrations/0022_moodboard_documents.sql")
     );
-    crate::apply_migration(&mut connection, 22, &interrupted)?;
+    crate::schema::apply_migration(&mut connection, 22, &interrupted)?;
     Err("child escaped the controlled crash barrier".into())
 }
 
@@ -507,7 +511,7 @@ fn killed_migration_rolls_back_on_disk_and_reopens_safely() -> TestResult {
     use std::time::{Duration, Instant};
     let folder = tempfile::tempdir()?;
     let config = CatalogStoreConfig::local_default(folder.path().join("catalog.sqlite3"));
-    let store = crate::open_v21_fixture(&config)?;
+    let store = crate::schema::open_fixture_at(&config, 21)?;
     let (root, asset, location) = source(&store, &folder.path().join("source"))?;
     let board = Uuid::new_v4();
     let node = Uuid::new_v4();
@@ -552,7 +556,7 @@ fn killed_migration_rolls_back_on_disk_and_reopens_safely() -> TestResult {
         assert_eq!(status.signal(), Some(9));
     }
     let connection = Connection::open(&config.database_path)?;
-    crate::configure_connection(&connection, true)?;
+    crate::schema::configure_connection(&connection, true)?;
     let version: i64 =
         connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))?;
     assert_eq!(version, 21);
@@ -568,7 +572,7 @@ fn killed_migration_rolls_back_on_disk_and_reopens_safely() -> TestResult {
     assert_eq!(retained, (node, "{\"retained\":true}".into()));
     drop(connection);
     let store = CatalogStore::open(&config)?;
-    assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
     let layout = store.list_browse_layout(root, None, &BrowseClassificationFilter::default())?;
     assert_eq!(layout.len(), 1);
     assert_eq!(layout[0].canvas_rect, Some(rect()?));

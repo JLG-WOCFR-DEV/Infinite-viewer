@@ -3,6 +3,37 @@ use crate::{BoardCommand, BoardSelectionToken, CatalogStore};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+/// Files whose bytes the report hashes for provenance.
+const PROVENANCE_SOURCES: &[&str] = &[
+    "crates/catalog-store/src/lib.rs",
+    "crates/catalog-store/src/assets.rs",
+    "crates/catalog-store/src/canvas.rs",
+    "crates/catalog-store/src/browse.rs",
+    "crates/catalog-store/src/cache.rs",
+    "crates/catalog-store/src/collections.rs",
+    "crates/catalog-store/src/file_type.rs",
+    "crates/catalog-store/src/geometry.rs",
+    "crates/catalog-store/src/rename.rs",
+    "crates/catalog-store/src/scan.rs",
+    "crates/catalog-store/src/schema.rs",
+    "crates/catalog-store/src/search.rs",
+    "crates/catalog-store/src/storage.rs",
+    "crates/catalog-store/src/board_scale.rs",
+    "crates/catalog-store/src/board_scale/size_step_bench.rs",
+    "crates/catalog-store/src/board_operations.rs",
+    "crates/catalog-store/src/board_selection.rs",
+    "crates/catalog-store/src/board_translation.rs",
+    "crates/catalog-store/migrations/0026_board_size_history.sql",
+    "apps/desktop/src-tauri/src/viewport-board-scale.rs",
+    "apps/desktop/src-tauri/src/viewport-board-gesture.rs",
+    "apps/desktop/src-tauri/src/viewport-board.rs",
+    "apps/desktop/src-tauri/src/lib.rs",
+    "apps/desktop/src-tauri/src/viewport_host.rs",
+    "apps/desktop/src-tauri/src/viewport_host/board.rs",
+    "apps/desktop/src-tauri/src/viewport_host/board-gesture.rs",
+    "Cargo.lock",
+];
 #[test]
 #[ignore = "optimized size-step catalogue report; explicit output and machine required"]
 fn optimized_board_size_step_report() -> Result<(), Box<dyn std::error::Error>> {
@@ -104,25 +135,8 @@ fn optimized_board_size_step_report() -> Result<(), Box<dyn std::error::Error>> 
             scenarios.push(serde_json::json!({"name":format!("size-step-{name}-{count}"),"nodeCount":count,"p50Ms":p(50),"p95Ms":p(95),"p99Ms":p(99),"maxMs":samples.last(),"sampleCount":samples.len(),"durationMs":duration,"scope":"production catalogue selection/eligible-membership preparation, guarded resize transaction, header and authoritative selection metadata in memory; excludes durable disk, native host locks/preview, IPC, GPU and frames"}));
         }
     }
-    let files = [
-        "crates/catalog-store/src/lib.rs",
-        "crates/catalog-store/src/board_scale.rs",
-        "crates/catalog-store/src/board_scale/size_step_bench.rs",
-        "crates/catalog-store/src/board_operations.rs",
-        "crates/catalog-store/src/board_selection.rs",
-        "crates/catalog-store/src/board_translation.rs",
-        "crates/catalog-store/migrations/0026_board_size_history.sql",
-        "apps/desktop/src-tauri/src/viewport-board-scale.rs",
-        "apps/desktop/src-tauri/src/viewport-board-gesture.rs",
-        "apps/desktop/src-tauri/src/viewport-board.rs",
-        "apps/desktop/src-tauri/src/lib.rs",
-        "apps/desktop/src-tauri/src/viewport_host.rs",
-        "apps/desktop/src-tauri/src/viewport_host/board.rs",
-        "apps/desktop/src-tauri/src/viewport_host/board-gesture.rs",
-        "Cargo.lock",
-    ];
     let mut fp = Sha256::new();
-    for file in files {
+    for file in PROVENANCE_SOURCES {
         fp.update(file.as_bytes());
         fp.update(std::fs::read(root.join(file))?);
     }
@@ -133,7 +147,7 @@ fn optimized_board_size_step_report() -> Result<(), Box<dyn std::error::Error>> 
     if !git.status.success() {
         return Err("git provenance unavailable".into());
     }
-    let report = serde_json::json!({"schemaVersion":1,"benchmark":"native-size-step-catalogue","releaseBuild":true,"machine":machine,"gitSha":String::from_utf8(git.stdout)?.trim(),"gitDirty":true,"generatedAtUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),"sourceFiles":files,"sourceFingerprint":format!("{:x}",fp.finalize()),"hostWorkloadsControlled":false,"baselineAvailable":false,"existingBudgetChanged":false,"scenarios":scenarios});
+    let report = serde_json::json!({"schemaVersion":1,"benchmark":"native-size-step-catalogue","releaseBuild":true,"machine":machine,"gitSha":String::from_utf8(git.stdout)?.trim(),"gitDirty":true,"generatedAtUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),"sourceFiles":PROVENANCE_SOURCES,"sourceFingerprint":format!("{:x}",fp.finalize()),"hostWorkloadsControlled":false,"baselineAvailable":false,"existingBudgetChanged":false,"scenarios":scenarios});
     std::fs::create_dir_all(output.parent().ok_or("output directory required")?)?;
     std::fs::write(output, serde_json::to_vec_pretty(&report)?)?;
     Ok(())

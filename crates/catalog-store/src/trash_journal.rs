@@ -555,12 +555,17 @@ mod tests {
         )?;
         let tx = store.connection.transaction()?;
         assert_eq!(
-            super::super::reconcile_stale_locations_in_transaction(&tx, root, Uuid::new_v4(), 2)?,
+            super::super::scan::reconcile_stale_locations_in_transaction(&tx, root, Uuid::new_v4(), 2)?,
             0,
             "a pending durable file action must retain its location capability"
         );
         assert_eq!(
-            super::super::reconcile_stale_locations_in_transaction(&tx, overlap_root, Uuid::new_v4(), 2)?,
+            super::super::scan::reconcile_stale_locations_in_transaction(
+                &tx,
+                overlap_root,
+                Uuid::new_v4(),
+                2
+            )?,
             0,
             "an overlapping exact-path alias must retain its location capability"
         );
@@ -633,7 +638,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let config = CatalogStoreConfig::local_default(directory.path().join("catalog.sqlite3"));
-        let mut store = crate::open_v21_fixture(&config)?;
+        let mut store = crate::schema::open_fixture_at(&config, 21)?;
         let evidence = fixture(&mut store, directory.path())?;
         let root = store
             .resolve_native_location(evidence.asset_id, evidence.location_id)?
@@ -659,7 +664,7 @@ mod tests {
             "{}\nSELECT missing_column FROM roots;",
             include_str!("../migrations/0021_trash_journal.sql")
         );
-        assert!(crate::apply_migration(&mut store.connection, 21, &faulty).is_err());
+        assert!(crate::schema::apply_migration(&mut store.connection, 21, &faulty).is_err());
         assert_eq!(store.schema_version()?, 20);
         let tables: i64 = store.connection.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'trash_operations'",
@@ -670,7 +675,7 @@ mod tests {
         assert!(before_history == store.load_unresolved_rename_operations()?);
         drop(store);
         let mut store = CatalogStore::open(&config)?;
-        assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
+        assert_eq!(store.schema_version()?, crate::schema::CURRENT_SCHEMA_VERSION);
         assert!(before_history == store.load_unresolved_rename_operations()?);
         assert_eq!(
             serde_json::to_value(before_page)?,
@@ -717,7 +722,7 @@ mod tests {
         assert!(receipt.to_path_buf()?.exists());
         let tx = store.connection.transaction()?;
         assert_eq!(
-            super::super::reconcile_stale_locations_in_transaction(&tx, root, Uuid::new_v4(), 7)?,
+            super::super::scan::reconcile_stale_locations_in_transaction(&tx, root, Uuid::new_v4(), 7)?,
             0
         );
         tx.commit()?;

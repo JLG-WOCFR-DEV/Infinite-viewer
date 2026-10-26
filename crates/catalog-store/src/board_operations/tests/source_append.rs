@@ -611,7 +611,7 @@ fn source_append_evidence_preserves_existing_hidden_and_other_board_occurrences(
         assert_eq!(values, (200, 777));
         let digest = evidence_digest(&store, *id)?;
         let transaction = store.connection.unchecked_transaction()?;
-        crate::record_board_node_source(&transaction, *id, ids[index])?;
+        crate::schema::record_board_node_source(&transaction, *id, ids[index])?;
         transaction.commit()?;
         assert_eq!(
             evidence_digest(&store, *id)?,

@@ -95,6 +95,18 @@ fn optimized_board_selection_report() -> Result<(), Box<dyn std::error::Error>> 
     }
     let source_files = [
         "crates/catalog-store/src/lib.rs",
+        "crates/catalog-store/src/assets.rs",
+        "crates/catalog-store/src/canvas.rs",
+        "crates/catalog-store/src/browse.rs",
+        "crates/catalog-store/src/cache.rs",
+        "crates/catalog-store/src/collections.rs",
+        "crates/catalog-store/src/file_type.rs",
+        "crates/catalog-store/src/geometry.rs",
+        "crates/catalog-store/src/rename.rs",
+        "crates/catalog-store/src/scan.rs",
+        "crates/catalog-store/src/schema.rs",
+        "crates/catalog-store/src/search.rs",
+        "crates/catalog-store/src/storage.rs",
         "crates/catalog-store/src/board_documents.rs",
         "crates/catalog-store/src/board_operations.rs",
         "crates/catalog-store/src/board_node_operations.rs",

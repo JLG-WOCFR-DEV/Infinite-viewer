@@ -8,7 +8,9 @@ use atlas_native_path_key::{NativePathKey, NativePathKind};
 use rusqlite::Transaction;
 use uuid::Uuid;
 
-use super::{CatalogError, RenameJournalOperationRecord, strict_u64, timestamp_to_milliseconds};
+use super::{
+    CatalogError, RenameJournalOperationRecord, storage::strict_u64, storage::timestamp_to_milliseconds,
+};
 
 pub fn stage_overlapping_aliases(
     transaction: &Transaction<'_>,
@@ -77,7 +79,7 @@ pub fn stage_overlapping_aliases(
         let mut alias = entry.clone();
         alias.location_id = location_id;
         alias.asset_id = asset_id;
-        super::stage_rename_catalogue_target(&mut stage, index, &alias, root, root_id)?;
+        super::rename::stage_rename_catalogue_target(&mut stage, index, &alias, root, root_id)?;
         count += 1;
     }
     Ok(count)
@@ -92,7 +94,7 @@ pub fn refresh_staged_search_documents(transaction: &Transaction<'_>) -> Result<
         roots.entry(root).or_default().insert(asset);
     }
     for (root, assets) in roots {
-        super::refresh_reconciled_search_documents(transaction, root, &assets)?;
+        super::scan::refresh_reconciled_search_documents(transaction, root, &assets)?;
     }
     Ok(())
 }
