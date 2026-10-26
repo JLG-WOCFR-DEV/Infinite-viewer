@@ -948,6 +948,13 @@ Le profil n'est pas encore vert : il faut une machine au repos.
    - Les frames hors transaction commencent avant la perte du premier plan, avec une charge moyenne de 22 sur
      10 cœurs (Playwright, bun et un émulateur d'autres projets). C'est le glissement sous charge de P1.8.
    - Preuves : `artifacts/v2/phase1-p1.9/469ece2-red/` et `quality-v2-469ece2.log`. Le seuil reste à 99 %.
+6. **Profil sur `367a9d5`**, après la mise en pause de Playwright, Codex et l'émulateur : toujours rouge, à 230/236 au
+   redimensionnement. Tout le reste passe : frames présentées 236/236, hit-test, relecture, 177 présentations
+   asynchrones.
+   - Charge moyenne de 29 : `node` dans un autre projet à environ 290 %, l'émulateur, un Chrome headless et `bun`
+     tournaient encore.
+   - L'app Claude et Google Chrome ont pris le premier plan pendant le balayage.
+   - Preuves : `artifacts/v2/phase1-p1.9/367a9d5-red/` et `quality-v2-367a9d5.log`.
    - Pour un vert : mettre en pause l'automatisation des autres projets (Playwright, Codex), puis relancer
      `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique même sous charge.
 
