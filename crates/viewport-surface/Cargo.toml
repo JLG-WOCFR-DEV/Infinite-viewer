@@ -15,6 +15,10 @@ name = "viewport_surface"
 default = [  ]
 # Scripted checks of the layer (synthetic input, hit tests, window resizes). Never enabled in a product build.
 autotest = [ "dep:objc2-core-foundation", "dep:objc2-core-graphics" ]
+# The host is GPUI with the D5 renderer patch (third_party/gpui-pre-apple): on macOS, ask it to present the frames
+# in which the viewport geometry changes inside the Core Animation transaction. Never enable it with an unpatched
+# GPUI, whose renderer ignores the flag while Metal would still expect a transactional present.
+transactional-host = [ "dep:dispatch2" ]
 
 # The workspace lints, except that native layers need `unsafe`: it is denied, and each use is allowed locally with
 # a written reason, as in the other crates that call platform APIs.
@@ -50,6 +54,7 @@ wgpu-v2.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # The exact AccessKit adapter GPUI uses, for its window focus forwarder (`accessibility_focus`).
 accesskit_macos = "=0.26.3"
+dispatch2 = { version = "0.3.1", optional = true }
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", features = [
   "NSApplication",

@@ -18,6 +18,7 @@ fn frame(t_us: u64, width: f32, transaction: Option<bool>, drawable_width: u32) 
             host_presents_with_transaction: transaction,
             in_live_resize: transaction == Some(true),
             host_device_size: [1200, 780],
+            host_transaction_requested: false,
         },
         headroom: Some(1.0),
     }

@@ -110,10 +110,28 @@ pub struct NativeLayer {
     host_view: Retained<NSView>,
     content_view: Retained<NSView>,
     #[cfg_attr(
-        not(feature = "autotest"),
-        allow(dead_code, reason = "the main-thread marker is used by the driver")
+        not(any(feature = "autotest", feature = "transactional-host")),
+        allow(
+            dead_code,
+            reason = "the main-thread marker is used by the driver and the host transaction request"
+        )
     )]
     mtm: MainThreadMarker,
+}
+
+/// Autotest builds can switch the D5 request off (`VIEWPORT_SURFACE_HOST_TRANSACTION=off`) to measure the same binary
+/// with and without it: with the request off, the patched GPUI behaves as upstream.
+#[cfg(feature = "transactional-host")]
+fn host_transaction_enabled() -> bool {
+    #[cfg(feature = "autotest")]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("VIEWPORT_SURFACE_HOST_TRANSACTION").as_deref() != Ok("off"))
+    }
+    #[cfg(not(feature = "autotest"))]
+    {
+        true
+    }
 }
 
 impl NativeLayer {
@@ -197,17 +215,27 @@ impl NativeLayer {
         );
         // A nested explicit transaction only flushes with the outermost implicit one, that is together with what
         // GPUI commits during this run-loop pass.
+        let moved = self.view.frame() != frame;
+        let rescaled = (self.layer.contentsScale() - f64::from(scale)).abs() > f64::EPSILON;
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        if self.view.frame() != frame {
+        if moved {
             self.view.setFrame(frame);
         }
-        if (self.layer.contentsScale() - f64::from(scale)).abs() > f64::EPSILON {
+        if rescaled {
             self.layer.setContentsScale(f64::from(scale));
         }
         CATransaction::commit();
         let host = self.host_layer();
+        #[cfg(feature = "transactional-host")]
+        let host_transaction_requested = (moved || rescaled)
+            && host
+                .as_ref()
+                .is_some_and(|host| self.request_host_transaction(host));
+        #[cfg(not(feature = "transactional-host"))]
+        let host_transaction_requested = false;
         NativeSyncInfo {
+            host_transaction_requested,
             host_presents_with_transaction: host.as_ref().map(|layer| layer.presentsWithTransaction()),
             in_live_resize: self.host_view.inLiveResize(),
             host_device_size: host.map_or([0, 0], |layer| {
@@ -220,6 +248,26 @@ impl NativeLayer {
                 [device_px(width, 1.0), device_px(height, 1.0)]
             }),
         }
+    }
+
+    /// Asks GPUI to present this frame inside the Core Animation transaction, as this layer does when its geometry
+    /// changes (D5). GPUI does so for `displayLayer:` frames only; for display-link frames (a layout change) the
+    /// patched renderer honours its layer's flag (`third_party/gpui-pre-apple/PATCH.md`). The flag is cleared once
+    /// the current main-queue pass ends: GPUI has presented by then, and a later `displayLayer:` frame sets and clears
+    /// the flag itself. Returns false when GPUI already presents in the transaction.
+    #[cfg(feature = "transactional-host")]
+    fn request_host_transaction(&self, host: &Retained<CAMetalLayer>) -> bool {
+        if host.presentsWithTransaction() || !host_transaction_enabled() {
+            return false;
+        }
+        host.setPresentsWithTransaction(true);
+        let pending = dispatch2::MainThreadBound::new(host.clone(), self.mtm);
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                pending.get(mtm).setPresentsWithTransaction(false);
+            }
+        });
+        true
     }
 
     /// Nothing to flush: Core Animation commits with the run loop.

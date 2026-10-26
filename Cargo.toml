@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = [ "third_party/tauri-plugin-wdio-webdriver" ]
+exclude = [ "third_party/gpui-pre-apple", "third_party/tauri-plugin-wdio-webdriver" ]
 members = [
   "apps/desktop/src-tauri",
   "apps/delivery-lab",
@@ -209,3 +209,5 @@ unwrap_used = "deny"
 # third_party/tauri-plugin-wdio-webdriver/PATCH.md.
 [patch.crates-io]
 tauri-plugin-wdio-webdriver = { path = "third_party/tauri-plugin-wdio-webdriver" }
+# D5: GPUI's Metal renderer also honours its layer's presentsWithTransaction (third_party/gpui-pre-apple/PATCH.md).
+gpui-pre-apple = { path = "third_party/gpui-pre-apple" }

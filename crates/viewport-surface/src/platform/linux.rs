@@ -218,6 +218,7 @@ impl NativeLayer {
             host_presents_with_transaction: Some(self.sync_mode.get()),
             in_live_resize: false,
             host_device_size: [0, 0],
+            host_transaction_requested: false,
         }
     }
 

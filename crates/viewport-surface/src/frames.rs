@@ -26,6 +26,9 @@ pub struct NativeSyncInfo {
     pub in_live_resize: bool,
     /// The host window's content size in device pixels, as the native layer sees it.
     pub host_device_size: [u32; 2],
+    /// This layer asked the host to present this frame in the transaction (macOS, feature `transactional-host`,
+    /// decision D5): GPUI would otherwise have presented it outside.
+    pub host_transaction_requested: bool,
 }
 
 /// One record per viewport present attempt.
@@ -108,6 +111,8 @@ pub struct PhaseSummary {
     pub geometry_change_frames: usize,
     /// ... presented inside the host's compositor transaction: those are atomic with the chrome.
     pub geometry_change_with_host_transaction: usize,
+    /// ... of which this layer requested the transaction (D5), rather than GPUI.
+    pub geometry_change_with_requested_transaction: usize,
     /// ... presented outside it: chrome and viewport may differ for one compositor frame.
     pub geometry_change_without_host_transaction: usize,
     /// ... never presented (an occluded window, no drawable): the layer kept its old content at the new geometry,
@@ -172,6 +177,9 @@ pub fn summarise(frames: &[FrameRecord]) -> PhaseSummary {
                 summary.geometry_change_not_presented += 1;
             } else if frame.native.host_presents_with_transaction == Some(true) {
                 summary.geometry_change_with_host_transaction += 1;
+                if frame.native.host_transaction_requested {
+                    summary.geometry_change_with_requested_transaction += 1;
+                }
             } else {
                 summary.geometry_change_without_host_transaction += 1;
             }

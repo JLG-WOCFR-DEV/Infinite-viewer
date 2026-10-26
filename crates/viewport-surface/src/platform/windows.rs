@@ -125,6 +125,7 @@ impl NativeLayer {
                 u32::try_from(client.right - client.left).unwrap_or(0),
                 u32::try_from(client.bottom - client.top).unwrap_or(0),
             ],
+            host_transaction_requested: false,
         }
     }
 
