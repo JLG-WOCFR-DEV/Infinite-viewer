@@ -622,6 +622,7 @@ journal de l'autotest).
    - Contrôle croisé Windows : `ui-kit`, `viewport-surface` et `decoded-image` passent. L'app ne passe pas : le
      SQLite embarqué de `catalog-store` compile du C et demande une sysroot MinGW (`stdio.h`). Renvoyé en P1.9, comme
      pour Linux.
+
 9. **Autotest de la couche, session déverrouillée** (relance demandée en P1.4 et P1.5). Trois exécutions release,
    avec le nouveau chrome, sous `artifacts/v2/phase1-p1.6/` :
 
@@ -632,7 +633,6 @@ journal de l'autotest).
    | Mise en page seule (barre latérale) : transactionnelles  | 0 / 110           | 0 / 106 et 0 / 114      |
    | Hit-test sur une grille 20 × 20 du viewport              | GPUI 400 / 400    | GPUI 400 / 400          |
    | Événements reçus par la couche                           | 0                 | 0                       |
-
    - Relecture : `Rgba16Float`, `ExtendedSrgbLinear`, rampe jusqu'à 3,98, 954 paliers f16 contre 80 en 8 bits.
    - L'animation asynchrone a produit 178 frames pour une seule peinture GPUI. Le popover s'affiche.
    - Au redimensionnement, 706 frames sur 708 sont dans la transaction. Les deux autres viennent du run 1. Le
@@ -642,6 +642,7 @@ journal de l'autotest).
      (`event posting allowed: false`). Pour le refaire, donner l'accès Accessibilité au terminal, ou faire M2 à la
      main.
    - Les rapports indiquent `git_dirty: true` : seul ce document était modifié pendant les runs.
+
 10. **Reste ouvert :**
     - **Contrôle visuel humain** du critère 2 : chrome, mire sous le chrome, popover, nombre de photos d'un vrai
       catalogue. Je n'ai ni regardé l'écran ni ouvert le vrai catalogue. Les vérifications manuelles indiquent comment
@@ -669,6 +670,87 @@ Comme le V1 compile ces crates, les gates `fast` du V1 restent au même résulta
 
 **Zone :** `crates/**` sauf `color-core`, que P1.2 possède pendant sa durée. Ce lot n'est jamais actif en même
 temps qu'un correctif de crate sur le même fichier.
+
+**Résultat (26 octobre 2026).** Terminé, avec un écart assumé au point 2. Commits `8d65b38` (noms et chemins),
+`4640c41` (erreurs typées et `tracing`) et `b6a63fd` (découpage de `catalog-store`). Preuves sous
+`artifacts/v2/phase1-p1.7/`.
+
+1. **Noms en `snake_case`, sans `#[path]`.**
+   - Les 82 modules de `crates/` qui portaient un tiret ou un `#[path]` sont à l'emplacement que rustc résout par
+     défaut, et les 82 attributs ont disparu.
+   - Un module déclaré dans `foo.rs` vit dans `foo/` : les modules de test et de bench sont donc rangés à côté du
+     code qu'ils couvrent (`board_operations/tests.rs`, `viewer_session/tests/bench.rs`).
+   - Deux fichiers gardent leur tiret : `media-worker/src/bin/infinite-viewer-media-worker.rs` et
+     `psd-codec/examples/audit-corpus.rs`. Leur nom est celui de la cible que le shell V1 et les scripts appellent.
+   - Les `include_str!` relatifs et les listes de fichiers que les benchs hachent pour leur provenance suivent les
+     déplacements. Cela touche six benchs ignorés du shell gelé, pour des chaînes de chemin seulement.
+2. **Tests et benchs : écart au plan.** Aucun module n'est parti dans `tests/` ou `benches/`.
+   - Les 57 modules concernés sont tous des tests boîte blanche : ils lisent la connexion SQLite privée
+     (`store.connection`), des fonctions internes, ou les aides GPU du module de test du renderer. Les sortir aurait
+     exposé ces internes dans l'API publique.
+   - Depuis le point 1, chacun est un module enfant `tests` ou `bench` du code qu'il couvre, dans son dossier. Plus
+     aucun fichier `*-tests.rs` ne reste à la racine d'un `src/`. La règle d'`AGENTS.md` est précisée dans ce sens.
+   - Même nombre de tests, comparé par paquet et par nom : 1 148 listés avant (38 ignorés), 1 150 après
+     (38 ignorés). Les deux ajouts sont les tests de régression des points 3 et 4.
+3. **`catalog-store` découpé.**
+   - `lib.rs` passe de 17 485 lignes à environ 400 : le magasin, sa configuration, `CatalogError`, `CanvasRect` et
+     l'arbre des modules.
+   - Le reste a été déplacé tel quel, par un outil qui découpe le fichier en éléments et en méthodes. Chaque module
+     ajoute des blocs `impl CatalogStore` à côté des enregistrements qu'il lit et écrit : `schema` (ouverture,
+     verrou, migrations, intégrité), `assets`, `scan`, `browse`, `search`, `collections`, `geometry`, `cache`,
+     `file_type`, `rename`, `canvas` et `storage` (conversions vers SQLite). Les tests en ligne sont dans
+     `src/tests.rs`.
+   - Les modules `board_*`, `viewer_session` (la session) et `trash_*` existaient déjà. Pas de scission en crates.
+   - **L'API publique ne change pas** : tout élément public est ré-exporté à la racine. Le shell et toutes les
+     crates qui dépendent du catalogue compilent sans retouche.
+   - **Tableau des migrations** : `MIGRATIONS` liste chaque version avec son script, ou son étape Rust pour les
+     versions 7 et 8. `CURRENT_SCHEMA_VERSION` est la version de la dernière entrée. Un test compare le tableau au
+     dossier `migrations/` : versions contiguës, un fichier par entrée, texte identique. Les fixtures des anciennes
+     versions passent par le même tableau (`open_fixture_at`).
+   - Quatre validateurs V1 cherchaient leurs contrats dans `lib.rs` : `validate-geometry.py`,
+     `validate-cache-maintenance.py`, `validate-batch-mutations.py` et `validate-focus-mode.mjs`. Ils lisent
+     maintenant toute la crate.
+   - Les benchs qui hachaient `lib.rs` pour leur provenance hachent `lib.rs` et les douze modules qui portent son
+     ancien code.
+   - Non fait, volontairement : regrouper `board_*`, `trash_*` et `rename_*` dans des dossiers. Le gain serait de
+     navigation seulement, et cela retoucherait encore les benchs du shell gelé.
+4. **`tracing` et erreurs typées.**
+   - Des erreurs typées remplacent `Result<_, String>` dans les API publiques :
+     - `RenderError` dans `renderer-wgpu`, pour 9 fonctions ;
+     - `ConflictingContentContext` dans `atlas-app` ;
+     - `ReadbackError` dans `viewport-surface`.
+   - Les messages restent les anciennes chaînes. `From<_> for String` laisse le shell V1 compiler avec `?`. Seuls
+     ses deux retours directs dans `board-gesture.rs` prennent un `.map_err(String::from)`.
+   - `tracing` remplace `eprintln!` dans `library-scanner` (échecs du watcher au démarrage et à l'arrêt) et dans
+     `media-worker` (profil ICC JPEG conservé).
+   - Le shell V1 lit chaque ligne du stderr du worker média comme son dernier diagnostic. Le binaire installe donc
+     une couche qui n'écrit que les avertissements de sa crate, réduits au message : la ligne est identique à
+     l'octet près. Un test le vérifie, et vérifie qu'un événement d'une dépendance n'y passe pas.
+   - Le V1 n'installe pas d'abonné `tracing` : les quatre messages du watcher n'y sortent plus. Les paniques restent
+     visibles par le hook de panique.
+   - Impressions conservées : le rapport et l'aide d'`atlas-bench`, qui sont la sortie du programme, l'erreur de
+     sortie de `file-type-worker`, et la directive `cargo:` du `build.rs`.
+5. **Fin du lot** (macOS, `mac-mini-m41`, arm64) :
+
+   | Gate                                                            | Résultat                                                                                                                                                                                                                                                                                                                                                                              |
+   | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | rustfmt                                                         | propre                                                                                                                                                                                                                                                                                                                                                                                |
+   | Clippy strict, workspace hors shell, plus le shell              | 0 avertissement                                                                                                                                                                                                                                                                                                                                                                       |
+   | Nextest, workspace hors shell                                   | 1 112 passés, 38 ignorés (1 150) ; 1 148 listés avant le lot                                                                                                                                                                                                                                                                                                                          |
+   | `cargo doc`, `-D warnings`, crates modifiées                    | propre                                                                                                                                                                                                                                                                                                                                                                                |
+   | `cargo check` après `cargo clean -p` du catalogue, médiane de 3 | catalogue, toutes cibles : 3,28 s → 3,25 s                                                                                                                                                                                                                                                                                                                                            |
+   |                                                                 | membres par défaut : 2,37 s → 2,30 s                                                                                                                                                                                                                                                                                                                                                  |
+   | Gates `fast` V1, avant (`eddf00c`) et après                     | même verdict. Contrats du dépôt : rouges sur `sqlite` seul dans les deux cas (schéma 26 attendu, rouge connu), les 41 autres verts. TOML et lint verts. Formatage : rouge avant sur ce document, vert après. Typecheck et tests unitaires : non exécutables dans un worktree (`vitest` et les types Node introuvables), identiques avant et après ; le lot ne change aucun TypeScript |
+
+   Le découpage ne change pas le temps de check : rustc compile la crate comme une seule unité, quel que soit le
+   nombre de fichiers. Le gain est pour la lecture et la revue.
+
+6. **Pour la suite.**
+   - Le lot S0 parqué, toujours non commité dans le checkout principal, cite
+     `crates/catalog-store/src/board-documents.rs` et `board-operations.rs` dans un bench ignoré
+     (`board-session-refresh-bench.rs`). S'il revient, ces chaînes devront suivre les nouveaux chemins.
+   - La partie crate de L2 (`media-protocol`, `media-worker`) partira d'un `media-worker` qui a gagné
+     `src/diagnostics.rs` et dont `color_convert.rs` a changé d'une ligne.
 
 ### P1.8 Gates de qualité v2, en local — 2 j
 

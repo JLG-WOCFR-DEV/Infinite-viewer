@@ -51,8 +51,12 @@ ADR 0035 is the reference.
 - `viewport-surface` and the core crates do not depend on GPUI. They take `raw-window-handle` handles.
 - GPUI, gpui-kit and wgpu versions are pinned with `=`. An upgrade is its own change, at most monthly, gated as
   described in ADR 0035.
-- Rust filenames are `snake_case`; tests and benches go in `tests/` and `benches/`, not in `src/`.
-- Use `tracing` for diagnostics, never `println!` or `eprintln!` outside tests. Errors at crate boundaries are typed.
+- Rust filenames are `snake_case` and every module sits at the path rustc resolves, without `#[path]`; this holds
+  for all of `crates/` since P1.7. Integration tests and benches go in `tests/` and `benches/`. A white-box test
+  that needs private items is a `tests` (or `bench`) child module of the code it covers, in that module's
+  directory.
+- Use `tracing` for diagnostics, never `println!` or `eprintln!` outside tests. A binary may still print its report
+  or its fatal exit error. Errors at crate boundaries are typed.
 - The colour working space is f16 linear Rec.2020 with 1.0 = 203 cd/m². A codec wrapper never narrows to 8 bits.
   Each wrapper has a test with a fixture deeper than 8 bits.
 
