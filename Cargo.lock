@@ -4906,6 +4906,7 @@ version = "0.0.1"
 dependencies = [
  "infinite-viewer-viewport-engine",
  "serde",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -5107,6 +5108,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
+ "tracing",
  "uuid",
  "walkdir",
 ]
@@ -5147,6 +5149,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -5258,6 +5262,7 @@ dependencies = [
  "pollster 0.4.0",
  "serde_json",
  "sha2 0.10.9",
+ "thiserror 2.0.20",
  "wgpu 29.0.4",
 ]
 

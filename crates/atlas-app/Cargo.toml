@@ -15,4 +15,5 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+thiserror.workspace = true
 viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine" }

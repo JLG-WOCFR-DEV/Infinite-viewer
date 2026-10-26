@@ -1,14 +1,14 @@
-use super::{RenderInstance, SyntheticRenderer, mem};
+use super::{RenderError, RenderInstance, SyntheticRenderer, mem};
 
 impl SyntheticRenderer {
     /// A single native world-space rectangle, independent of residency and image picking.
     /// # Errors
     /// Non-finite, inverted or out-of-range bounds. The previous rectangle stays intact on error.
-    pub fn set_marquee(&mut self, queue: &wgpu::Queue, bounds: Option<[f64; 4]>) -> Result<(), String> {
+    pub fn set_marquee(&mut self, queue: &wgpu::Queue, bounds: Option<[f64; 4]>) -> Result<(), RenderError> {
         if bounds.is_some_and(|b| {
             b.iter().any(|v| !v.is_finite() || v.abs() > 1.0e15) || b[0] > b[2] || b[1] > b[3]
         }) {
-            return Err("invalid native marquee bounds".into());
+            return Err(RenderError::InvalidMarquee);
         }
         if self.marquee_bounds != bounds {
             self.marquee_bounds = bounds;

@@ -1,6 +1,8 @@
 //! Bounded, native note text residency. Pixels never share image resource identities.
 use super::board_text_packing::{self as packing, PAGE_COUNT, Slot};
-use super::{BoardVisualKind, HashMap, HashSet, LayoutMode, RenderInstance, SceneAsset, SyntheticRenderer};
+use super::{
+    BoardVisualKind, HashMap, HashSet, LayoutMode, RenderError, RenderInstance, SceneAsset, SyntheticRenderer,
+};
 
 pub const BOARD_TEXT_TILE_EDGE: u16 = 128;
 pub const BOARD_TEXT_MAX_TILES: usize = PAGE_COUNT * 64;
@@ -187,9 +189,9 @@ impl SyntheticRenderer {
         queue: &wgpu::Queue,
         scope: u128,
         tiles: &[BoardTextTile],
-    ) -> Result<(), String> {
+    ) -> Result<(), RenderError> {
         if tiles.len() > BOARD_TEXT_MAX_TILES {
-            return Err("native note text capacity exceeded".into());
+            return Err(RenderError::BoardTextCapacity);
         }
         if self.board_text.scope == Some(scope)
             && self
@@ -221,7 +223,7 @@ impl SyntheticRenderer {
                 || (self.board_text.scope == Some(scope)
                     && previous.get(&tile.key).is_some_and(|entry| entry.tile != *tile))
         }) {
-            return Err("invalid native note text tiles".into());
+            return Err(RenderError::InvalidBoardTextTiles);
         }
         let text = &mut self.board_text;
         let sizes = tiles.iter().map(|tile| tile.size_px).collect::<Vec<_>>();
@@ -236,7 +238,7 @@ impl SyntheticRenderer {
             .collect::<Vec<_>>();
         let slots = packing::pack(&sizes, &retained)
             .or_else(|| packing::pack(&sizes, &vec![None; tiles.len()]))
-            .ok_or("native note text texture capacity exceeded")?;
+            .ok_or(RenderError::BoardTextTextureCapacity)?;
         let entries = tiles
             .iter()
             .zip(slots)
@@ -289,7 +291,7 @@ impl SyntheticRenderer {
         scope: u128,
         key: u128,
         rgba: &[u8],
-    ) -> Result<BoardTextUpload, String> {
+    ) -> Result<BoardTextUpload, RenderError> {
         if self.board_text.scope != Some(scope) {
             return Ok(BoardTextUpload::Stale);
         }
@@ -304,7 +306,7 @@ impl SyntheticRenderer {
         let entry = self.board_text.entries[index];
         let [width, height] = entry.tile.size_px.map(u32::from);
         if rgba.len() != (width * height * 4) as usize {
-            return Err("invalid native note text pixels".into());
+            return Err(RenderError::InvalidBoardTextPixels);
         }
         if entry.ready {
             return Ok(BoardTextUpload::Accepted);

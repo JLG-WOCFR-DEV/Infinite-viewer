@@ -198,7 +198,7 @@ impl RootWatcher {
             Ok(backend) => backend,
             Err(error) => {
                 if worker.join().is_err() {
-                    eprintln!("library watcher worker panicked while backend startup failed");
+                    tracing::error!("library watcher worker panicked while backend startup failed");
                 }
                 return Err(error.into());
             }
@@ -206,7 +206,7 @@ impl RootWatcher {
         if let Err(error) = backend.watch(&root, RecursiveMode::Recursive) {
             drop(backend);
             if worker.join().is_err() {
-                eprintln!("library watcher worker panicked while subscription failed");
+                tracing::error!("library watcher worker panicked while subscription failed");
             }
             return Err(error.into());
         }
@@ -228,14 +228,14 @@ impl Drop for RootWatcher {
     fn drop(&mut self) {
         if let Some(mut backend) = self.backend.take() {
             if let Err(error) = backend.unwatch(&self.root) {
-                eprintln!("library watcher unsubscribe failed: {error}");
+                tracing::warn!(%error, "library watcher unsubscribe failed");
             }
             drop(backend);
         }
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
-            eprintln!("library watcher worker panicked during shutdown");
+            tracing::error!("library watcher worker panicked during shutdown");
         }
     }
 }

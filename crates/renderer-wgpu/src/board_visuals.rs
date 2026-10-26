@@ -1,5 +1,5 @@
 //! Native document surfaces share the image instance order, geometry and picking index.
-use super::{HashMap, HashSet, LayoutMode, RenderInstance, SceneAsset, SyntheticRenderer};
+use super::{HashMap, HashSet, LayoutMode, RenderError, RenderInstance, SceneAsset, SyntheticRenderer};
 
 const NOTE_FLAG: u32 = 2048;
 const GROUP_FLAG: u32 = 4096;
@@ -21,7 +21,7 @@ impl SyntheticRenderer {
         queue: &wgpu::Queue,
         assets: &[SceneAsset],
         visuals: &[(u128, BoardVisualKind)],
-    ) -> Result<(), String> {
+    ) -> Result<(), RenderError> {
         let ids = assets.iter().map(|asset| asset.asset_key).collect::<HashSet<_>>();
         let kinds = visuals.iter().copied().collect::<HashMap<_, _>>();
         if assets.len() > self.capacity as usize
@@ -29,7 +29,7 @@ impl SyntheticRenderer {
             || kinds.len() != visuals.len()
             || kinds.keys().any(|key| !ids.contains(key))
         {
-            return Err("invalid native document visuals".into());
+            return Err(RenderError::InvalidBoardVisuals);
         }
         self.board_visuals = kinds;
         self.set_scene_content(queue, assets);

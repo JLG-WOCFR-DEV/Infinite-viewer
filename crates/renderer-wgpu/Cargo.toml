@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+thiserror.workspace = true
 viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine" }
 wgpu.workspace = true
 

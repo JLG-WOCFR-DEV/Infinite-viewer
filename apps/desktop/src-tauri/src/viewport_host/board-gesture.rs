@@ -622,9 +622,13 @@ impl ViewportHost {
     }
     pub(super) fn update_board_resize_handles(&mut self) -> Result<(), String> {
         if let Some(corners) = self.board_resize_corners() {
-            self.renderer.set_resize_handles(&self.queue, &corners)
+            self.renderer
+                .set_resize_handles(&self.queue, &corners)
+                .map_err(String::from)
         } else {
-            self.renderer.set_resize_handles(&self.queue, &[])
+            self.renderer
+                .set_resize_handles(&self.queue, &[])
+                .map_err(String::from)
         }
     }
     pub fn render_board_gesture(&mut self) -> Result<bool, String> {

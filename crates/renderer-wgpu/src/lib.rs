@@ -20,6 +20,8 @@ pub use board_visuals::BoardVisualKind;
 mod board_visuals_bench;
 #[cfg(test)]
 mod board_visuals_tests;
+mod error;
+pub use error::RenderError;
 mod gallery;
 mod marquee;
 #[cfg(test)]
@@ -169,15 +171,17 @@ pub const fn atlas_usable_edge() -> u32 {
 /// # Errors
 ///
 /// Returns an error when either edge is zero or exceeds [`PHOTO_DETAIL_MAX_EDGE`].
-pub fn preview_storage_for_size(width: u32, height: u32) -> Result<PreviewStorage, String> {
+pub fn preview_storage_for_size(width: u32, height: u32) -> Result<PreviewStorage, RenderError> {
     if width == 0 || height == 0 {
-        return Err("preview dimensions must be greater than zero".to_owned());
+        return Err(RenderError::EmptyPreview);
     }
     let max_detail = u32::from(PHOTO_DETAIL_MAX_EDGE);
     if width > max_detail || height > max_detail {
-        return Err(format!(
-            "preview {width}x{height} exceeds photo-detail {max_detail}x{max_detail}"
-        ));
+        return Err(RenderError::PreviewTooLarge {
+            width,
+            height,
+            max_edge: max_detail,
+        });
     }
     if width <= atlas_usable_edge() && height <= atlas_usable_edge() {
         Ok(PreviewStorage::Atlas)
@@ -998,19 +1002,19 @@ impl SyntheticRenderer {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, RenderError> {
         if lod == 0 {
-            return Err("preview LOD must be greater than zero".to_owned());
+            return Err(RenderError::ZeroPreviewLod);
         }
         let storage = preview_storage_for_size(width, height)?;
         let expected_len = u64::from(width)
             .saturating_mul(u64::from(height))
             .saturating_mul(4);
         if u64::try_from(rgba.len()).unwrap_or(u64::MAX) != expected_len {
-            return Err(format!(
-                "preview byte length mismatch: expected {expected_len}, got {}",
-                rgba.len()
-            ));
+            return Err(RenderError::PreviewLength {
+                expected: expected_len,
+                actual: rgba.len(),
+            });
         }
         if let Some(color) = dominant_color_from_rgba(&rgba, width, height) {
             self.placeholder_colors.insert(asset_key, color);
@@ -1323,7 +1327,7 @@ impl SyntheticRenderer {
     /// Fixed screen-size aggregate marks. Their world positions retain f64 until GPU rebasing.
     /// # Errors
     /// Invalid count, geometry, color or over-capacity input.
-    pub fn set_overview(&mut self, queue: &wgpu::Queue, marks: &[OverviewMark]) -> Result<(), String> {
+    pub fn set_overview(&mut self, queue: &wgpu::Queue, marks: &[OverviewMark]) -> Result<(), RenderError> {
         if marks.len() > MAX_OVERVIEW_MARKS
             || marks.iter().any(|m| {
                 m.count == 0
@@ -1336,7 +1340,7 @@ impl SyntheticRenderer {
                     || !m.color.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
             })
         {
-            return Err("invalid overview marks".to_owned());
+            return Err(RenderError::InvalidOverviewMarks);
         }
         self.overview_marks.clear();
         self.overview_marks.extend_from_slice(marks);
@@ -1395,14 +1399,18 @@ impl SyntheticRenderer {
     /// Native screen-sized selection grips, separately rendered from aggregate overview marks.
     /// # Errors
     /// More than four grips or non-finite/out-of-range world coordinates.
-    pub fn set_resize_handles(&mut self, queue: &wgpu::Queue, corners: &[[f64; 2]]) -> Result<(), String> {
+    pub fn set_resize_handles(
+        &mut self,
+        queue: &wgpu::Queue,
+        corners: &[[f64; 2]],
+    ) -> Result<(), RenderError> {
         if corners.len() > 4
             || corners
                 .iter()
                 .flatten()
                 .any(|v| !v.is_finite() || v.abs() > 1.0e15)
         {
-            return Err("invalid native resize handles".into());
+            return Err(RenderError::InvalidResizeHandles);
         }
         if self.resize_handles == corners {
             return Ok(());
@@ -1576,16 +1584,16 @@ impl SyntheticRenderer {
         queue: &wgpu::Queue,
         asset_key: u128,
         uv: [f32; 2],
-    ) -> Result<PreviewColor, String> {
+    ) -> Result<PreviewColor, RenderError> {
         if uv
             .iter()
             .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
         {
-            return Err("color point is outside the photo".to_owned());
+            return Err(RenderError::ColorPointOutside);
         }
         let resident = self
             .displayed_preview(asset_key)
-            .ok_or("photo texture is unavailable")?;
+            .ok_or(RenderError::PhotoTextureUnavailable)?;
         let x = ((uv[0] * resident.width as f32).floor() as u32).min(resident.width.saturating_sub(1));
         let y = ((uv[1] * resident.height as f32).floor() as u32).min(resident.height.saturating_sub(1));
         let (texture, origin) = match resident.storage {
@@ -1593,7 +1601,7 @@ impl SyntheticRenderer {
             PreviewStorage::Atlas => {
                 let slot =
                     allocation_for_asset(&self.atlas_allocations, self.media_key_for_instance(asset_key))
-                        .ok_or("photo texture is unavailable")?;
+                        .ok_or(RenderError::PhotoTextureUnavailable)?;
                 (
                     &self.atlas_texture,
                     wgpu::Origin3d {
@@ -1643,11 +1651,11 @@ impl SyntheticRenderer {
                 submission_index: Some(submission),
                 timeout: Some(std::time::Duration::from_secs(1)),
             })
-            .map_err(|_| "photo color readback timed out".to_owned())?;
+            .map_err(|_| RenderError::ColorReadbackTimeout)?;
         receiver
             .try_recv()
-            .map_err(|_| "photo color readback is unavailable".to_owned())?
-            .map_err(|_| "photo color readback failed".to_owned())?;
+            .map_err(|_| RenderError::ColorReadbackUnavailable)?
+            .map_err(|_| RenderError::ColorReadbackFailed)?;
         let data = slice.get_mapped_range();
         let color = PreviewColor {
             hex: format!("#{:02X}{:02X}{:02X}", data[0], data[1], data[2]),

@@ -2,7 +2,7 @@
 //! outside sRGB must survive in `Rgba16Float`. The expected values are those the phase 0 surface spike read back.
 //! The test passes vacuously only when the machine has no GPU adapter at all, and says so.
 
-use viewport_surface::{CalibrationPattern, analyse, wgpu};
+use viewport_surface::{CalibrationPattern, ReadbackError, analyse, wgpu};
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -12,7 +12,7 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 }
 
 #[test]
-fn calibration_pattern_keeps_extended_values_in_f16() -> Result<(), String> {
+fn calibration_pattern_keeps_extended_values_in_f16() -> Result<(), ReadbackError> {
     let Some((device, queue)) = device() else {
         eprintln!("skipped: no GPU adapter on this machine");
         return Ok(());

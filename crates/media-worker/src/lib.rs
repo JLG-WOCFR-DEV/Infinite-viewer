@@ -1,6 +1,7 @@
 mod cli;
 mod codec;
 mod color_convert;
+mod diagnostics;
 mod embedded_preview;
 mod lease;
 mod photo_export;
@@ -12,6 +13,7 @@ pub use codec::{
     CodecError, DecodedAnimation, DecodedPreview, decode_animation_with_cancel, decode_image_with_cancel,
     decode_preview, decode_preview_with_cancel, extract_embedded_preview, inspect_source,
 };
+pub use diagnostics::{init_stderr_diagnostics, stderr_layer};
 pub use lease::{LeaseError, LeaseManager};
 pub use runtime::{RuntimeError, WorkerRuntime, default_lease_directory};
 pub use scheduler::{MediaScheduler, SchedulerError, SchedulerSnapshot};

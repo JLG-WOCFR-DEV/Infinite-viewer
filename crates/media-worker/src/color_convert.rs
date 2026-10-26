@@ -22,7 +22,7 @@ pub enum JpegProfileDisposition {
 pub fn apply_jpeg_profile_to_srgb(image: DynamicImage, jpeg_prefix: &[u8]) -> DynamicImage {
     let (image, disposition) = convert_jpeg_rgb_profile(image, jpeg_prefix);
     if let JpegProfileDisposition::KeptDecoded(reason) = disposition {
-        eprintln!("infinite-viewer: JPEG RGB ICC profile left unchanged ({reason})");
+        tracing::warn!("infinite-viewer: JPEG RGB ICC profile left unchanged ({reason})");
     }
     image
 }
@@ -151,7 +151,49 @@ mod tests {
     use image::{DynamicImage, RgbaImage};
     use moxcms::ColorProfile;
 
-    use super::{ICC_HEADER, JpegProfileDisposition, convert_jpeg_rgb_profile, extract_jpeg_icc};
+    use super::{
+        ICC_HEADER, JpegProfileDisposition, apply_jpeg_profile_to_srgb, convert_jpeg_rgb_profile,
+        extract_jpeg_icc,
+    };
+
+    /// Collects what the worker would write to stderr.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_kept_profile_prints_the_same_stderr_line_as_before_tracing() -> Result<(), String> {
+        use tracing_subscriber::prelude::*;
+
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::registry().with(crate::stderr_layer(move || writer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            // A dependency event must not reach the shell's diagnostic line.
+            tracing::warn!(target: "jxl_oxide", "not a worker diagnostic");
+            apply_jpeg_profile_to_srgb(orange(200), &jpeg_with_icc(&[0, 1, 2, 3, 4]))
+        });
+        let text = String::from_utf8(captured.0.lock().map_err(|_| "poisoned")?.clone())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            text,
+            "infinite-viewer: JPEG RGB ICC profile left unchanged (invalid ICC profile)\n"
+        );
+        Ok(())
+    }
 
     fn jpeg_with_icc(profile: &[u8]) -> Vec<u8> {
         jpeg_with_icc_chunks(&[(1, profile)])

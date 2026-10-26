@@ -179,10 +179,22 @@ pub enum ViewportContentContext {
     Board(ViewportBoardContext),
 }
 
+/// A scene payload that claims more than one content scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("viewport scene must have one content context")]
+pub struct ConflictingContentContext;
+
+/// Callers that still carry `String` errors, such as the frozen V1 shell, keep using `?`.
+impl From<ConflictingContentContext> for String {
+    fn from(error: ConflictingContentContext) -> Self {
+        error.to_string()
+    }
+}
+
 impl ViewportScenePayload {
     /// # Errors
     /// Rejects a scene claiming two incompatible content scopes.
-    pub fn content_context(&self) -> Result<Option<ViewportContentContext>, String> {
+    pub fn content_context(&self) -> Result<Option<ViewportContentContext>, ConflictingContentContext> {
         match (
             &self.catalog_context,
             &self.source_query_context,
@@ -192,7 +204,7 @@ impl ViewportScenePayload {
             (None, Some(query), None) => Ok(Some(ViewportContentContext::SourceQuery(query.clone()))),
             (None, None, Some(board)) => Ok(Some(ViewportContentContext::Board(board.clone()))),
             (None, None, None) => Ok(None),
-            _ => Err("viewport scene must have one content context".to_owned()),
+            _ => Err(ConflictingContentContext),
         }
     }
 }

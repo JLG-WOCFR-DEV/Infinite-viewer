@@ -27,7 +27,9 @@ pub use negotiation::{DisplayHeadroom, PREFERRED_HDR_COLOR_SPACES, SurfaceChoice
 pub use platform::{Driver, HitTestGrid, display_inventory};
 pub use platform::{NativeLayer, layer_events};
 pub use raw_window_handle;
-pub use surface::{DrawFrame, FrameTarget, Snapshot, SurfaceError, SurfaceReport, ViewportSurface};
+pub use surface::{
+    DrawFrame, FrameTarget, ReadbackError, Snapshot, SurfaceError, SurfaceReport, ViewportSurface,
+};
 /// wgpu pinned to the exact version GPUI renders with on Linux, so an X11 fallback can share its device.
 pub use wgpu_v2 as wgpu;
 

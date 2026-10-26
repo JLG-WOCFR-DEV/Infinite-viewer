@@ -40,6 +40,8 @@ jxl-oxide.workspace = true
 moxcms = "0.8.1"
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

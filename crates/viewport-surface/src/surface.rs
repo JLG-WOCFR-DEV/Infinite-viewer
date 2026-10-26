@@ -27,6 +27,19 @@ pub enum SurfaceError {
     Device(String),
 }
 
+/// Why a GPU readback produced no snapshot.
+#[derive(Debug, Error)]
+pub enum ReadbackError {
+    #[error("poll: {0}")]
+    Poll(#[from] wgpu::PollError),
+    #[error("map: {0}")]
+    Map(#[from] wgpu::MapRangeError),
+    #[error("readback size does not fit in memory: {0}")]
+    Size(#[from] std::num::TryFromIntError),
+    #[error("readback row {0} is out of range")]
+    RowOutOfRange(usize),
+}
+
 /// What a draw callback renders into.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameTarget {
@@ -456,30 +469,26 @@ pub fn copy_to_buffer(
 ///
 /// # Errors
 ///
-/// Returns a message when the buffer cannot be mapped or is shorter than the image.
+/// Fails when the device cannot be polled, the buffer cannot be mapped, or it is shorter than the image.
 pub fn read_staging(
     device: &wgpu::Device,
     staging: &Staging,
     width: u32,
     height: u32,
-) -> Result<Snapshot, String> {
+) -> Result<Snapshot, ReadbackError> {
     let slice = staging.buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|error| format!("poll: {error}"))?;
-    let data = slice
-        .get_mapped_range()
-        .map_err(|error| format!("map: {error}"))?;
-    let row_bytes = usize::try_from(width).map_err(|error| error.to_string())? * 8;
-    let stride = usize::try_from(staging.bytes_per_row).map_err(|error| error.to_string())?;
-    let rows = usize::try_from(height).map_err(|error| error.to_string())?;
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    let data = slice.get_mapped_range()?;
+    let row_bytes = usize::try_from(width)? * 8;
+    let stride = usize::try_from(staging.bytes_per_row)?;
+    let rows = usize::try_from(height)?;
     let mut rgba = Vec::with_capacity(row_bytes / 2 * rows);
     for row in 0..rows {
         let start = row * stride;
         let bytes = data
             .get(start..start + row_bytes)
-            .ok_or_else(|| format!("readback row {row} is out of range"))?;
+            .ok_or(ReadbackError::RowOutOfRange(row))?;
         rgba.extend(
             bytes
                 .chunks_exact(2)

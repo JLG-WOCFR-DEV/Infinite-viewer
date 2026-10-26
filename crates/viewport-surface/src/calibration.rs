@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::surface::{FrameTarget, Snapshot};
+use crate::surface::{FrameTarget, ReadbackError, Snapshot};
 use crate::wgpu;
 
 #[repr(C)]
@@ -190,7 +190,7 @@ impl CalibrationPattern {
     ///
     /// # Errors
     ///
-    /// Returns a message when the readback buffer cannot be mapped.
+    /// Fails when the readback buffer cannot be mapped or read; see [`ReadbackError`].
     pub fn render_offscreen(
         &mut self,
         device: &wgpu::Device,
@@ -198,7 +198,7 @@ impl CalibrationPattern {
         width: u32,
         height: u32,
         headroom: f32,
-    ) -> Result<Snapshot, String> {
+    ) -> Result<Snapshot, ReadbackError> {
         let (width, height) = (width.max(64), height.max(64));
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("calibration offscreen"),
