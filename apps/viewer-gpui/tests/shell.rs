@@ -14,10 +14,12 @@ use std::time::Duration;
 use infinite_viewer_gpui::catalog;
 use infinite_viewer_gpui::error::ViewerError;
 use infinite_viewer_gpui::shell::help_rows;
+use infinite_viewer_gpui::viewport_host::ViewportHost;
 use ui_kit::gpui;
 use ui_kit::testing::{TestAppContext, TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use ui_kit::theme::{self, Mode};
 use ui_kit::{AppContext as _, DIALOG_ID, Role, has_dialog};
+use viewport_surface::SurfaceError;
 
 #[gpui::test]
 fn search_field_filters_the_sources(cx: &mut TestAppContext) {
@@ -204,4 +206,30 @@ fn a_fixture_catalogue_is_read_and_summarised(cx: &mut TestAppContext) {
         shown.ok().flatten().as_deref(),
         Some("3 photos · 2 sources · catalogue en lecture seule")
     );
+}
+
+/// P1.9: in an X11 session the layer is refused. The viewport must not stay a transparent hole under the chrome.
+#[gpui::test]
+fn a_refused_layer_leaves_an_opaque_viewport_that_says_so(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx);
+    shell.update(cx, |shell, cx| {
+        shell.host = ViewportHost::unavailable(SurfaceError::Unsupported(
+            "X11 session: no below-parent native child exists".into(),
+        ));
+        cx.notify();
+    });
+    support::draw(cx, window);
+    let _ = cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("viewport").label(),
+            Some("Viewport : couche HDR indisponible")
+        );
+    });
+    shell.read_with(cx, |shell, _| {
+        let status = shell.host.status();
+        assert!(
+            status.contains("X11 session"),
+            "the status bar gives the reason: {status}"
+        );
+    });
 }

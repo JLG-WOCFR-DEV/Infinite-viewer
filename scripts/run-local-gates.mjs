@@ -285,9 +285,10 @@ const v2Packages = Object.freeze([
 
 /**
  * The v2 profile. Every OS: rustfmt, strict Clippy and Nextest on the v2 members, which run the headless GPUI tests
- * and the headless accessibility snapshot. macOS also drives the real app, so it opens windows for a few minutes
- * and needs an unlocked session: the viewport-layer autotest, the NSAccessibility snapshot, then the startup,
- * memory and size benchmark on a product build. Windows and Linux gain those steps in P1.9.
+ * and the headless accessibility snapshot. Then it drives the real app, so it opens windows for a few minutes and
+ * needs an unlocked session: the viewport-layer autotest (its checks depend on macOS, Windows, Wayland or X11), the
+ * NSAccessibility snapshot on macOS, then the startup, memory and size benchmark on a product build. The budgets
+ * gate macOS; Windows and Linux publish them.
  */
 export function v2Steps(platform, benchmarkEnvironment) {
   const steps = [
@@ -321,7 +322,21 @@ export function v2Steps(platform, benchmarkEnvironment) {
       'never',
     ]),
   ];
-  if (platform !== 'darwin') return steps;
+  // The app runs on the three desktop OSes; the NSAccessibility snapshot exists on macOS only.
+  if (!['darwin', 'linux', 'win32'].includes(platform)) return steps;
+  const accessibilitySnapshot =
+    platform === 'darwin'
+      ? [
+          pythonStep(
+            'v2-ax-snapshot',
+            'v2 NSAccessibility snapshot',
+            ['scripts/v2-gates.py', 'ax-snapshot'],
+            {
+              dependsOn: ['v2-build-autotest'],
+            },
+          ),
+        ]
+      : [];
   return [
     ...steps,
     cargoStep('v2-build-autotest', 'v2 release build with the autotest probes', [
@@ -336,9 +351,7 @@ export function v2Steps(platform, benchmarkEnvironment) {
     pythonStep('v2-autotest', 'v2 viewport layer autotest', ['scripts/v2-gates.py', 'autotest'], {
       dependsOn: ['v2-build-autotest'],
     }),
-    pythonStep('v2-ax-snapshot', 'v2 NSAccessibility snapshot', ['scripts/v2-gates.py', 'ax-snapshot'], {
-      dependsOn: ['v2-build-autotest'],
-    }),
+    ...accessibilitySnapshot,
     cargoStep('v2-build-release', 'v2 product release build', [
       'build',
       '--locked',
@@ -968,7 +981,7 @@ function printHelp() {
 
 Profiles: ${LOCAL_GATE_PROFILES.join(', ')}
   full runs every deterministic gate and the soak offline; dependency audits remain opt-in.
-  v2 checks the GPUI preview; on macOS it opens the app for a few minutes (unlocked session).
+  v2 checks the GPUI preview and opens the app for a few minutes (unlocked session, idle machine).
 
 Options:
   --plan                       Print the resolved local plan without executing it

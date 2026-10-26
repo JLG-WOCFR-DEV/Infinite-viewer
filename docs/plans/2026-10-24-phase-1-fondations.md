@@ -851,6 +851,43 @@ rapport JSON est publié sous `artifacts/v2/phase1-2026-10-26/` (critère 7). Le
 **Fin :** critère de sortie 5. Les écarts HDR propres à chaque OS (W6, L6) peuvent rester ouverts : ils sont
 attendus en phase 3.
 
+**Préparation (26 octobre 2026).** Tout ce qui se fait depuis le Mac est fait. Les sessions sur les machines restent
+à faire : la procédure par machine est dans [P1.9 : sessions Windows 11 et Linux Wayland](2026-10-26-p1-9-windows-linux.md).
+
+1. **Contrôle croisé de l'app complète.** `scripts/v2-cross-clippy.sh linux|windows` passe Clippy strict sur les
+   quatre membres v2, pour `x86_64-unknown-linux-gnu` et `x86_64-pc-windows-gnu`.
+   - Le compilateur C (`v2-stub-cc.sh`), pkg-config (`v2-stub-pkg-config.sh`) et windres y sont des stubs. Ils
+     lèvent le blocage noté en P1.4 et P1.5 (SQLite embarqué, shim de `wayland-backend`, fontconfig) pour la
+     vérification de types seulement.
+   - Le contrôle a trouvé un import inutilisé hors macOS, venu de P1.8 (`autotest.rs`). Corrigé.
+2. **Profil `v2` sur les trois OS.** Windows et Linux gagnent le build `autotest`, l'autotest, le build produit et le
+   benchmark. L'instantané `NSAccessibility` reste propre à macOS ; Narrator et Orca restent manuels (A1 à A11).
+3. **Seuils par plateforme** dans `scripts/v2-gates.py` : macOS, Windows, Wayland et X11. La table est dans le
+   document de procédure.
+   - Windows : l'atomicité du redimensionnement est publiée, pas bloquante. `DirectComposition` ne partage aucune
+     transaction avec GPUI ; W2 la vérifie.
+   - Wayland : pas de pilote automatique (aucune API client pour redimensionner, faire un hit-test ou injecter une
+     entrée). Restent bloquants : la couche créée, aucun événement reçu, la relecture f16 et les présentations
+     asynchrones.
+   - X11 : la couche doit être refusée avec la raison « X11 session », et la fenêtre doit s'ouvrir (part
+     automatique de L7). La passe tourne aussi sous XWayland : `env -u WAYLAND_DISPLAY`.
+   - La relecture n'est bloquante hors macOS que sur une surface f16 copiable. Sur une surface SDR, l'écart reste
+     ouvert (W6, L6).
+   - Les budgets de P1.8 ne bloquent que macOS. Ailleurs, ils sont publiés (décision D7), et chaque lancement et
+     chaque échantillon de mémoire doivent aboutir. Mémoire comparée : `PrivateUsage` sous Windows, USS sous Linux.
+   - Les rapports portent le nom de leur plateforme (`autotest-gate-wayland.json`), et l'auto-test des scripts couvre
+     les quatre plateformes.
+4. **App.**
+   - L'autotest lit l'état de la fenêtre par GPUI sous Wayland et X11, et l'enregistre aussi quand la couche manque.
+   - L'identité de machine décrit Windows et Linux (OS, noyau, processeur, serveur d'affichage, bureau), sans nom
+     d'hôte.
+   - **Repli sans couche :** sous X11, ou si la couche est refusée, le viewport peint le fond de la fenêtre au lieu
+     de rester transparent. Il s'annonce « Viewport : couche HDR indisponible ». Test de régression sans fenêtre :
+     `a_refused_layer_leaves_an_opaque_viewport_that_says_so`.
+5. **Gates sur macOS :** rustfmt, Clippy strict, Nextest (77 tests), l'auto-test des scripts et
+   `validate-local-automation` passent. RESULT_PROFILE
+6. **Reste à faire sur les machines :** build, lancement, tests, W1 et W3, puis L1, L3 et L7 ; corriger ce qui casse.
+
 ## 5. Ordre et parallélisme
 
 ```text
@@ -901,5 +938,6 @@ P1.0 ──▶ P1.1 ──┬─▶ P1.2 ──▶ P1.3 ────────
 | D4  | Qui exécute les lots : Codex, sessions Claude, ou mélange                                   | Tout                   | Codex pour P1.7 (suite de L6) ; Claude pour P1.0 à P1.6                                                                                       |
 | D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | Seulement si M3 montre une couture visible                                                                                                    |
 | D6  | Machines : écran HDR ou XDR, PC Windows 11 avec écran HDR, poste Linux Wayland              | Critères 4 et 5        | À indiquer ; à défaut, une VM pour W1/W3 et L1/L3 (sans HDR)                                                                                  |
+| D7  | Budgets de démarrage, de mémoire et de taille propres à Windows et à Linux                  | Gates P1.9 hors macOS  | Après les premiers rapports bruts : la mesure plus environ 25 % ; d'ici là, publiés sans bloquer                                              |
 | D7  | Fichiers réels pour la phase 2 (photos de l'utilisateur, ou téléchargement de jeux publics) | Phase 2                | Voir la liste manuelle, section R                                                                                                             |
 | D8  | Fusion des branches de spike                                                                | P1.0                   | Ne pas fusionner. Citer leurs SHA dans l'ADR et copier le code utile dans les nouveaux crates ; supprimer les branches à la fin de la phase 1 |

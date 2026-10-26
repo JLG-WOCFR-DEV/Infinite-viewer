@@ -73,6 +73,20 @@ impl ViewportHost {
         self.native
     }
 
+    /// Whether the native layer was tried and refused (an X11 session, a compositor or driver failure). The
+    /// viewport then paints an opaque background, so the chrome never sits over a transparent hole.
+    pub const fn is_unavailable(&self) -> bool {
+        self.native && self.error.is_some()
+    }
+
+    /// A host whose layer was refused, for headless tests of that fallback.
+    #[must_use]
+    pub fn unavailable(error: SurfaceError) -> Self {
+        let mut host = Self::new();
+        host.error = Some(error);
+        host
+    }
+
     /// A host that never creates the native layer, for headless UI tests.
     #[must_use]
     pub const fn headless() -> Self {

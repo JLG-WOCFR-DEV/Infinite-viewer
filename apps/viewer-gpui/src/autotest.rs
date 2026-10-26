@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use ui_kit::{App, Context, Entity, Window};
+#[cfg(target_os = "macos")]
+use ui_kit::{App, Entity};
+use ui_kit::{Context, Window, WindowVisibility};
 use viewport_surface::{Driver, FrameRecord, PhaseSummary, summarise};
 
 use crate::shell::Shell;
@@ -26,7 +28,17 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// The first `key=value` or `key: value` line of `text` whose key is `key`, unquoted.
+fn field(text: &str, key: &str, separator: char) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once(separator)?;
+        (name.trim() == key).then(|| value.trim().trim_matches('"').to_owned())
+    })
+}
+
+/// OS, hardware and session of the run. Never a host or user name.
 fn machine_identity() -> serde_json::Value {
+    let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     if cfg!(target_os = "macos") {
         json!({
             "os": "macOS",
@@ -37,8 +49,43 @@ fn machine_identity() -> serde_json::Value {
             "memory_bytes": command("sysctl", &["-n", "hw.memsize"]),
             "displays": viewport_surface::display_inventory(),
         })
+    } else if cfg!(target_os = "windows") {
+        json!({
+            "os": "Windows",
+            "os_version": command("cmd", &["/C", "ver"]),
+            "arch": std::env::consts::ARCH,
+            "cpu": env("PROCESSOR_IDENTIFIER"),
+            "cores": env("NUMBER_OF_PROCESSORS"),
+        })
+    } else if cfg!(target_os = "linux") {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        json!({
+            "os": field(&read("/etc/os-release"), "PRETTY_NAME", '=').unwrap_or_else(|| "Linux".to_owned()),
+            "kernel": command("uname", &["-r"]),
+            "arch": std::env::consts::ARCH,
+            "cpu": field(&read("/proc/cpuinfo"), "model name", ':'),
+            "memory": field(&read("/proc/meminfo"), "MemTotal", ':'),
+            // GPUI picks Wayland when `WAYLAND_DISPLAY` is set, X11 otherwise.
+            "display_server": if env("WAYLAND_DISPLAY").is_some() { "wayland" } else { "x11" },
+            "session_type": env("XDG_SESSION_TYPE"),
+            "desktop": env("XDG_CURRENT_DESKTOP"),
+        })
     } else {
         json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH })
+    }
+}
+
+/// Whether the window is presented and active. macOS and Windows ask the window server through the driver; GPUI
+/// answers elsewhere (Wayland has no client query for occlusion or focus, and X11 has no layer, so no driver).
+fn window_state(driver: Option<&Driver>, window: &Window) -> (bool, bool) {
+    match driver {
+        Some(driver) if cfg!(any(target_os = "macos", windows)) => {
+            (driver.occlusion_visible(), driver.is_key())
+        }
+        _ => (
+            window.visibility() == WindowVisibility::Visible,
+            window.is_window_active(),
+        ),
     }
 }
 
@@ -124,7 +171,11 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
             .ok()
             .flatten();
         let Some(driver) = driver else {
-            let _done = this.update(cx, |shell, cx| {
+            // No layer (an X11 session, a refused layer): the report records the error and the window state.
+            let _done = this.update_in(cx, |shell, window, cx| {
+                let (visible, key) = window_state(None, window);
+                shell.window_visible_and_key = Some((visible, key));
+                shell.note(format!("no native layer; window visible: {visible}, active: {key}"));
                 write_report(shell, "autotest");
                 cx.quit();
             });
@@ -133,13 +184,10 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
 
         driver.float_above_others();
         sleep(300).await;
-        let _ = this.update(cx, |shell, cx| {
-            shell.window_visible_and_key = Some((driver.occlusion_visible(), driver.is_key()));
-            shell.note(format!(
-                "window occlusion visible: {}, key: {}",
-                driver.occlusion_visible(),
-                driver.is_key()
-            ));
+        let _ = this.update_in(cx, |shell, window, cx| {
+            let (visible, key) = window_state(Some(&driver), window);
+            shell.window_visible_and_key = Some((visible, key));
+            shell.note(format!("window occlusion visible: {visible}, key: {key}"));
             shell.host.request_repaint();
             cx.notify();
         });

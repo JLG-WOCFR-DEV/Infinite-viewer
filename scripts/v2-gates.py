@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Local v2 gates that drive the real app (macOS): layer autotest, NSAccessibility snapshot, startup benchmark.
+"""Local v2 gates that drive the real app: layer autotest, NSAccessibility snapshot, startup benchmark.
 
     python3 scripts/v2-gates.py autotest       # needs a `--features autotest` release build and an unlocked session
-    python3 scripts/v2-gates.py ax-snapshot [--update]   # same build
+    python3 scripts/v2-gates.py ax-snapshot [--update]   # same build, macOS only
     python3 scripts/v2-gates.py measure        # needs a product release build (no features)
 
 Every run uses a fresh data directory and no catalogue, so the window is the same on every machine. Reports go to
-`artifacts/v2/local-gates/` and never record a local path, a user name or a host name. Each gate exits 1 when one of
+`artifacts/v2/local-gates/`, named after the platform (`autotest-gate-wayland.json`), and never record a local path,
+a user name or a host name. On Linux, `env -u WAYLAND_DISPLAY python3 scripts/v2-gates.py autotest` runs the X11
+path (XWayland) in a Wayland session. Each gate exits 1 when one of
 its checks fails, and prints why.
+
+The checks depend on the platform the layer runs on (`host_platform`): macOS and Windows have a scripted driver,
+Wayland has none (no client API resizes, hit-tests or posts input for another surface), and X11 has no layer at all.
+What a platform cannot measure is published or left to the manual checks (W1-W6, L1-L7), never passed by default.
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "target" / "release" / "infinite-viewer-gpui"
+BINARY = ROOT / "target" / "release" / ("infinite-viewer-gpui.exe" if sys.platform == "win32" else "infinite-viewer-gpui")
 OUT = ROOT / "artifacts" / "v2" / "local-gates"
 AX_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-ax.txt"
 
@@ -42,6 +48,48 @@ BUDGETS = {
     "first_frame_p95_ms": 600.0,
     "idle_physical_footprint_p50_mib": 64.0,
     "stripped_binary_bytes": 25_000_000,
+}
+# The budgets come from the macOS spike and gate macOS only. On Windows and Linux they are evaluated against the
+# closest metric and published until a human sets per-OS budgets from the first raw reports (decision D7).
+BUDGET_PLATFORMS = ("macos",)
+STARTUP_RUNS = 20
+MEMORY_RUNS = 5
+
+# Gated autotest checks per platform; every other check is still computed and published.
+AUTOTEST_GATES = {
+    "macos": (
+        "window visible and key",
+        "native layer",
+        "resize frames",
+        "resize frames in the host transaction",
+        "resize size mismatches",
+        "events received by the layer",
+        "hit test of the viewport grid",
+        "readback deeper than 8 bits",
+        "asynchronous presents in 3 s",
+    ),
+    # DirectComposition shares no transaction with GPUI's device: resize atomicity is published, W2 checks it.
+    # Messages are posted to GPUI's HWND, so the window needs to be visible, not foreground.
+    "windows": (
+        "window visible",
+        "native layer",
+        "resize frames",
+        "resize size mismatches",
+        "events received by the layer",
+        "hit test of the viewport grid",
+        "readback deeper than 8 bits",
+        "asynchronous presents in 3 s",
+    ),
+    # No resize, hit test or input driver on Wayland: L2 and L3 are manual.
+    "wayland": (
+        "window visible",
+        "native layer",
+        "events received by the layer",
+        "readback deeper than 8 bits",
+        "asynchronous presents in 3 s",
+    ),
+    # X11 has no below-parent child: the layer must be refused with its reason, and the window must still open (L7).
+    "x11": ("window visible", "layer refused in an X11 session"),
 }
 
 
@@ -73,19 +121,57 @@ def summary(samples: list[float], unit: str, duration_s: float) -> dict:
 
 
 def command(*args: str) -> str:
-    result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=False)
+    except OSError:
+        return ""
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def host_platform() -> str:
+    """`macos`, `windows`, `wayland` or `x11`: where the layer runs. GPUI picks Wayland when `WAYLAND_DISPLAY` is set."""
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "wayland" if os.environ.get("WAYLAND_DISPLAY") else "x11"
+    return sys.platform
+
+
+def read_text(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def first_field(text: str, key: str, separator: str) -> str:
+    for line in text.splitlines():
+        name, found, value = line.partition(separator)
+        if found and name.strip() == key:
+            return value.strip().strip('"')
+    return ""
+
+
+def cpu_brand() -> str:
+    if sys.platform == "darwin":
+        return command("sysctl", "-n", "machdep.cpu.brand_string")
+    if sys.platform == "win32":
+        output = command("reg", "query", r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "/v", "ProcessorNameString")
+        return output.rsplit("REG_SZ", 1)[-1].strip() if "REG_SZ" in output else ""
+    return first_field(read_text("/proc/cpuinfo"), "model name", ":")
+
+
 def machine() -> dict:
-    """Hardware and OS, plus the runner's non-personal alias. No host or user name."""
+    """Hardware, OS and session, plus the runner's non-personal alias. No host or user name."""
     alias = os.environ.get("INFINITE_VIEWER_BENCH_MACHINE") or "-".join(
         part
         for part in (
             "local",
             sys.platform,
-            platform.machine(),
-            re.sub(r"[^a-z0-9]+", "-", command("sysctl", "-n", "machdep.cpu.brand_string").lower()).strip("-"),
+            platform.machine().lower(),
+            re.sub(r"[^a-z0-9]+", "-", cpu_brand().lower()).strip("-"),
         )
         if part
     )
@@ -93,10 +179,27 @@ def machine() -> dict:
     if sys.platform == "darwin":
         identity |= {
             "model": command("sysctl", "-n", "hw.model"),
-            "cpu": command("sysctl", "-n", "machdep.cpu.brand_string"),
+            "cpu": cpu_brand(),
             "cores": command("sysctl", "-n", "hw.ncpu"),
             "memory_bytes": command("sysctl", "-n", "hw.memsize"),
             "os": f"macOS {command('sw_vers', '-productVersion')} ({command('sw_vers', '-buildVersion')})",
+        }
+    elif sys.platform == "win32":
+        identity |= {
+            "cpu": cpu_brand(),
+            "cores": os.cpu_count(),
+            "os": f"Windows {platform.release()} ({platform.version()})",
+        }
+    elif sys.platform.startswith("linux"):
+        identity |= {
+            "cpu": cpu_brand(),
+            "cores": os.cpu_count(),
+            "memory": first_field(read_text("/proc/meminfo"), "MemTotal", ":"),
+            "os": first_field(read_text("/etc/os-release"), "PRETTY_NAME", "=") or "Linux",
+            "kernel": platform.release(),
+            "display_server": host_platform(),
+            "session_type": os.environ.get("XDG_SESSION_TYPE"),
+            "desktop": os.environ.get("XDG_CURRENT_DESKTOP"),
         }
     identity["rustc"] = command("rustc", "-V")
     return identity
@@ -133,9 +236,12 @@ def check(name: str, ok: bool, value, expectation: str) -> dict:
 
 
 def machine_load() -> dict:
-    """The one-minute load average against the core count: GPUI's frame pacing slips on a busy machine."""
-    one_minute = os.getloadavg()[0]
+    """The one-minute load average against the core count: GPUI's frame pacing slips on a busy machine. Windows has
+    no load average: `busy` is then unknown (None)."""
     cores = os.cpu_count() or 1
+    if not hasattr(os, "getloadavg"):
+        return {"loadavg_1m": None, "cores": cores, "busy": None}
+    one_minute = os.getloadavg()[0]
     return {"loadavg_1m": round(one_minute, 2), "cores": cores, "busy": one_minute > cores / 2}
 
 
@@ -148,8 +254,8 @@ def report_checks(gate: str, checks: list[dict]) -> bool:
 # ---- autotest -------------------------------------------------------------------------------------------------
 
 
-def evaluate_autotest(report: dict) -> tuple[list[dict], dict]:
-    """Gated checks and published figures of one `autotest.json`."""
+def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[dict], dict]:
+    """Gated checks and published figures of one `autotest.json` on `platform_name` (see `AUTOTEST_GATES`)."""
     phases = report.get("phases") or {}
     window = report.get("window") or {}
     resize = phases.get("resize_sweep") or {}
@@ -157,16 +263,30 @@ def evaluate_autotest(report: dict) -> tuple[list[dict], dict]:
     animation = phases.get("animate_async") or {}
     hit = report.get("hit_test") or {}
     readback = ((report.get("readback") or {}).get("surface")) or {}
+    surface_format = (report.get("surface") or {}).get("format")
     changes = resize.get("geometry_change_frames") or 0
     atomic = resize.get("geometry_change_with_host_transaction") or 0
-    checks = [
+    error = report.get("error") or ""
+    every = [
         check(
             "window visible and key",
             window.get("visible") is True and window.get("key") is True,
             window or None,
             "visible and key: run with the session unlocked and the screen awake",
         ),
+        check(
+            "window visible",
+            window.get("visible") is True,
+            window or None,
+            "visible: run with the session unlocked and the screen awake",
+        ),
         check("native layer", report.get("error") is None and report.get("surface") is not None, report.get("error"), "no error"),
+        check(
+            "layer refused in an X11 session",
+            report.get("surface") is None and "X11 session" in error,
+            report.get("error"),
+            "no surface, error naming the X11 session",
+        ),
         check("resize frames", changes >= RESIZE_FRAMES_MIN, changes, f">= {RESIZE_FRAMES_MIN}"),
         check(
             "resize frames in the host transaction",
@@ -196,8 +316,18 @@ def evaluate_autotest(report: dict) -> tuple[list[dict], dict]:
         ),
         check("asynchronous presents in 3 s", (animation.get("presented") or 0) >= ASYNC_PRESENTS_MIN, animation.get("presented"), f">= {ASYNC_PRESENTS_MIN}"),
     ]
+    gated = set(AUTOTEST_GATES.get(platform_name, AUTOTEST_GATES["macos"]))
+    # The depth check guards the f16 path. Off macOS an SDR format, or a surface that cannot be copied, is an open
+    # HDR gap (W6, L6), not a regression.
+    copyable = (report.get("surface") or {}).get("copy_src_supported", True)
+    if platform_name != "macos" and (surface_format != "Rgba16Float" or not copyable):
+        gated.discard("readback deeper than 8 bits")
+    checks = [item for item in every if item["check"] in gated]
     sidebar_changes = sidebar.get("geometry_change_frames") or 0
     published = {
+        "platform": platform_name,
+        "surface_format": surface_format,
+        "not_gated": [item for item in every if item["check"] not in gated],
         "resize_atomic": f"{atomic}/{changes}",
         "layout_only_atomic": f"{sidebar.get('geometry_change_with_host_transaction') or 0}/{sidebar_changes}",
         "layout_only_note": "published, not gated: transactional presents for layout-only changes wait for D5",
@@ -209,7 +339,8 @@ def evaluate_autotest(report: dict) -> tuple[list[dict], dict]:
 
 def run_autotest() -> int:
     require_binary()
-    out = OUT / "autotest"
+    platform_name = host_platform()
+    out = OUT / f"autotest-{platform_name}"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as data:
@@ -225,16 +356,17 @@ def run_autotest() -> int:
               "(was it built with `--features autotest`?)")
         return 1
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    checks, published = evaluate_autotest(report)
-    passed = report_checks("autotest", checks)
+    checks, published = evaluate_autotest(report, platform_name)
+    passed = report_checks(f"autotest ({platform_name})", checks)
     load = machine_load()
     if not passed and load["busy"]:
         print(f"note: the machine was busy (load {load['loadavg_1m']} on {load['cores']} cores); a red frame-pacing "
               "check may come from that load. It stays red: rerun on an idle machine before concluding.")
     write_json(
-        OUT / "autotest-gate.json",
+        OUT / f"autotest-gate-{platform_name}.json",
         {
             "schema": "infinite-viewer/v2/local-gates/autotest@1",
+            "platform": platform_name,
             **provenance(),
             "machine": machine(),
             "duration_s": round(duration, 2),
@@ -338,16 +470,103 @@ def footprint_mib(pid: int) -> float | None:
     return float(match.group(1)) * {"K": 1 / 1024, "M": 1, "G": 1024}[match.group(2)]
 
 
-def evaluate_budgets(startup: dict, memory: dict, binary: dict) -> list[dict]:
+def windows_memory_mib(pid: int) -> dict:
+    """Working set and private commit (`PrivateUsage`) from `K32GetProcessMemoryInfo`."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            *((name, ctypes.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
+                "PrivateUsage",
+            )),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    query_limited_information, vm_read = 0x1000, 0x0010
+    handle = kernel32.OpenProcess(query_limited_information | vm_read, False, pid)
+    if not handle:
+        return {}
+    try:
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return {}
+        return {"rss": counters.WorkingSetSize / 2**20, "private": counters.PrivateUsage / 2**20}
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def parse_smaps_rollup(text: str) -> dict:
+    """RSS, PSS and private (USS) memory in MiB from the text of `/proc/<pid>/smaps_rollup`."""
+    kib = {match.group(1): int(match.group(2)) for match in re.finditer(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)}
+    if "Rss" not in kib:
+        return {}
+    return {
+        "rss": kib["Rss"] / 1024,
+        "pss": kib.get("Pss", 0) / 1024,
+        "private": (kib.get("Private_Clean", 0) + kib.get("Private_Dirty", 0)) / 1024,
+    }
+
+
+def linux_memory_mib(pid: int) -> dict:
+    return parse_smaps_rollup(read_text(f"/proc/{pid}/smaps_rollup"))
+
+
+def memory_sample(pid: int) -> dict:
+    """One idle sample in MiB. `private` is the metric compared with the budget: the physical footprint on macOS
+    (what Activity Monitor shows), private commit on Windows, private resident memory (USS) on Linux."""
+    if sys.platform == "darwin":
+        resident = command("ps", "-o", "rss=", "-p", str(pid))
+        physical = footprint_mib(pid)
+        return {
+            **({"rss": int(resident) / 1024} if resident else {}),
+            **({"private": physical} if physical is not None else {}),
+        }
+    if sys.platform == "win32":
+        return windows_memory_mib(pid)
+    return linux_memory_mib(pid)
+
+
+MEMORY_METRIC = {
+    "macos": "physical footprint (vmmap)",
+    "windows": "private commit (PrivateUsage)",
+    "wayland": "private resident memory, USS (smaps_rollup)",
+    "x11": "private resident memory, USS (smaps_rollup)",
+}
+
+
+def evaluate_budgets(startup: dict, memory: dict, binary: dict, platform_name: str = "macos") -> list[dict]:
+    """Each budget, with `gated` false where the macOS budgets only inform (see `BUDGET_PLATFORMS`)."""
     values = {
         "first_frame_p50_ms": startup["main_to_first_frame_ms"]["p50"],
         "first_frame_p95_ms": startup["main_to_first_frame_ms"]["p95"],
         "idle_physical_footprint_p50_mib": (memory.get("physical_footprint_mib") or {}).get("p50"),
         "stripped_binary_bytes": binary.get("stripped_bytes"),
     }
+    gated = platform_name in BUDGET_PLATFORMS
     return [
         check(name, values[name] is not None and values[name] <= budget, values[name], f"<= {budget}")
+        | {"gated": gated}
         for name, budget in BUDGETS.items()
+    ]
+
+
+def evaluate_samples(startup: dict, memory: dict) -> list[dict]:
+    """Gated everywhere: every launch reached its first frame and every idle sample was read."""
+    first_frames = startup["main_to_first_frame_ms"]["count"]
+    footprints = (memory.get("physical_footprint_mib") or {}).get("count", 0)
+    return [
+        check("launches that reached a first frame", first_frames == startup["runs"], first_frames, f"{startup['runs']}"),
+        check("idle memory samples", footprints == memory["runs"], footprints, f"{memory['runs']}"),
     ]
 
 
@@ -381,7 +600,7 @@ def measure_startup(runs: int, data: Path) -> dict:
 
 
 def measure_idle_memory(runs: int, settle_s: float, data: Path) -> dict:
-    rss, footprint = [], []
+    rss, footprint, pss = [], [], []
     started = time.perf_counter()
     for _ in range(runs):
         process = subprocess.Popen(
@@ -392,24 +611,32 @@ def measure_idle_memory(runs: int, settle_s: float, data: Path) -> dict:
             stderr=subprocess.DEVNULL,
         )
         time.sleep(settle_s)
-        resident = command("ps", "-o", "rss=", "-p", str(process.pid))
-        if resident:
-            rss.append(int(resident) / 1024)
-        physical = footprint_mib(process.pid)
-        if physical is not None:
-            footprint.append(physical)
+        sample = memory_sample(process.pid)
+        if "rss" in sample:
+            rss.append(sample["rss"])
+        if "private" in sample:
+            footprint.append(sample["private"])
+        if "pss" in sample:
+            pss.append(sample["pss"])
         process.terminate()
         process.wait(timeout=10)
         time.sleep(0.5)
     duration = time.perf_counter() - started
     return {
         "note": f"main window 1200x780 over the HDR pattern, no catalogue, idle {settle_s} s after launch, one process",
+        "runs": runs,
+        "metric": MEMORY_METRIC.get(host_platform(), "private memory"),
         "rss_mib": summary(rss, "MiB", duration),
         "physical_footprint_mib": summary(footprint, "MiB", duration) if footprint else None,
+        **({"pss_mib": summary(pss, "MiB", duration)} if pss else {}),
     }
 
 
 def measure_binary() -> dict:
+    if sys.platform == "win32":
+        # MSVC links the symbols into a separate .pdb: the .exe as built is what packaging ships.
+        size = BINARY.stat().st_size
+        return {"release_bytes": size, "stripped_bytes": size, "note": "MSVC release .exe, symbols in the .pdb"}
     with tempfile.TemporaryDirectory() as scratch:
         stripped = Path(scratch) / "stripped"
         subprocess.run(["strip", "-o", str(stripped), str(BINARY)], check=True, capture_output=True)
@@ -423,17 +650,24 @@ def measure_binary() -> dict:
 
 def run_measure() -> int:
     require_binary()
+    platform_name = host_platform()
     started = time.perf_counter()
     with tempfile.TemporaryDirectory() as data:
-        startup = measure_startup(20, Path(data))
-        memory = measure_idle_memory(5, 6.0, Path(data))
+        startup = measure_startup(STARTUP_RUNS, Path(data))
+        memory = measure_idle_memory(MEMORY_RUNS, 6.0, Path(data))
     binary = measure_binary()
-    budgets = evaluate_budgets(startup, memory, binary)
-    passed = report_checks("measure", budgets)
+    budgets = evaluate_budgets(startup, memory, binary, platform_name)
+    samples = evaluate_samples(startup, memory)
+    passed = report_checks("measure", samples + [item for item in budgets if item["gated"]])
+    for item in budgets:
+        if not item["gated"]:
+            print(f"{'within' if item['ok'] else 'OVER'} provisional macOS budget (published, not gated on "
+                  f"{platform_name}): {item['check']} = {item['value']} ({item['expected']})")
     write_json(
-        OUT / "startup-memory-size.json",
+        OUT / f"startup-memory-size-{platform_name}.json",
         {
             "schema": "infinite-viewer/v2/local-gates/startup-memory-size@1",
+            "platform": platform_name,
             **provenance(),
             "machine": machine(),
             "duration_s": round(time.perf_counter() - started, 2),
@@ -441,6 +675,7 @@ def run_measure() -> int:
             "binary": binary,
             "startup": startup,
             "idle_memory": memory,
+            "samples": samples,
             "budgets": budgets,
             "passed": passed,
         },
@@ -452,8 +687,8 @@ def main(arguments: list[str]) -> int:
     if not arguments or arguments[0] not in ("autotest", "ax-snapshot", "measure"):
         print(__doc__)
         return 2
-    if sys.platform != "darwin":
-        print("these gates drive the macOS app; Windows and Linux follow in P1.9")
+    if arguments[0] == "ax-snapshot" and sys.platform != "darwin":
+        print("the NSAccessibility snapshot is macOS only; Narrator (Windows) and Orca (Linux) passes are manual (A1-A11)")
         return 2
     if arguments[0] == "autotest":
         return run_autotest()

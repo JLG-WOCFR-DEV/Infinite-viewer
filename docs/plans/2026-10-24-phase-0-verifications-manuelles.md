@@ -158,15 +158,15 @@ Build sur un hôte MSVC, ou MinGW avec `windres` dans le `PATH`.
 Matériel : GNOME 48+ ou KDE Plasma 6 avec HDR activé, Mesa ou NVIDIA récents, paquets de développement Wayland.
 Faire aussi une session X11.
 
-| #   | Vérification                                             | Attendu                                                                                                                      | Résultat |
-| --- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------- |
-| L1  | Mire sous le chrome                                      | Si elle s'affiche **par-dessus** le chrome, le compositeur ignore `place_below(parent)` : noter le compositeur et sa version |          |
-| L2  | Redimensionnement interactif                             | Pas de couture attendue (mode sync). Enregistrer avec l'outil du compositeur                                                 |          |
-| L3  | Pointeur, défilement, pincement, clavier                 | Tout va à GPUI. Un clic sur le viewport n'active rien d'autre                                                                |          |
-| L4  | Popup                                                    | Au-dessus de la mire                                                                                                         |          |
-| L5  | Échelle fractionnaire 125 % et 150 %, changement d'écran | La mire reste nette (viewporter)                                                                                             |          |
-| L6  | Espace couleur négocié (stderr ou relecture)             | Avec un espace HDR, la rampe dépasse le blanc de l'interface. Avec `Srgb`, noter les versions du compositeur et du pilote    |          |
-| L7  | Session X11                                              | L'app démarre, montre le chrome et indique « HDR layer failed: X11 session … SDR fallback »                                  |          |
+| #   | Vérification                                             | Attendu                                                                                                                                                                        | Résultat |
+| --- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| L1  | Mire sous le chrome                                      | Si elle s'affiche **par-dessus** le chrome, le compositeur ignore `place_below(parent)` : noter le compositeur et sa version                                                   |          |
+| L2  | Redimensionnement interactif                             | Pas de couture attendue (mode sync). Enregistrer avec l'outil du compositeur                                                                                                   |          |
+| L3  | Pointeur, défilement, pincement, clavier                 | Tout va à GPUI. Un clic sur le viewport n'active rien d'autre                                                                                                                  |          |
+| L4  | Popup                                                    | Au-dessus de la mire                                                                                                                                                           |          |
+| L5  | Échelle fractionnaire 125 % et 150 %, changement d'écran | La mire reste nette (viewporter)                                                                                                                                               |          |
+| L6  | Espace couleur négocié (stderr ou relecture)             | Avec un espace HDR, la rampe dépasse le blanc de l'interface. Avec `Srgb`, noter les versions du compositeur et du pilote                                                      |          |
+| L7  | Session X11                                              | L'app démarre, montre le chrome et indique « HDR layer failed: X11 session … SDR fallback ». App v2 : viewport opaque « Couche HDR indisponible », raison dans la barre d'état |          |
 
 ## Section R : fichiers réels (spike fidélité, puis phase 2)
 

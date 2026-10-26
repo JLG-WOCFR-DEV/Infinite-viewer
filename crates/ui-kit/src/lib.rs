@@ -58,8 +58,8 @@ pub use gpui_kit::{
     KeyDownEvent, KeyUpEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollWheelEvent, SharedString,
     Size, Stateful, Styled, Subscription, Text, TitlebarOptions, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, point,
-    px, relative, rgb, rgba, size, transparent_black,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility,
+    canvas, div, point, px, relative, rgb, rgba, size, transparent_black,
 };
 
 /// Registers an element for headless test queries; inert without the `test-support` feature.

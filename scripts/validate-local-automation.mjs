@@ -325,28 +325,28 @@ for (const platform of ['darwin', 'linux', 'win32']) {
   for (const id of ['v2-gates-selftest', 'v2-rust-format', 'v2-clippy', 'v2-nextest']) {
     assert(ids.includes(id), `the v2 profile must run ${id} on ${platform}`);
   }
-  const appSteps = ['v2-autotest', 'v2-ax-snapshot', 'v2-measure'];
-  assert(
-    appSteps.every((id) => ids.includes(id) === (platform === 'darwin')),
-    `the v2 app gates run on macOS only until P1.9 (${platform})`,
-  );
-  if (platform === 'darwin') {
-    const step = (id) => v2Plan.steps.find((candidate) => candidate.id === id);
-    assert(
-      step('v2-autotest').dependsOn?.includes('v2-build-autotest') &&
-        step('v2-ax-snapshot').dependsOn?.includes('v2-build-autotest'),
-      'the autotest and AX snapshot must use the autotest build',
-    );
-    assert(
-      step('v2-measure').dependsOn?.includes('v2-build-release') &&
-        ids.indexOf('v2-build-release') > ids.indexOf('v2-ax-snapshot'),
-      'the benchmark must measure the product build, made after the autotest runs',
-    );
-    assert(
-      step('v2-measure').env?.INFINITE_VIEWER_BENCH_MACHINE === 'local-darwin-test-machine',
-      'the benchmark must record the non-personal machine alias',
-    );
+  for (const id of ['v2-build-autotest', 'v2-autotest', 'v2-build-release', 'v2-measure']) {
+    assert(ids.includes(id), `the v2 profile must drive the app (${id}) on ${platform}`);
   }
+  assert(
+    ids.includes('v2-ax-snapshot') === (platform === 'darwin'),
+    `the NSAccessibility snapshot runs on macOS only; Narrator and Orca passes stay manual (${platform})`,
+  );
+  const step = (id) => v2Plan.steps.find((candidate) => candidate.id === id);
+  assert(
+    step('v2-autotest').dependsOn?.includes('v2-build-autotest') &&
+      (platform !== 'darwin' || step('v2-ax-snapshot').dependsOn?.includes('v2-build-autotest')),
+    `the autotest and AX snapshot must use the autotest build (${platform})`,
+  );
+  assert(
+    step('v2-measure').dependsOn?.includes('v2-build-release') &&
+      ids.indexOf('v2-build-release') > ids.indexOf(platform === 'darwin' ? 'v2-ax-snapshot' : 'v2-autotest'),
+    `the benchmark must measure the product build, made after the autotest runs (${platform})`,
+  );
+  assert(
+    step('v2-measure').env?.INFINITE_VIEWER_BENCH_MACHINE === `local-${platform}-test-machine`,
+    `the benchmark must record the non-personal machine alias (${platform})`,
+  );
 }
 
 const performancePlan = createLocalGatePlan({

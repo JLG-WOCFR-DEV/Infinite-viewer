@@ -33,6 +33,11 @@ def failed(report):
     return sorted(item["check"] for item in checks if not item["ok"])
 
 
+def failed_on(report, platform_name):
+    checks, _ = gates.evaluate_autotest(report, platform_name)
+    return sorted(item["check"] for item in checks if not item["ok"])
+
+
 def broken(path, value):
     report = copy.deepcopy(GOOD)
     target = report
@@ -103,4 +108,63 @@ assert gates.percentile([1.0, 2.0, 3.0, 4.0], 50) == 2.5
 assert set(gates.machine_load()) == {"loadavg_1m", "cores", "busy"}
 assert gates.summary([], "ms", 0.0)["p50"] is None
 
-print("v2 gates self-test: autotest checks, AX snapshot lines and diff, budgets and percentiles passed")
+# Windows: DirectComposition has no host transaction, and posted messages need a visible window, not a foreground one.
+windows = broken(["phases", "resize_sweep", "geometry_change_with_host_transaction"], 0)
+windows["window"]["key"] = False
+assert failed_on(windows, "windows") == [], failed_on(windows, "windows")
+assert failed_on(broken(["window", "visible"], False), "windows") == ["window visible"]
+assert failed_on(broken(["hit_test", "other"], 2), "windows") == ["hit test of the viewport grid"]
+assert failed_on(broken(["phases", "resize_sweep", "geometry_change_frames"], 0), "windows") == ["resize frames"]
+_, published = gates.evaluate_autotest(windows, "windows")
+assert "resize frames in the host transaction" in [item["check"] for item in published["not_gated"]], published
+
+# Wayland: no driver, so no resize, hit test or key; an SDR format leaves the depth check to L6.
+wayland = {key: value for key, value in GOOD.items() if key != "hit_test"}
+wayland["phases"] = {"animate_async": {"presented": 179}}
+wayland["window"] = {"visible": True, "key": False}
+assert failed_on(wayland, "wayland") == [], failed_on(wayland, "wayland")
+sdr = copy.deepcopy(wayland) | {"surface": {"format": "Bgra8Unorm"}, "readback": {"surface": {"banding_unique_f16": 80, "banding_unique_8bit": 80}}}
+assert failed_on(sdr, "wayland") == [], "an SDR Wayland surface is an open HDR gap (L6), not a failure"
+assert failed_on(copy.deepcopy(wayland) | {"readback": {"surface": {"banding_unique_f16": 80}}}, "wayland") == [
+    "readback deeper than 8 bits"
+], "an f16 surface that reads back 8-bit levels fails everywhere"
+refused = copy.deepcopy(wayland) | {"error": "native layer: the compositor has no wl_subcompositor", "surface": None}
+assert failed_on(refused, "wayland") == ["native layer"], failed_on(refused, "wayland")
+assert failed_on(broken(["phases", "animate_async", "presented"], 3) | {"hit_test": None}, "wayland") == [
+    "asynchronous presents in 3 s"
+]
+
+# X11: the layer must be refused for the right reason, with the window open (L7).
+x11 = {
+    "error": "no native viewport layer on this platform: X11 session: no below-parent native child exists",
+    "surface": None,
+    "window": {"visible": True, "key": True},
+    "input": {"layer_events_received": 0},
+}
+assert failed_on(x11, "x11") == [], failed_on(x11, "x11")
+assert failed_on(GOOD, "x11") == ["layer refused in an X11 session"], "a layer under X11 means the wrong session"
+assert failed_on(x11 | {"error": "native layer: x"}, "x11") == ["layer refused in an X11 session"]
+assert failed_on(x11 | {"window": {"visible": False}}, "x11") == ["window visible"]
+
+# Budgets gate macOS only; launches and samples are gated everywhere.
+published_budgets = gates.evaluate_budgets(slow, memory, {"stripped_bytes": 1}, "windows")
+assert [item["gated"] for item in published_budgets] == [False] * 4 and published_budgets[0]["ok"] is False
+assert all(item["gated"] for item in gates.evaluate_budgets(startup, memory, {"stripped_bytes": 1}))
+startup_runs = {"runs": 20, **startup}
+memory_runs = {"runs": 5, **memory}
+assert all(item["ok"] for item in gates.evaluate_samples(startup_runs, memory_runs))
+assert [item["check"] for item in gates.evaluate_samples(startup_runs | {"runs": 21}, memory_runs | {"physical_footprint_mib": None}) if not item["ok"]] == [
+    "launches that reached a first frame",
+    "idle memory samples",
+]
+rollup = """55d1c0000000-7ffd5a7fe000 ---p 00000000 00:00 0                          [rollup]
+Rss:              101376 kB
+Pss:               80128 kB
+Private_Clean:      2048 kB
+Private_Dirty:     59392 kB
+"""
+assert gates.parse_smaps_rollup(rollup) == {"rss": 99.0, "pss": 78.25, "private": 60.0}, gates.parse_smaps_rollup(rollup)
+assert gates.parse_smaps_rollup("") == {}
+assert gates.host_platform() in {"macos", "windows", "wayland", "x11"}
+
+print("v2 gates self-test: autotest checks per platform, AX snapshot lines and diff, budgets, samples and percentiles passed")

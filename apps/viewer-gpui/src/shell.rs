@@ -2,7 +2,8 @@
 //! status bar, all built with `ui-kit`.
 //!
 //! The viewport region paints nothing, so GPUI leaves alpha 0 there and the native layer shows through; every
-//! chrome surface paints its own background. Phase 1 draws the calibration pattern in the layer, driven by the
+//! chrome surface paints its own background. When the layer is refused (X11, a driver failure), the region paints
+//! the window background and says so. Phase 1 draws the calibration pattern in the layer, driven by the
 //! calibration commands (manual checks M1–M7).
 
 use std::cell::RefCell;
@@ -787,11 +788,18 @@ impl Shell {
                     )
                 })
         });
-        // The viewport region paints nothing, so GPUI leaves alpha 0 here and the layer shows.
+        let unavailable = self.host.is_unavailable();
+        let palette = theme::palette(cx);
+        // The viewport region paints nothing, so GPUI leaves alpha 0 here and the layer shows. Without a layer it
+        // paints the window background instead: a transparent region would show the desktop (X11) or garbage.
         div()
             .id("viewport")
             .role(Role::Image)
-            .aria_label("Viewport : mire de calibration HDR")
+            .aria_label(if unavailable {
+                "Viewport : couche HDR indisponible"
+            } else {
+                "Viewport : mire de calibration HDR"
+            })
             .track_focus(&self.pane_focus)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&pane_focus, cx);
@@ -809,7 +817,19 @@ impl Shell {
                 .absolute()
                 .size_full(),
             )
-            .when(self.host.is_native(), |this| {
+            .when(unavailable, |this| {
+                this.bg(palette.background)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(palette.muted_foreground)
+                    .child(text_with_id(
+                        "viewport-unavailable",
+                        "Couche HDR indisponible : la mire n’est pas affichée. La raison est dans la barre d’état.",
+                    ))
+            })
+            .when(self.host.is_native() && !unavailable, |this| {
                 this.child(div().absolute().top(px(6.0)).left(px(6.0)).child(overlay_label(
                     "label-ramp",
                     "rampe de luminance 0 → max (repère noir = 1,0, rouge = marge)",
