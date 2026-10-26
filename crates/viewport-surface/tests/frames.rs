@@ -60,6 +60,7 @@ fn summary_counts_atomic_and_non_atomic_geometry_changes() {
     assert_eq!(summary.geometry_change_frames, 3);
     assert_eq!(summary.geometry_change_with_host_transaction, 1);
     assert_eq!(summary.geometry_change_without_host_transaction, 2);
+    assert_eq!(summary.geometry_change_not_presented, 0);
     assert_eq!(summary.size_mismatch_frames, 1);
     assert_eq!(summary.size_mismatch_max_px, 5);
     assert_eq!(summary.live_resize_frames, 2);
@@ -79,4 +80,23 @@ fn summary_of_a_still_viewport_has_no_geometry_ratio() {
     assert_eq!(summary.geometry_change_frames, 0);
     assert_eq!(summary.atomic_geometry_ratio(), None);
     assert_eq!(summarise(&[]).frames, 0);
+}
+
+/// P1.9: with the window occluded nothing presents, yet every frame still carried the host's transaction flag. The
+/// summary counted them as atomic, so the gate read 236/236 for a sweep that showed nothing.
+#[test]
+fn geometry_changes_that_never_presented_are_not_atomic() {
+    let frames: Vec<FrameRecord> = (0u64..)
+        .zip([900.0, 910.0, 920.0, 930.0])
+        .map(|(index, width)| FrameRecord {
+            presented: index == 0,
+            ..frame(16_000 * index, width, Some(true), device(width))
+        })
+        .collect();
+    let summary = summarise(&frames);
+    assert_eq!(summary.presented, 1);
+    assert_eq!(summary.geometry_change_frames, 3);
+    assert_eq!(summary.geometry_change_not_presented, 3);
+    assert_eq!(summary.geometry_change_with_host_transaction, 0);
+    assert_eq!(summary.atomic_geometry_ratio(), Some(0.0));
 }

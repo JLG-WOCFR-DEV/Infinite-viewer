@@ -89,6 +89,25 @@ fn window_state(driver: Option<&Driver>, window: &Window) -> (bool, bool) {
     }
 }
 
+/// Starts `phase`: its frames are tagged with it, and the window's visibility at that moment is recorded. The
+/// macOS surface refuses drawables while the window is occluded (wgpu 30), so a covered window explains a phase
+/// without presents.
+fn enter(shell: &mut Shell, driver: &Driver, phase: &'static str) {
+    shell.host.phase = phase;
+    shell
+        .visibility_by_phase
+        .push((phase, driver.occlusion_visible(), window_details(driver)));
+}
+
+/// What the driver reports about the window: `AppKit`'s view on macOS, occlusion alone elsewhere.
+fn window_details(driver: &Driver) -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    let details = driver.window_details();
+    #[cfg(not(target_os = "macos"))]
+    let details = json!({ "visible": driver.occlusion_visible() });
+    details
+}
+
 /// Writes the report into `VIEWPORT_SURFACE_OUT` (default `target/viewport-surface-autotest`) and returns its file
 /// name.
 pub fn write_report(shell: &Shell, label: &str) -> String {
@@ -135,6 +154,16 @@ pub fn write_report_to(shell: &Shell, label: &str, out: &Path) -> String {
         },
         "hit_test": shell.hit_test,
         "window": shell.window_visible_and_key.map(|(visible, key)| json!({ "visible": visible, "key": key })),
+        "visibility_by_phase": shell
+            .visibility_by_phase
+            .iter()
+            .map(|(phase, visible, details)| json!({ "phase": phase, "visible": visible, "window": details }))
+            .collect::<Vec<_>>(),
+        "window_changes": shell
+            .window_changes
+            .iter()
+            .map(|(ms, phase, details)| json!({ "ms": ms, "phase": phase, "window": details }))
+            .collect::<Vec<_>>(),
         "popup_frames_rendered": *shell.popup_frames.borrow(),
         "readback": shell.host.readback(),
         "phases": summaries,
@@ -183,6 +212,30 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         };
 
         driver.float_above_others();
+        driver.refuse_minimise();
+        // Polls the window's state every 100 ms until the scenario ends, and records each change with its time and
+        // phase: a red run then says when and how the window left the screen.
+        let (shell_handle, watcher) = (this.clone(), driver.clone());
+        let started = Instant::now();
+        cx.spawn(async move |cx| {
+            let mut last = serde_json::Value::Null;
+            loop {
+                let details = window_details(&watcher);
+                let alive = shell_handle.update(cx, |shell, _| {
+                    if details != last {
+                        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        shell.window_changes.push((ms, shell.host.phase, details.clone()));
+                    }
+                    shell.host.phase != "done"
+                });
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+                last = details;
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+        })
+        .detach();
         sleep(300).await;
         let _ = this.update_in(cx, |shell, window, cx| {
             let (visible, key) = window_state(Some(&driver), window);
@@ -195,7 +248,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
 
         // 1. Static frame and readback.
         let _ = this.update(cx, |shell, cx| {
-            shell.host.phase = "readback";
+            enter(shell, &driver, "readback");
             shell.host.read_back();
             cx.notify();
         });
@@ -204,7 +257,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         // 2. Input routing: synthetic events at the centre of the viewport, then in the sidebar.
         let centre = this
             .update(cx, |shell, _| {
-                shell.host.phase = "input";
+                enter(shell, &driver, "input");
                 shell.host.bounds().map(|bounds| logical(bounds).center())
             })
             .ok()
@@ -241,7 +294,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         // 3. Engine-owned animation: asynchronous presents for 3 s, while GPUI stays idle.
         let paints_before = this
             .update_in(cx, |shell, window, cx| {
-                shell.host.phase = "animate_async";
+                enter(shell, &driver, "animate_async");
                 shell.toggle_animation(window, cx);
                 shell.host.paints
             })
@@ -255,7 +308,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         sleep(200).await;
 
         // 4. Layout-only geometry change: sidebar width sweep, one step per frame.
-        let _ = this.update(cx, |shell, _| shell.host.phase = "sidebar_sweep");
+        let _ = this.update(cx, |shell, _| enter(shell, &driver, "sidebar_sweep"));
         for step in 0..120u8 {
             let _ = this.update(cx, |shell, cx| {
                 shell.sidebar_width = 220.0 * 0.5f32.mul_add((f32::from(step) * 0.1).cos(), 0.5);
@@ -270,7 +323,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         sleep(200).await;
 
         // 5. Programmatic window resize sweep, one step per frame.
-        let _ = this.update(cx, |shell, _| shell.host.phase = "resize_sweep");
+        let _ = this.update(cx, |shell, _| enter(shell, &driver, "resize_sweep"));
         let (width, height) = driver.window_content_size();
         let sweep_started = Instant::now();
         for step in 0..240u8 {
@@ -286,7 +339,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         sleep(300).await;
 
         // 5b. Real live resize: a paced corner drag through the window server.
-        let _ = this.update(cx, |shell, _| shell.host.phase = "live_resize_drag");
+        let _ = this.update(cx, |shell, _| enter(shell, &driver, "live_resize_drag"));
         driver.live_resize_drag((-2.0, 2.0), (-240.0, -150.0), 180, Duration::from_millis(16));
         sleep(400).await;
         let (after_width, after_height) = driver.window_content_size();
@@ -300,7 +353,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
 
         // 6. GPUI popup window over the viewport.
         let _ = this.update_in(cx, |shell, window, cx| {
-            shell.host.phase = "popup";
+            enter(shell, &driver, "popup");
             shell.toggle_popup(window, cx);
         });
         sleep(1200).await;
@@ -315,7 +368,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         sleep(300).await;
 
         let _ = this.update(cx, |shell, cx| {
-            shell.host.phase = "done";
+            enter(shell, &driver, "done");
             let file = write_report(shell, "autotest");
             tracing::info!(%file, "autotest report written");
             if std::env::var_os("VIEWPORT_SURFACE_KEEP_OPEN").is_none() {

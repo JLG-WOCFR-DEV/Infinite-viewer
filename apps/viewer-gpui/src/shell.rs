@@ -202,6 +202,13 @@ pub struct Shell {
     /// Whether the window was visible and key when the scenario started: a locked session shows neither.
     #[cfg(feature = "autotest")]
     pub window_visible_and_key: Option<(bool, bool)>,
+    /// Whether the window was visible on screen as each autotest phase began. An occluded window presents nothing.
+    #[cfg(feature = "autotest")]
+    /// With `AppKit`'s view of the window and the app on macOS (null elsewhere).
+    pub visibility_by_phase: Vec<(&'static str, bool, serde_json::Value)>,
+    /// Every change of that view during the scenario, polled every 100 ms: milliseconds, phase, new state.
+    #[cfg(feature = "autotest")]
+    pub window_changes: Vec<(u64, &'static str, serde_json::Value)>,
     notes: Vec<String>,
     last_command: SharedString,
     paths: Option<Paths>,
@@ -294,6 +301,10 @@ impl Shell {
             hit_test: None,
             #[cfg(feature = "autotest")]
             window_visible_and_key: None,
+            #[cfg(feature = "autotest")]
+            visibility_by_phase: Vec::new(),
+            #[cfg(feature = "autotest")]
+            window_changes: Vec::new(),
             notes: Vec::new(),
             last_command: SharedString::default(),
             paths: options.paths,

@@ -61,6 +61,7 @@ AUTOTEST_GATES = {
         "window visible and key",
         "native layer",
         "resize frames",
+        "resize frames presented",
         "resize frames in the host transaction",
         "resize size mismatches",
         "events received by the layer",
@@ -74,6 +75,7 @@ AUTOTEST_GATES = {
         "window visible",
         "native layer",
         "resize frames",
+        "resize frames presented",
         "resize size mismatches",
         "events received by the layer",
         "hit test of the viewport grid",
@@ -266,6 +268,7 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
     surface_format = (report.get("surface") or {}).get("format")
     changes = resize.get("geometry_change_frames") or 0
     atomic = resize.get("geometry_change_with_host_transaction") or 0
+    shown = changes - (resize.get("geometry_change_not_presented") or 0)
     error = report.get("error") or ""
     every = [
         check(
@@ -288,6 +291,13 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
             "no surface, error naming the X11 session",
         ),
         check("resize frames", changes >= RESIZE_FRAMES_MIN, changes, f">= {RESIZE_FRAMES_MIN}"),
+        # A frame that never presented leaves the old image at the new geometry: the sweep showed nothing new.
+        check(
+            "resize frames presented",
+            changes > 0 and shown / changes >= RESIZE_ATOMIC_MIN,
+            f"{shown}/{changes}",
+            f">= {RESIZE_ATOMIC_MIN:.0%}",
+        ),
         check(
             "resize frames in the host transaction",
             changes > 0 and atomic / changes >= RESIZE_ATOMIC_MIN,
@@ -326,6 +336,10 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
     sidebar_changes = sidebar.get("geometry_change_frames") or 0
     published = {
         "platform": platform_name,
+        "hidden_phases": [
+            entry.get("phase") for entry in report.get("visibility_by_phase") or [] if entry.get("visible") is False
+        ],
+        "window_events": window_events(report),
         "surface_format": surface_format,
         "not_gated": [item for item in every if item["check"] not in gated],
         "resize_atomic": f"{atomic}/{changes}",
@@ -335,6 +349,24 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
         "async_present_interval_ms": animation.get("present_interval"),
     }
     return checks, published
+
+
+def window_events(report: dict) -> list[str]:
+    """When the window left the screen during the run, from the app's 100 ms watch of AppKit's state (macOS)."""
+    events, before = [], {}
+    for change in report.get("window_changes") or []:
+        state = change.get("window") or {}
+        for key, became, label in (
+            ("app_active", False, "the app lost the foreground"),
+            ("miniaturized", True, "the window was minimised"),
+            ("ordered_in", False, "the window was ordered out"),
+            ("on_active_space", False, "the window left the active Space"),
+            ("app_hidden", True, "the app was hidden"),
+        ):
+            if state.get(key) is became and before.get(key) is not became:
+                events.append(f"{label} at {change.get('ms')} ms ({change.get('phase')})")
+        before = state
+    return events
 
 
 def run_autotest() -> int:
@@ -359,6 +391,13 @@ def run_autotest() -> int:
     checks, published = evaluate_autotest(report, platform_name)
     passed = report_checks(f"autotest ({platform_name})", checks)
     load = machine_load()
+    if not passed and published["hidden_phases"]:
+        print(f"note: the window was not visible on screen when these phases began: {', '.join(published['hidden_phases'])}. "
+              "macOS gives no drawable to a covered window, so nothing presented. Another window, a Space switch, "
+              "the screen saver or a process that drives the desktop took it off screen: rerun without using the "
+              "Mac and with no automation agent running. It stays red.")
+    for event in published["window_events"]:
+        print(f"note: {event}")
     if not passed and load["busy"]:
         print(f"note: the machine was busy (load {load['loadavg_1m']} on {load['cores']} cores); a red frame-pacing "
               "check may come from that load. It stays red: rerun on an idle machine before concluding.")

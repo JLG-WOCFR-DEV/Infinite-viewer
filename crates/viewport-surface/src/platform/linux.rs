@@ -308,6 +308,9 @@ impl Driver {
     ) {
     }
 
+    /// Minimising is covered by the manual checks here; the macOS driver refuses it during the scripted run.
+    pub const fn refuse_minimise(&self) {}
+
     pub const fn float_above_others(&self) {}
 
     #[must_use]

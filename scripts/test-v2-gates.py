@@ -57,7 +57,26 @@ assert failed(broken(["phases", "resize_sweep", "geometry_change_with_host_trans
 assert failed(broken(["phases", "resize_sweep", "geometry_change_frames"], 0)) == [
     "resize frames",
     "resize frames in the host transaction",
+    "resize frames presented",
 ], "a sweep without frames must fail, not divide by zero"
+# P1.9: an occluded window presents nothing; the old summary still counted those frames as atomic.
+hidden = broken(["phases", "resize_sweep", "geometry_change_not_presented"], 236)
+hidden["phases"]["resize_sweep"]["geometry_change_with_host_transaction"] = 0
+hidden["visibility_by_phase"] = [{"phase": "readback", "visible": True}, {"phase": "resize_sweep", "visible": False}]
+assert failed(hidden) == ["resize frames in the host transaction", "resize frames presented"], failed(hidden)
+assert gates.evaluate_autotest(hidden)[1]["hidden_phases"] == ["resize_sweep"]
+hidden["window_changes"] = [
+    {"ms": 0, "phase": "interactive", "window": {"app_active": True, "miniaturized": False}},
+    {"ms": 1449, "phase": "animate_async", "window": {"app_active": False, "miniaturized": False}},
+    {"ms": 5318, "phase": "sidebar_sweep", "window": {"app_active": False, "miniaturized": True}},
+]
+assert gates.window_events(hidden) == [
+    "the app lost the foreground at 1449 ms (animate_async)",
+    "the window was minimised at 5318 ms (sidebar_sweep)",
+], gates.window_events(hidden)
+assert gates.window_events(GOOD) == []
+assert failed_on(hidden, "windows") == ["resize frames presented"], failed_on(hidden, "windows")
+assert failed(broken(["phases", "resize_sweep", "geometry_change_not_presented"], 2)) == [], "2/236 unpresented is within 99 %"
 assert failed(broken(["input", "layer_events_received"], 1)) == ["events received by the layer"]
 assert failed(broken(["hit_test", "layer"], 3)) == ["hit test of the viewport grid"]
 assert failed(broken(["readback", "surface", "banding_unique_f16"], 80)) == ["readback deeper than 8 bits"]
@@ -114,7 +133,10 @@ windows["window"]["key"] = False
 assert failed_on(windows, "windows") == [], failed_on(windows, "windows")
 assert failed_on(broken(["window", "visible"], False), "windows") == ["window visible"]
 assert failed_on(broken(["hit_test", "other"], 2), "windows") == ["hit test of the viewport grid"]
-assert failed_on(broken(["phases", "resize_sweep", "geometry_change_frames"], 0), "windows") == ["resize frames"]
+assert failed_on(broken(["phases", "resize_sweep", "geometry_change_frames"], 0), "windows") == [
+    "resize frames",
+    "resize frames presented",
+]
 _, published = gates.evaluate_autotest(windows, "windows")
 assert "resize frames in the host transaction" in [item["check"] for item in published["not_gated"]], published
 

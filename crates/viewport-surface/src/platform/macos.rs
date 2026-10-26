@@ -306,7 +306,7 @@ mod driver {
     use objc2::{MainThreadMarker, msg_send};
     use objc2_app_kit::{
         NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow,
-        NSWindowOcclusionState,
+        NSWindowOcclusionState, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSSize, NSString};
 
@@ -524,6 +524,14 @@ mod driver {
             self.window.makeKeyAndOrderFront(None);
         }
 
+        /// For the scripted run only: the window cannot be minimised. Another process that drives the desktop (an
+        /// automation agent) minimised it mid-run in P1.9, and a minimised window gets no drawable, so the run
+        /// measured nothing. The AX dump keeps the normal window, so its snapshot is unchanged.
+        pub fn refuse_minimise(&self) {
+            self.window
+                .setStyleMask(self.window.styleMask() & !NSWindowStyleMask::Miniaturizable);
+        }
+
         #[must_use]
         pub fn is_key(&self) -> bool {
             self.window.isKeyWindow()
@@ -534,6 +542,27 @@ mod driver {
             self.window
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible)
+        }
+
+        /// What `AppKit` says about the window and the app, to explain an occluded window: another Space, the
+        /// window ordered out or minimised, the app hidden or deactivated.
+        #[must_use]
+        pub fn window_details(&self) -> serde_json::Value {
+            let app = NSApplication::sharedApplication(self.mtm);
+            // The bundle identifier of the app in front: which process took the foreground, not what it shows.
+            let frontmost = objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .and_then(|front| front.bundleIdentifier())
+                .map(|identifier| identifier.to_string());
+            serde_json::json!({
+                "frontmost": frontmost,
+                "on_active_space": self.window.isOnActiveSpace(),
+                "ordered_in": self.window.isVisible(),
+                "miniaturized": self.window.isMiniaturized(),
+                "key": self.window.isKeyWindow(),
+                "app_active": app.isActive(),
+                "app_hidden": app.isHidden(),
+            })
         }
 
         /// The window's `NSAccessibility` tree as `VoiceOver` reads it, `depth` levels deep and at most

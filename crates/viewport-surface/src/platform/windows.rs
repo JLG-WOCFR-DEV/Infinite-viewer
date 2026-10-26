@@ -337,6 +337,10 @@ mod driver {
         ) {
         }
 
+        /// Minimising is covered by the manual checks here; the macOS driver refuses it during the scripted run.
+        #[allow(clippy::unused_self, reason = "the same API as macOS")]
+        pub const fn refuse_minimise(&self) {}
+
         pub fn float_above_others(&self) {
             // SAFETY: plain Win32 call on GPUI's HWND.
             let _ =

@@ -106,10 +106,13 @@ pub struct PhaseSummary {
     pub size_mismatch_max_px: u32,
     /// Frames in which the viewport rectangle changed.
     pub geometry_change_frames: usize,
-    /// ... of which the host presented inside the same compositor transaction: those are atomic with the chrome.
+    /// ... presented inside the host's compositor transaction: those are atomic with the chrome.
     pub geometry_change_with_host_transaction: usize,
-    /// ... of which the host did not: chrome and viewport may differ for one compositor frame.
+    /// ... presented outside it: chrome and viewport may differ for one compositor frame.
     pub geometry_change_without_host_transaction: usize,
+    /// ... never presented (an occluded window, no drawable): the layer kept its old content at the new geometry,
+    /// so these are not atomic either.
+    pub geometry_change_not_presented: usize,
     pub live_resize_frames: usize,
 }
 
@@ -165,7 +168,9 @@ pub fn summarise(frames: &[FrameRecord]) -> PhaseSummary {
         let changed = index > 0 && frames[index - 1].logical != frame.logical;
         if changed {
             summary.geometry_change_frames += 1;
-            if frame.native.host_presents_with_transaction == Some(true) {
+            if !frame.presented {
+                summary.geometry_change_not_presented += 1;
+            } else if frame.native.host_presents_with_transaction == Some(true) {
                 summary.geometry_change_with_host_transaction += 1;
             } else {
                 summary.geometry_change_without_host_transaction += 1;
