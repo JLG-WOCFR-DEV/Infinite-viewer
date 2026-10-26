@@ -918,6 +918,39 @@ d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé 
 | 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                         | humain               | 4       |
 | 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                   | humain               | —       |
 
+**Point 1 : autotest qui ne présente plus rien (26 octobre 2026).** Diagnostiqué et corrigé côté test (`469ece2`).
+Le profil n'est pas encore vert : il faut une machine au repos.
+
+1. **Cause.** Un autre processus ôtait la fenêtre de l'écran pendant le scénario.
+   - Le scénario relève maintenant l'état AppKit toutes les 100 ms. Ce relevé a montré l'app passer au second plan,
+     puis sa fenêtre réduite dans le Dock environ 4 s plus tard.
+   - Une fenêtre réduite ne reçoit plus de drawable (wgpu 30 renvoie `Occluded`), donc rien ne se présentait.
+   - Le premier plan est pris par `com.google.chrome.for.testing` (le Chrome de Playwright d'un autre projet, ici à
+     l'écran), `com.google.Chrome` et `com.openai.codex`. L'auteur de la réduction n'est pas identifié ; un agent
+     qui pilote le bureau (Codex Computer Use tournait) est le suspect probable.
+   - L'app se comporte correctement : elle reprend dès que la fenêtre revient.
+2. **Défaut du gate, corrigé.** Le résumé comptait chaque changement de géométrie comme atomique même sans
+   présentation. Le passage 1 affichait ainsi 236/236 pour un balayage qui n'avait rien montré.
+   - Un changement non présenté est maintenant compté à part (`geometry_change_not_presented`) et n'est plus
+     atomique. Test de régression : `geometry_changes_that_never_presented_are_not_atomic`.
+   - Le gate bloque « resize frames presented » sous macOS et Windows.
+   - En cas de rouge, il nomme les phases commencées fenêtre hors écran, et donne l'heure de la perte du premier plan
+     et de la réduction, avec l'app alors au premier plan.
+3. **Isolation.** Pendant le scénario scripté seulement, la fenêtre refuse d'être réduite, comme `float_above_others`
+   la garde au-dessus des autres. Le dump AX garde la fenêtre normale, et son instantané ne change pas.
+4. **Piste écartée.** Un passage a montré 3 s sans aucune frame d'animation, l'app étant au second plan. Une activité
+   `NSProcessInfo` contre App Nap a été essayée, puis retirée : sans elle, l'animation garde sa cadence, même l'app
+   désactivée exprès 2,5 s plus tôt. L'arrêt n'est donc pas reproduit, et sa cause reste ouverte. Le relevé de
+   fenêtre le datera s'il revient.
+5. **Profil sur `469ece2`.** 5 étapes vertes, puis l'autotest rouge, avec 218/236 frames dans la transaction au
+   redimensionnement.
+   - Toutes les frames ont été présentées, la fenêtre était visible et aucune réduction n'a eu lieu.
+   - Les frames hors transaction commencent avant la perte du premier plan, avec une charge moyenne de 22 sur
+     10 cœurs (Playwright, bun et un émulateur d'autres projets). C'est le glissement sous charge de P1.8.
+   - Preuves : `artifacts/v2/phase1-p1.9/469ece2-red/` et `quality-v2-469ece2.log`. Le seuil reste à 99 %.
+   - Pour un vert : mettre en pause l'automatisation des autres projets (Playwright, Codex), puis relancer
+     `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique même sous charge.
+
 ## 5. Ordre et parallélisme
 
 ```text
