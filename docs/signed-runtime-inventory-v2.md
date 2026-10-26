@@ -1,6 +1,6 @@
 # Inventaire du détecteur signé macOS, version 2
 
-Le type [`SignedMacOsInventory`](../crates/file-type-runtime-inventory/src/signed-macos.rs) prépare
+Le type [`SignedMacOsInventory`](../crates/file-type-runtime-inventory/src/signed_macos.rs) prépare
 le contrat de données du [runtime signé](plans/2026-10-17-signed-runtime-contract-review.md).
 Il analyse des octets sans accès au disque, sans Tauri et sans appel à Security.framework.
 Un résultat valide ne prouve ni la signature ni la présence d'un fichier. Ce parseur n'est pas encore

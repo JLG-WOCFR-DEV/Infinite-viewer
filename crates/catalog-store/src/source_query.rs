@@ -17,7 +17,6 @@ use super::{
 pub const MAX_CHOSEN_SOURCES: usize = 24;
 const MAX_QUERY_PAGE_SIZE: usize = 5_000;
 
-#[path = "source_query/board-append.rs"]
 mod board_append;
 pub use board_append::resolve as board_append_assets;
 pub use selection::MAX_SOURCE_SELECTION_ITEMS;
@@ -1010,5 +1009,4 @@ fn read_chosen_sources(connection: &Connection) -> Result<Vec<ChosenSource>, Cat
 }
 
 #[cfg(test)]
-#[path = "source_query_tests.rs"]
 mod tests;

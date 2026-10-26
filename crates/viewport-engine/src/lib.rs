@@ -41,10 +41,8 @@ pub use grid_view::{GridIdentityAnchor, GridView};
 pub use photo_inspection::photo_source_uv;
 pub use scene::{SceneNode, SpatialHash, WorldRect};
 
-#[path = "selection-resize.rs"]
 mod selection_resize;
 pub use selection_resize::SelectionResize;
-#[path = "selection-marquee.rs"]
 mod selection_marquee;
 pub use selection_marquee::SelectionMarquee;
 

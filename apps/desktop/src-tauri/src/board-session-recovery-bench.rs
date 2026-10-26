@@ -181,8 +181,8 @@ fn provenance(root: &std::path::Path) -> Result<Provenance, Box<dyn std::error::
         "apps/desktop/src-tauri/src/viewport-session-action.rs",
         "apps/desktop/src-tauri/src/viewport_host/session-recovery.rs",
         "apps/desktop/src-tauri/src/viewport_host/board.rs",
-        "crates/catalog-store/src/viewer-session.rs",
-        "crates/catalog-store/src/board-selection.rs",
+        "crates/catalog-store/src/viewer_session.rs",
+        "crates/catalog-store/src/board_selection.rs",
         "Cargo.lock",
     ];
     let mut fingerprint = Sha256::new();

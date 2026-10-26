@@ -650,7 +650,7 @@ La commande d'ajout complet ne termine pas F3/F4/F5. Le périmètre retenu deman
 
 - **Sélection par rectangle** : le [snapshot natif](../apps/desktop/src-tauri/src/viewport_host/board.rs)
   déclare `marqueeSupported: true` car le geste et le contour sont implémentés. Le
-  [lecteur catalogue](../crates/catalog-store/src/board-marquee.rs) couvre les occurrences non résidentes,
+  [lecteur catalogue](../crates/catalog-store/src/board_marquee.rs) couvre les occurrences non résidentes,
   rotations, groupes repliés et images manquantes sans écrire dans l'historique. Le scénario Tauri préparé
   doit encore prouver le parcours natif complet : 1 536 objets, annulation, portée obsolète, réponse perdue
   et reprise sans double inversion. Le navigateur valide le transport et l'interface, le GPU est testé hors écran.

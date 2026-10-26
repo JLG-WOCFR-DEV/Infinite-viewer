@@ -1,21 +1,15 @@
 #[cfg(test)]
-#[path = "board-append-sql-probe.rs"]
 mod board_append_sql_probe;
 #[cfg(test)]
-#[path = "board-source-append-bench.rs"]
 mod board_source_append_bench;
 #[cfg(test)]
-#[path = "board-transform-phase-bench.rs"]
 mod board_transform_phase_bench;
-#[path = "catalog-lease.rs"]
 mod catalog_lease;
 #[cfg(test)]
-#[path = "catalog-open-version-tests.rs"]
 mod catalog_open_version_tests;
 mod read_only_open;
 pub use catalog_lease::{CatalogLease, CatalogLeaseError};
 #[cfg(test)]
-#[path = "legacy-board-bench.rs"]
 mod legacy_board_bench;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -24,45 +18,31 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-#[path = "board-append.rs"]
 mod board_append;
-#[path = "board-source-append.rs"]
 mod board_source_append;
 pub use board_source_append::{BoardSourceSelection, MAX_BOARD_SOURCE_SELECTION};
-#[path = "board-documents.rs"]
 mod board_documents;
-#[path = "board-node-operations.rs"]
 mod board_node_operations;
-#[path = "board-operations.rs"]
 mod board_operations;
 pub use board_append::BoardAppendAsset;
-#[path = "board-marquee.rs"]
 mod board_marquee;
-#[path = "board-scale.rs"]
 mod board_scale;
-#[path = "board-selection.rs"]
 mod board_selection;
-#[path = "viewer-session.rs"]
 mod viewer_session;
 pub use viewer_session::{
     ViewerSessionBoardCheckpoint, ViewerSessionCameraMode, ViewerSessionCheckpoint, ViewerSessionDestination,
     ViewerSessionRead, ViewerSessionReceipt, ViewerSessionRestore, ViewerSessionRestoredBoard,
     ViewerSessionRestoredDestination,
 };
-#[path = "board-translation.rs"]
 mod board_translation;
 pub use board_marquee::{BoardMarqueeMode, BoardMarqueeSelection};
 pub use board_scale::BoardScale;
 pub use board_selection::{
     BoardRestoredSelection, BoardSelectionSnapshot, BoardSelectionToken, MAX_BOARD_SELECTION_EXCEPTIONS,
 };
-#[path = "board-overview.rs"]
 mod board_overview;
-#[path = "board-spatial.rs"]
 mod board_spatial;
-#[path = "board-viewport.rs"]
 mod board_viewport;
-#[path = "board-visible-extent.rs"]
 mod board_visible_extent;
 pub use board_documents::{
     BoardAssetNode, BoardAssetNodesPage, BoardCamera, BoardDocument, BoardDocumentsPage, BoardNodeId,
@@ -88,9 +68,7 @@ mod rename_scope;
 pub use rename_query_history::{SourceQueryRenameCursor, SourceQueryRenameOperationsPage};
 mod source_query;
 mod source_scope;
-#[path = "trash-history.rs"]
 mod trash_history;
-#[path = "trash-journal.rs"]
 mod trash_journal;
 pub use source_query::{
     ChosenSource, ChosenSourceBatch, SourceFolderCandidate, SourceQuery, SourceQueryItem, SourceQueryLayout,

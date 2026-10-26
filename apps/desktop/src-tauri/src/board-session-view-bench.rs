@@ -96,8 +96,8 @@ fn optimized_session_view_mode_report() -> Result<(), Box<dyn std::error::Error>
         "apps/desktop/src-tauri/src/board-session-write-bench.rs",
         "apps/desktop/src-tauri/src/board-session-write.rs",
         "apps/desktop/src-tauri/src/board-write-registry.rs",
-        "crates/catalog-store/src/viewer-session.rs",
-        "crates/catalog-store/src/board-selection.rs",
+        "crates/catalog-store/src/viewer_session.rs",
+        "crates/catalog-store/src/board_selection.rs",
         "Cargo.lock",
     ];
     let mut fingerprint = Sha256::new();

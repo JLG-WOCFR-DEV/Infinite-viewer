@@ -72,8 +72,8 @@ fn optimized_camera_ack_report() -> Result<(), Box<dyn std::error::Error>> {
         "apps/desktop/src-tauri/src/viewport-board-runtime.rs",
         "apps/desktop/src-tauri/src/viewport-camera-ack-tests.rs",
         "apps/desktop/src-tauri/src/viewport-camera-ack-bench.rs",
-        "crates/catalog-store/src/board-operations.rs",
-        "crates/catalog-store/src/board-spatial.rs",
+        "crates/catalog-store/src/board_operations.rs",
+        "crates/catalog-store/src/board_spatial.rs",
         "Cargo.lock",
     ];
     let mut fingerprint = Sha256::new();

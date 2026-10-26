@@ -5,35 +5,26 @@
 )]
 
 mod atlas;
-#[path = "board-text.rs"]
 mod board_text;
 pub use board_text::{
     BOARD_TEXT_MAX_TILES, BOARD_TEXT_TILE_EDGE, BoardTextTile, BoardTextUpload, board_text_tiles_fit,
 };
 #[cfg(test)]
-#[path = "board-text-bench.rs"]
 mod board_text_bench;
-#[path = "board-text-packing.rs"]
 mod board_text_packing;
 #[cfg(test)]
-#[path = "board-text-tests.rs"]
 mod board_text_tests;
-#[path = "board-visuals.rs"]
 mod board_visuals;
 pub use board_visuals::BoardVisualKind;
 #[cfg(test)]
-#[path = "board-visuals-bench.rs"]
 mod board_visuals_bench;
 #[cfg(test)]
-#[path = "board-visuals-tests.rs"]
 mod board_visuals_tests;
 mod gallery;
 mod marquee;
 #[cfg(test)]
-#[path = "marquee-bench.rs"]
 mod marquee_bench;
 #[cfg(test)]
-#[path = "marquee-tests.rs"]
 mod marquee_tests;
 pub use gallery::GallerySnapshot;
 #[cfg(test)]
@@ -4911,28 +4902,21 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "scene-media-bench.rs"]
 mod scene_media_bench;
 
 #[cfg(test)]
-#[path = "scene-media-tests.rs"]
 mod scene_media_tests;
 
 #[cfg(test)]
-#[path = "overview-marks-bench.rs"]
 mod overview_marks_bench;
 #[cfg(test)]
-#[path = "precise-world-tests.rs"]
 mod precise_world_tests;
 
 #[cfg(test)]
-#[path = "precise-world-bench.rs"]
 mod precise_world_bench;
 
 #[cfg(test)]
-#[path = "selection-bench.rs"]
 mod selection_bench;
 
 #[cfg(test)]
-#[path = "gesture-preview-bench.rs"]
 mod gesture_preview_bench;

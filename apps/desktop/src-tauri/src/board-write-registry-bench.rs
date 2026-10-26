@@ -124,7 +124,7 @@ fn optimized_board_write_registry_report() -> Result<(), Box<dyn std::error::Err
         "apps/desktop/src-tauri/src/board-session-activation.rs",
         "apps/desktop/src-tauri/src/native-admission.rs",
         "apps/desktop/src-tauri/src/board-write-registry-bench.rs",
-        "crates/catalog-store/src/board-operations.rs",
+        "crates/catalog-store/src/board_operations.rs",
         "Cargo.lock",
     ];
     let mut fingerprint = Sha256::new();

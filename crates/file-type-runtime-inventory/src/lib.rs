@@ -10,7 +10,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-#[path = "signed-macos.rs"]
 mod signed_macos;
 
 pub use signed_macos::SignedMacOsInventory;
