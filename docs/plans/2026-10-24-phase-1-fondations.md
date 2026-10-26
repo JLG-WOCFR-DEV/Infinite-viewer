@@ -967,6 +967,16 @@ Le profil n'est pas encore vert : il faut une machine au repos.
      headless dans `ChatGPT_Holocloth` (126 %), un `vite` dans `Grok-Aria` et un Chrome dans `Jelly-text`. Le
      démarrage mesuré dépend directement de cette charge.
    - Preuves : `artifacts/v2/phase1-p1.9/9257559/` et `quality-v2-9257559.log`. Les budgets ne bougent pas.
+8. **Profil sur `e309e6a`**, après l'arrêt des sessions qui relançaient Holocloth, Grok-Aria et Jelly-text (charge
+   moyenne de 9 à 10) : rouge sur un seul contrôle de l'autotest, « window visible and key ».
+   - À 116 ms, `com.google.chrome.for.testing` a pris le premier plan : c'est le Chrome de Playwright de
+     `Water2D-Linux`, encore actif.
+   - Tout le reste de l'autotest passe. GPUI a reçu les touches synthétiques (4 sur 4), qui sont envoyées à la
+     fenêtre directement.
+   - Les étapes suivantes (instantané AX, build produit, benchmark) n'ont pas tourné.
+   - Le contrôle du focus reste bloquant : le relâcher serait une décision humaine, et un vert obtenu ainsi ne
+     compterait pas.
+   - Preuves : `artifacts/v2/phase1-p1.9/e309e6a-red/` et `quality-v2-e309e6a.log`.
    - Pour un vert : arrêter aussi les autres processus lourds, ne pas utiliser le Mac pendant les quelques minutes
      du profil, puis relancer `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique
      même sous charge.
