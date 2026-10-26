@@ -908,15 +908,15 @@ La préparation ci-dessus reste valable : le contrôle croisé et les gates par 
 `~/phase1-plan.bundle` à refaire après chaque commit. Le critère de sortie 5 reste donc ouvert. La phase 1 vise
 d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé :
 
-| #   | Point                                                                                                                                         | Qui                  | Critère |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
-| 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9` | agent                | 3, 7    |
-| 2   | ~~Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`~~ fait, `4a5b7fe`                              | agent                | 6       |
-| 3   | D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule                      | agent, puis décision | 3       |
-| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                          | agent, puis décision | 7       |
-| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                          | humain               | 2       |
-| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                                             | humain               | 4       |
-| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                                       | humain               | —       |
+| #   | Point                                                                                                                                                                | Qui                  | Critère |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
+| 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9`                        | agent                | 3, 7    |
+| 2   | ~~Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`~~ fait, `4a5b7fe`                                                     | agent                | 6       |
+| 3   | ~~D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule ~~ fait, `61eb8d1`, décision D5 à prendre | agent, puis décision | 3       |
+| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                                                 | agent, puis décision | 7       |
+| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                                                 | humain               | 2       |
+| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                                                                    | humain               | 4       |
+| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                                                              | humain               | —       |
 
 **Point 1 : autotest qui ne présente plus rien (26 octobre 2026).** Diagnostiqué et corrigé côté test (`469ece2`).
 Le profil n'est pas encore vert : il faut une machine au repos.
@@ -1054,6 +1054,60 @@ Le profil n'est pas encore vert : il faut une machine au repos.
    de `VoiceOver` depuis un autre processus n'est pas reproduite non plus : ce terminal n'a pas la permission
    Accessibilité. La sonde pose la même question depuis l'app.
 
+**Point 3 : D5, présentation transactionnelle (26 octobre 2026).** Patch en place (`61eb8d1`, gate `dadd0c9`). Il
+reste ta décision D5, et la vérification visuelle M3.
+
+1. **Cause.** GPUI ne présente dans la transaction Core Animation que les frames dessinées par `displayLayer:`,
+   c'est-à-dire pendant un redimensionnement de fenêtre. Les frames de la display link partent hors transaction,
+   et c'est le cas de tout changement de mise en page, comme le déplacement de la barre latérale. La couche
+   viewport, elle, présente dans la transaction. Le chrome et le viewport arrivaient donc à l'écran dans deux
+   commits différents. Cela donnait 0 % sur la mise en page seule, et les frames ratées du redimensionnement
+   chaque fois que GPUI passait par la display link.
+2. **Patch GPUI** (`third_party/gpui-pre-apple`, raccordé par `[patch.crates-io]`, avec un `PATCH.md`).
+   - C'est le crate publié 0.3.9, avec un seul changement dans `MetalRenderer::draw` : une frame est aussi
+     présentée dans la transaction quand la `CAMetalLayer` du moteur de rendu a `presentsWithTransaction`.
+   - Sans ce drapeau, le comportement est celui d'origine. Un test unitaire couvre la règle.
+   - Le crate copié est exclu du workspace. Le lockfile ne change que par la source de ce crate.
+3. **Côté viewport** (`viewport-surface`, feature `transactional-host`, activée par l'app seulement).
+   - Quand la géométrie du viewport change dans une frame que GPUI présenterait hors transaction, la couche met ce
+     drapeau sur la layer de GPUI.
+   - Elle l'efface sur la file principale, une fois la passe terminée. Une frame `displayLayer:` le met et l'efface
+     elle-même.
+   - Les relevés indiquent les frames demandées (`host_transaction_requested`). Dans les builds de test,
+     `VIEWPORT_SURFACE_HOST_TRANSACTION=off` coupe la demande, pour comparer le même binaire avec et sans.
+   - Vérifié dans les relevés : les frames sans changement de géométrie, et celles du popover, retrouvent le
+     drapeau à « non ».
+4. **Mesure avant et après.** Un seul binaire, 4 paires alternées sans et avec la demande, pour une charge moyenne
+   de 32 à 62.
+
+   | Mesure                                     | Sans demande (= GPUI d'origine) | Avec demande       |
+   | ------------------------------------------ | ------------------------------- | ------------------ |
+   | Mise en page seule, dans la transaction    | 0/112, 0/114, 0/111, 0/114      | 112/112 à 113/113  |
+   | Redimensionnement, dans la transaction     | 165, 179, 156, 229 sur 236      | 236/236 ×4         |
+   | Autotest                                   | 4 rouges                        | 4 verts            |
+   | Coût de notre présentation, barre latérale | p50 1,8 à 4,4 ms                | p50 1,2 à 4,2 ms   |
+   | Intervalle entre frames, barre latérale    | p50 16,7 ms                     | p50 16,7 à 18,0 ms |
+   - Référence avant le patch (ancien binaire, charge de 9 à 23) : mise en page seule 0/114 ×3, redimensionnement
+     227, 236 et 236 sur 236.
+   - Premiers passages après le patch, sous une charge de 72 à 95 : 114/114, 111/111 et 113/113 ; redimensionnement
+     236/236 ×3, dont 60 à 86 frames demandées.
+   - Aucun surcoût n'est mesurable à charge égale : l'écart entre passages vient de la charge. Le temps que GPUI
+     passe dans `waitUntilScheduled` n'est pas mesuré par ce relevé.
+   - Rapports bruts : `artifacts/v2/phase1-d5/` (non versionnés).
+
+5. **Gate.** « layout-only frames in the host transaction » devient bloquant sous macOS, au même seuil de 99 % ; il
+   reste publié ailleurs. L'auto-test des scripts couvre le cas sans D5.
+6. **Profil sur `dadd0c9`** : rouge sur un seul contrôle, « window visible and key ».
+   - Google Chrome, puis une app Electron, ont pris le premier plan à 109 ms. Charge moyenne de 40.
+   - Tous les contrôles d'atomicité passent : 236/236 et 113/113.
+   - Les étapes suivantes (AX, focus, benchmark) n'ont pas tourné.
+   - Preuves : `artifacts/v2/phase1-p1.9/dadd0c9-red/`.
+7. **Non vérifié.**
+   - Ce que l'œil voit à l'écran (M3) : ce relevé lit le drapeau de transaction au moment de notre présentation,
+     pas la composition finale. Il faut un enregistrement d'écran image par image, ou la vérification M3 à la main.
+   - Le profil vert sur une machine au repos.
+   - La taille du binaire avec le patch, puisque le benchmark n'a pas tourné.
+
 ## 5. Ordre et parallélisme
 
 ```text
@@ -1102,7 +1156,7 @@ P1.0 ──▶ P1.1 ──┬─▶ P1.2 ──▶ P1.3 ────────
 | D2  | Nom affiché, bundle ID et dossier de données de la v2                                       | P1.6                   | `Infinite Viewer` avec un suffixe « Preview » et un bundle ID distinct, jusqu'à la parité                                                     |
 | D3  | Sort du lot S0 non commité                                                                  | Checkout principal, L2 | Commit « parqué » sur sa branche, sans fusion ; la logique de session sera reprise en phase 6                                                 |
 | D4  | Qui exécute les lots : Codex, sessions Claude, ou mélange                                   | Tout                   | Codex pour P1.7 (suite de L6) ; Claude pour P1.0 à P1.6                                                                                       |
-| D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | Seulement si M3 montre une couture visible                                                                                                    |
+| D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | **Implémenté** (`61eb8d1`, point 3) : le garder, après relecture de `third_party/gpui-pre-apple/PATCH.md` ; M3 confirmera à l'œil             |
 | D6  | Machines : écran HDR ou XDR, PC Windows 11 avec écran HDR, poste Linux Wayland              | Critères 4 et 5        | À indiquer ; à défaut, une VM pour W1/W3 et L1/L3 (sans HDR)                                                                                  |
 | D7  | Budgets de démarrage, de mémoire et de taille propres à Windows et à Linux                  | Gates P1.9 hors macOS  | Après les premiers rapports bruts : la mesure plus environ 25 % ; d'ici là, publiés sans bloquer                                              |
 | D7  | Fichiers réels pour la phase 2 (photos de l'utilisateur, ou téléchargement de jeux publics) | Phase 2                | Voir la liste manuelle, section R                                                                                                             |
