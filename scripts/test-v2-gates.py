@@ -22,7 +22,11 @@ GOOD = {
             "geometry_change_with_host_transaction": 234,
             "size_mismatch_frames": 0,
         },
-        "sidebar_sweep": {"geometry_change_frames": 110, "geometry_change_with_host_transaction": 0},
+        "sidebar_sweep": {
+            "geometry_change_frames": 110,
+            "geometry_change_with_host_transaction": 110,
+            "geometry_change_with_requested_transaction": 110,
+        },
         "animate_async": {"presented": 177},
     },
 }
@@ -49,7 +53,12 @@ def broken(path, value):
 
 assert failed(GOOD) == [], failed(GOOD)
 _, published = gates.evaluate_autotest(GOOD)
-assert published["layout_only_atomic"] == "0/110", "layout-only atomicity is published, not gated"
+assert published["layout_only_atomic"] == "110/110"
+assert published["requested_transactions"]["layout_only"] == 110
+assert failed(broken(["phases", "sidebar_sweep", "geometry_change_with_host_transaction"], 0)) == [
+    "layout-only frames in the host transaction"
+], "without D5 a layout change seams on macOS"
+assert failed_on(broken(["phases", "sidebar_sweep", "geometry_change_with_host_transaction"], 0), "windows") == []
 assert failed(broken(["window", "visible"], False)) == ["window visible and key"], "a locked session must fail"
 assert failed(broken(["phases", "resize_sweep", "geometry_change_with_host_transaction"], 230)) == [
     "resize frames in the host transaction"

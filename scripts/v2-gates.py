@@ -66,6 +66,7 @@ AUTOTEST_GATES = {
         "resize frames",
         "resize frames presented",
         "resize frames in the host transaction",
+        "layout-only frames in the host transaction",
         "resize size mismatches",
         "events received by the layer",
         "hit test of the viewport grid",
@@ -271,6 +272,8 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
     surface_format = (report.get("surface") or {}).get("format")
     changes = resize.get("geometry_change_frames") or 0
     atomic = resize.get("geometry_change_with_host_transaction") or 0
+    layout_changes = sidebar.get("geometry_change_frames") or 0
+    layout_atomic = sidebar.get("geometry_change_with_host_transaction") or 0
     shown = changes - (resize.get("geometry_change_not_presented") or 0)
     error = report.get("error") or ""
     every = [
@@ -305,6 +308,13 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
             "resize frames in the host transaction",
             changes > 0 and atomic / changes >= RESIZE_ATOMIC_MIN,
             f"{atomic}/{changes}",
+            f">= {RESIZE_ATOMIC_MIN:.0%}",
+        ),
+        # D5: the viewport asks the patched GPUI to present layout-change frames in the transaction too.
+        check(
+            "layout-only frames in the host transaction",
+            layout_changes > 0 and layout_atomic / layout_changes >= RESIZE_ATOMIC_MIN,
+            f"{layout_atomic}/{layout_changes}",
             f">= {RESIZE_ATOMIC_MIN:.0%}",
         ),
         check("resize size mismatches", resize.get("size_mismatch_frames") == 0, resize.get("size_mismatch_frames"), "0"),
@@ -347,7 +357,11 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
         "not_gated": [item for item in every if item["check"] not in gated],
         "resize_atomic": f"{atomic}/{changes}",
         "layout_only_atomic": f"{sidebar.get('geometry_change_with_host_transaction') or 0}/{sidebar_changes}",
-        "layout_only_note": "published, not gated: transactional presents for layout-only changes wait for D5",
+        "layout_only_note": "gated on macOS since D5 (third_party/gpui-pre-apple); published elsewhere",
+        "requested_transactions": {
+            "resize": resize.get("geometry_change_with_requested_transaction"),
+            "layout_only": sidebar.get("geometry_change_with_requested_transaction"),
+        },
         "resize_sync_cost_us": resize.get("sync_cost"),
         "async_present_interval_ms": animation.get("present_interval"),
     }
@@ -418,7 +432,8 @@ def run_autotest() -> int:
             "published": published,
         },
     )
-    print(f"layout-only atomicity (published): {published['layout_only_atomic']}")
+    print(f"layout-only atomicity: {published['layout_only_atomic']}, requested by the viewport: "
+          f"{published['requested_transactions']}")
     return 0 if passed else 1
 
 
