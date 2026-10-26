@@ -955,6 +955,18 @@ Le profil n'est pas encore vert : il faut une machine au repos.
      tournaient encore.
    - L'app Claude et Google Chrome ont pris le premier plan pendant le balayage.
    - Preuves : `artifacts/v2/phase1-p1.9/367a9d5-red/` et `quality-v2-367a9d5.log`.
+7. **Profil sur `9257559`**, Branding, l'émulateur, Holocloth et react-doctor arrêtés, Mac laissé intact : 10 étapes
+   vertes sur 11.
+   - **Autotest vert :** 236/236 frames dans la transaction et présentées, 0 écart, hit-test 400/400, relecture
+     plus fine que 8 bits, 176 présentations asynchrones. La mise en page seule reste à 0/113 (publiée, D5).
+   - **Instantané `NSAccessibility` vert :** 27 nœuds identiques.
+   - **Benchmark rouge sur la première frame :** p50 525 ms et p95 864 ms, pour des budgets de 250 et 600 ms
+     (20 échantillons entre 278 et 1 414 ms ; 163,6 ms au repos en P1.8). Mémoire 57,5 Mio, binaire 24,4 Mo :
+     dans les budgets.
+   - La charge moyenne est montée de 14 à 46 pendant le passage. D'autres sessions avaient relancé un Chrome
+     headless dans `ChatGPT_Holocloth` (126 %), un `vite` dans `Grok-Aria` et un Chrome dans `Jelly-text`. Le
+     démarrage mesuré dépend directement de cette charge.
+   - Preuves : `artifacts/v2/phase1-p1.9/9257559/` et `quality-v2-9257559.log`. Les budgets ne bougent pas.
    - Pour un vert : arrêter aussi les autres processus lourds, ne pas utiliser le Mac pendant les quelques minutes
      du profil, puis relancer `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique
      même sous charge.
