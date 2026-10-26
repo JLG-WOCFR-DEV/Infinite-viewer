@@ -903,6 +903,21 @@ attendus en phase 3.
      se reproduit.
 6. **Reste à faire sur les machines :** build, lancement, tests, W1 et W3, puis L1, L3 et L7 ; corriger ce qui casse.
 
+**Recentrage sur macOS (26 octobre 2026, décision de l'utilisateur).** Les sessions Windows et Linux sont reportées.
+La préparation ci-dessus reste valable : le contrôle croisé et les gates par plateforme, la procédure, et le bundle
+`~/phase1-plan.bundle` à refaire après chaque commit. Le critère de sortie 5 reste donc ouvert. La phase 1 vise
+d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé :
+
+| #   | Point                                                                                                                     | Qui                  | Critère |
+| --- | ------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
+| 1   | Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos | agent                | 3, 7    |
+| 2   | Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`                              | agent                | 6       |
+| 3   | D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule  | agent, puis décision | 3       |
+| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                      | agent, puis décision | 7       |
+| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                      | humain               | 2       |
+| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                         | humain               | 4       |
+| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                   | humain               | —       |
+
 ## 5. Ordre et parallélisme
 
 ```text

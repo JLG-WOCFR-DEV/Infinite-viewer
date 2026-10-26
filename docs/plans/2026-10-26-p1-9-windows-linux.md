@@ -4,6 +4,8 @@ Date : 26 octobre 2026. Branche `claude/phase1-plan`. Ce document complète le
 [plan de phase 1](2026-10-24-phase-1-fondations.md) (lot P1.9, critère de sortie 5) et la
 [liste des vérifications manuelles](2026-10-24-phase-0-verifications-manuelles.md) (W1 à W6, L1 à L7).
 
+**Reporté le 26 octobre 2026** : la phase 1 se concentre d'abord sur macOS (voir le plan de phase 1, « Recentrage sur macOS »). Cette procédure reste valable pour la reprise.
+
 Le lot se fait en deux temps. La préparation, faite depuis le Mac, est décrite dans la section 1. Ensuite, une
 session par machine (sections 3 et 4) : chacune lance une commande automatique, puis fait les vérifications à
 l'écran.
