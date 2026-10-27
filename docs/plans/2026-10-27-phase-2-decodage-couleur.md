@@ -1,6 +1,6 @@
 # Phase 2 : décodage et couleur HDR
 
-Date : 27 octobre 2026. Brouillon à relire : rien n'est commencé. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
+Date : 27 octobre 2026. Brouillon à relire ; seul P2.0 est fait. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
 et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). L'ordre est « macOS d'abord ».
 
 ## 1. Objectif et sortie
@@ -62,12 +62,49 @@ le critère 2 le vérifie.
    un TIFF 16 bits avec un profil ICC à large gamut ; un export ProPhoto de ta part le couvrirait. Le JPEG 2000
    16 bits de taille photo sera généré par OpenJPEG, et le TIFF en flottants par le générateur, à partir des
    fixtures synthétiques.
-3. **Harnais** `scripts/v2-decode-conformance` : décode chaque entrée et mesure ΔE2000 (SDR) et l'erreur en nits
+3. **Harnais** `scripts/v2-decode-conformance.py` : décode chaque entrée et mesure ΔE2000 (SDR) et l'erreur en nits
    (PQ, HLG) contre la référence, puis écrit un rapport JSON sous `artifacts/v2/`. Les références viennent des
    valeurs de génération, d'ImageIO (macOS) ou des données des suites de conformance.
 
 **Fin :** fixtures et harnais versionnés, corpus réel décrit par son manifeste, rapport de base sur le décodage
 actuel (8 bits).
+
+**Fait le 27 octobre 2026** (`7203cb0`). Le crate v2 `crates/v2-conformance` génère 8 fixtures en mémoire,
+identiques octet pour octet à chaque exécution. Le dépôt versionne le générateur, pas les fichiers :
+`v2-decode-conformance fixtures <dossier>` les écrit pour un outil externe (ImageIO, OpenJPEG). Les valeurs
+attendues sont calculées à partir des échantillons réellement stockés : la quantification n'est jamais comptée
+comme une erreur du décodeur. Le harnais lit aussi chaque fichier à pleine précision, et cette lecture mesure une
+erreur nulle sur les 8 fixtures. Il vérifie l'empreinte de chaque fichier du corpus avant de le décoder.
+
+Rapport de base sur `7203cb0` (`python3 scripts/v2-decode-conformance.py`, rapport local
+`artifacts/v2/conformance/baseline-v1-8bit.json`), mesuré sur l'aperçu que le viewer V1 affiche (8 bits sRGB,
+arête 4096) :
+
+| Fixture                   | ΔE2000 max | Erreur de luminance HDR | Niveaux du dégradé |
+| ------------------------- | ---------- | ----------------------- | ------------------ |
+| `png8-srgb` (témoin)      | 0,00       | —                       | 14 / 14            |
+| `png16-srgb`              | 0,18       | —                       | 14 / 256           |
+| `png16-display-p3-icc`    | 6,83       | —                       | 14 / 256           |
+| `png16-rec2020-pq-cicp`   | 36,56      | 98 %                    | 14 / 256           |
+| `png16-rec2020-hlg-cicp`  | 26,09      | 80 %                    | 14 / 256           |
+| `tiff16-prophoto-icc`     | 19,80      | —                       | 14 / 256           |
+| `tiff32f-linear-srgb-icc` | 8,03       | 99 %                    | 6 / 256            |
+| `exr16f-display-p3`       | 39,93      | 99 %                    | 6 / 164            |
+
+Seul le témoin 8 bits remplit le critère 3 : le V1 écrête le gamut au sRGB, ignore cICP et écrête les hautes
+lumières. Sur le corpus réel, 54 images sur 68 sont décodées. Le V1 refuse :
+
+- les EXR à chrominance sous-échantillonnée (`*_YC`) et à canal unique (`WideFloatRange`) ;
+- les TIFF RGB en 10, 12, 14 et 24 bits ;
+- `p0_06.j2k` (4 composantes sous-échantillonnées) ;
+- les références PFM et PGX, que le crate `image` ne lit pas.
+
+Les 9 JP2 de R5 restent dans la tolérance ISO/IEC 15444-4 (au plus 2 codes d'écart, pour 4 permis). `XYZ.exr`
+s'écarte de `Rec709.exr` de 6,5 ΔE2000 en moyenne : le V1 ignore l'attribut `chromaticities`.
+
+**Bug du V1 trouvé en passant :** le décodage pleine résolution (`decode_image_with_cancel`) refuse tout
+JPEG 2000. Il passe une arête de `u16::MAX` au codec JPEG 2000, qui en refuse plus de 4096. L'aperçu n'est pas
+touché.
 
 ### P2.1 Gestion de la couleur vers l'espace de travail — 3 j
 
