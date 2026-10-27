@@ -11,7 +11,9 @@
       "purpose": "JPEG Ultra HDR (hdrgm), Apple JPEG gain maps, ISO 21496-1 HEIC gain map"
     },
     "R3": {
-      "status": "to propose (AVIF HDR)"
+      "status": "downloaded 2026-10-27 with the user's approval",
+      "purpose": "AVIF HDR (PQ in BT.2020 and Display P3), ISO 21496-1 AVIF gain maps, 10 and 12-bit, 4:2:0 and 4:4:4, odd width",
+      "gaps": "no public HLG AVIF and no HDR AVIF of 24 MP or more; the user will export one"
     },
     "R4": {
       "status": "to propose (JPEG XL HDR)"
@@ -110,6 +112,146 @@
       "format": "HEIC with an ISO 21496-1 gain map (brand tmap), synthetic 16x16 HLG source",
       "width": 16,
       "height": 16
+    },
+    {
+      "source": "https://github.com/AOMediaCodec/libavif",
+      "commit": "873c1685af948efb5a65bccedd96b1910b496661",
+      "license": "BSD-2-Clause",
+      "attribution": "The libavif authors, tests/data (same licence as libavif)",
+      "format": "AVIF HDR: PQ, BT.2020 primaries and matrix, 10-bit 4:4:4, clli; also carries an Adobe-format gain map that libavif ignores",
+      "width": 200,
+      "height": 200,
+      "id": "R3-colors-hdr-rec2020",
+      "file": "R3/libavif/colors_hdr_rec2020.avif",
+      "source_path": "tests/data/colors_hdr_rec2020.avif",
+      "bytes": 24065,
+      "sha256": "9980e58ddf718a923f1738c34aad1c72f8e5795ec07e68f1a5f9bd216ca19740"
+    },
+    {
+      "source": "https://github.com/AOMediaCodec/libavif",
+      "commit": "873c1685af948efb5a65bccedd96b1910b496661",
+      "license": "BSD-2-Clause",
+      "attribution": "The libavif authors, tests/data (same licence as libavif)",
+      "format": "AVIF HDR: PQ, BT.2020, 10-bit 4:4:4, clli, colours outside the sRGB gamut",
+      "width": 200,
+      "height": 200,
+      "id": "R3-colors-wcg-hdr-rec2020",
+      "file": "R3/libavif/colors_wcg_hdr_rec2020.avif",
+      "source_path": "tests/data/colors_wcg_hdr_rec2020.avif",
+      "bytes": 20613,
+      "sha256": "848d4e3ad357e73c9d7183146ab65ef2e5e4e482183d3617fcb7e31804a54110"
+    },
+    {
+      "source": "https://github.com/AOMediaCodec/libavif",
+      "commit": "873c1685af948efb5a65bccedd96b1910b496661",
+      "license": "BSD-2-Clause",
+      "attribution": "The libavif authors, tests/data (same licence as libavif)",
+      "format": "AVIF HDR: PQ, Display P3 primaries, BT.601 matrix, 10-bit 4:4:4, clli; also carries an Adobe-format gain map that libavif ignores",
+      "width": 200,
+      "height": 200,
+      "id": "R3-colors-hdr-p3",
+      "file": "R3/libavif/colors_hdr_p3.avif",
+      "source_path": "tests/data/colors_hdr_p3.avif",
+      "bytes": 26532,
+      "sha256": "ec4b67fa129360f4b44768bdd1027fb32834d1a1f7e49ae53bed44c819def9c4"
+    },
+    {
+      "source": "https://github.com/AOMediaCodec/libavif",
+      "commit": "873c1685af948efb5a65bccedd96b1910b496661",
+      "license": "BSD-2-Clause",
+      "attribution": "The libavif authors, tests/data (same licence as libavif)",
+      "format": "AVIF HDR photo: PQ, BT.2020, 10-bit 4:4:4, clli; also carries an Adobe-format gain map that libavif ignores",
+      "width": 400,
+      "height": 300,
+      "id": "R3-seine-hdr-rec2020",
+      "file": "R3/libavif/seine_hdr_rec2020.avif",
+      "source_path": "tests/data/seine_hdr_rec2020.avif",
+      "bytes": 87071,
+      "sha256": "fd002bd4d51152b1cac533046ebfbc710aca7aaa519c0e7dc59d668aa12313ac"
+    },
+    {
+      "source": "https://github.com/AOMediaCodec/libavif",
+      "commit": "873c1685af948efb5a65bccedd96b1910b496661",
+      "license": "BSD-2-Clause",
+      "attribution": "The libavif authors, tests/data (same licence as libavif)",
+      "format": "AVIF with an ISO 21496-1 gain map (brand tmap): PQ base in sRGB primaries, 10-bit, 8-bit gain map to SDR",
+      "width": 400,
+      "height": 300,
+      "id": "R3-seine-hdr-gainmap",
+      "file": "R3/libavif/seine_hdr_gainmap_srgb.avif",
+      "source_path": "tests/data/seine_hdr_gainmap_srgb.avif",
+      "bytes": 122961,
+      "sha256": "9bf9c6a7606951de07e4079cd63c2cfe379d95139cd99ab9142d8a6ee22d28c7"
+    },
+    {
+      "source": "https://github.com/AOMediaCodec/libavif",
+      "commit": "873c1685af948efb5a65bccedd96b1910b496661",
+      "license": "BSD-2-Clause",
+      "attribution": "The libavif authors, tests/data (same licence as libavif)",
+      "format": "AVIF with an ISO 21496-1 gain map (brand tmap): sRGB 8-bit base, PQ alternate, gain map to HDR",
+      "width": 400,
+      "height": 300,
+      "id": "R3-seine-sdr-gainmap",
+      "file": "R3/libavif/seine_sdr_gainmap_srgb.avif",
+      "source_path": "tests/data/seine_sdr_gainmap_srgb.avif",
+      "bytes": 129773,
+      "sha256": "e0ebdb2f1f44c7d901e6b5f817eb2520eace344624cab0d57aaa929d05d6d971"
+    },
+    {
+      "source": "https://github.com/link-u/avif-sample-images",
+      "commit": "c666a368b73006246694919b5dbcc078317af6cc",
+      "license": "CC-BY-SA-4.0",
+      "attribution": "Kaede Fujisaki (@ledyba), Fox Parade, CC BY-SA 4.0, via link-u/avif-sample-images",
+      "format": "AVIF SDR: AV1 main profile, 10-bit 4:2:0, no colr box",
+      "width": 1204,
+      "height": 800,
+      "id": "R3-fox-10bpc-420",
+      "file": "R3/link-u/fox.profile0.10bpc.yuv420.avif",
+      "source_path": "fox.profile0.10bpc.yuv420.avif",
+      "bytes": 83040,
+      "sha256": "811af5e96631309030a14cbc30c3bacfaa667f2e36e16a4f30434b8f5a23310c"
+    },
+    {
+      "source": "https://github.com/link-u/avif-sample-images",
+      "commit": "c666a368b73006246694919b5dbcc078317af6cc",
+      "license": "CC-BY-SA-4.0",
+      "attribution": "Kaede Fujisaki (@ledyba), Fox Parade, CC BY-SA 4.0, via link-u/avif-sample-images",
+      "format": "AVIF SDR: AV1 professional profile, 12-bit 4:2:0, no colr box",
+      "width": 1204,
+      "height": 800,
+      "id": "R3-fox-12bpc-420",
+      "file": "R3/link-u/fox.profile2.12bpc.yuv420.avif",
+      "source_path": "fox.profile2.12bpc.yuv420.avif",
+      "bytes": 84078,
+      "sha256": "626d73272e59722084c528b27b72a0920bec462a10749b3e87036e42bf8a24e5"
+    },
+    {
+      "source": "https://github.com/link-u/avif-sample-images",
+      "commit": "c666a368b73006246694919b5dbcc078317af6cc",
+      "license": "CC-BY-SA-4.0",
+      "attribution": "Kaede Fujisaki (@ledyba), Fox Parade, CC BY-SA 4.0, via link-u/avif-sample-images",
+      "format": "AVIF SDR: AV1 high profile, 10-bit 4:4:4, no colr box",
+      "width": 1204,
+      "height": 800,
+      "id": "R3-fox-10bpc-444",
+      "file": "R3/link-u/fox.profile1.10bpc.yuv444.avif",
+      "source_path": "fox.profile1.10bpc.yuv444.avif",
+      "bytes": 97436,
+      "sha256": "a10de8204aee73ba1786daca6390546bd7aa6b069aaa644012219a1c11246a43"
+    },
+    {
+      "source": "https://github.com/link-u/avif-sample-images",
+      "commit": "c666a368b73006246694919b5dbcc078317af6cc",
+      "license": "CC-BY-SA-4.0",
+      "attribution": "Kaede Fujisaki (@ledyba), Fox Parade, CC BY-SA 4.0, via link-u/avif-sample-images",
+      "format": "AVIF SDR: AV1 main profile, 10-bit 4:2:0, odd width, no colr box",
+      "width": 1203,
+      "height": 800,
+      "id": "R3-fox-10bpc-420-odd-width",
+      "file": "R3/link-u/fox.profile0.10bpc.yuv420.odd-width.avif",
+      "source_path": "fox.profile0.10bpc.yuv420.odd-width.avif",
+      "bytes": 80552,
+      "sha256": "de3399d8b56431f0ed34e2f14200f31dd54544fddbb12f39b4d55449d5660c56"
     }
   ]
 }
