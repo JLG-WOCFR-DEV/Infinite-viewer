@@ -291,6 +291,13 @@ const v2Packages = Object.freeze([
  * product build. The budgets
  * gate macOS; Windows and Linux publish them.
  */
+/**
+ * The Cargo profile of the v2 product build that the benchmark measures (point 4 of the macOS refocus): thin LTO
+ * and one codegen unit cut the stripped binary by 12 % for about four minutes per build. `release-v2-fat` saves
+ * 9 % more and is kept for packaging; `release` stays as the frozen V1 builds it.
+ */
+export const V2_PRODUCT_PROFILE = 'release-v2-thin';
+
 export function v2Steps(platform, benchmarkEnvironment) {
   const steps = [
     pythonStep('v2-gates-selftest', 'v2 gate scripts self-test', ['scripts/test-v2-gates.py']),
@@ -361,16 +368,17 @@ export function v2Steps(platform, benchmarkEnvironment) {
       dependsOn: ['v2-build-autotest'],
     }),
     ...accessibilitySnapshot,
-    cargoStep('v2-build-release', 'v2 product release build', [
+    cargoStep('v2-build-release', 'v2 product build (thin LTO)', [
       'build',
       '--locked',
-      '--release',
+      '--profile',
+      V2_PRODUCT_PROFILE,
       '-p',
       'infinite-viewer-gpui',
     ]),
     pythonStep('v2-measure', 'v2 startup, memory and size benchmark', ['scripts/v2-gates.py', 'measure'], {
       dependsOn: ['v2-build-release'],
-      env: benchmarkEnvironment,
+      env: { ...benchmarkEnvironment, INFINITE_VIEWER_V2_PROFILE: V2_PRODUCT_PROFILE },
     }),
   ];
 }

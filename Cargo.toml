@@ -211,3 +211,15 @@ unwrap_used = "deny"
 tauri-plugin-wdio-webdriver = { path = "third_party/tauri-plugin-wdio-webdriver" }
 # D5: GPUI's Metal renderer also honours its layer's presentsWithTransaction (third_party/gpui-pre-apple/PATCH.md).
 gpui-pre-apple = { path = "third_party/gpui-pre-apple" }
+
+# v2 release candidates (point 4 of the macOS refocus, measured before one becomes the product build). `release`
+# stays as it is: the frozen V1 builds with it.
+[profile.release-v2-thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+
+[profile.release-v2-fat]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

@@ -913,7 +913,7 @@ d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé 
 | 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9`                           | agent                | 3, 7    |
 | 2   | ~~Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`~~ fait, `4a5b7fe`                                                        | agent                | 6       |
 | 3   | ~~D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule ~~ fait, `61eb8d1`, D5 décidée (patch gardé) | agent, puis décision | 3       |
-| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                                                    | agent, puis décision | 7       |
+| 4   | ~~Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après ~~ fait : `release-v2-thin`                                      | agent, puis décision | 7       |
 | 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                                                    | humain               | 2       |
 | 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                                                                       | humain               | 4       |
 | 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                                                                 | humain               | —       |
@@ -1108,6 +1108,36 @@ repos.
      pas la composition finale. Il faut un enregistrement d'écran image par image, ou la vérification M3 à la main.
    - Le profil vert sur une machine au repos.
    - La taille du binaire avec le patch, puisque le benchmark n'a pas tourné.
+
+**Point 4 : profil release v2 plus serré (27 octobre 2026).** Le build produit du profil `v2` passe en
+`release-v2-thin`.
+
+1. **Profils.** Deux candidats sont ajoutés au workspace : `release-v2-thin` (LTO thin, une unité de compilation)
+   et `release-v2-fat` (LTO fat, une unité). `release` ne change pas, parce que le V1 gelé se construit avec. Le
+   script des gates vise un profil par `INFINITE_VIEWER_V2_PROFILE`, et le rapport du benchmark le cite
+   (`cargo_profile`).
+2. **Mesures** sur le binaire produit, patch D5 compris, deux mesures par profil en alternance :
+
+   | Profil            | Binaire strippé | Marge sous 25 Mo | Build complet | Recompilation après un petit changement |
+   | ----------------- | --------------- | ---------------- | ------------- | --------------------------------------- |
+   | `release`         | 24 463 384 o    | 2,1 %            | —             | 8 s                                     |
+   | `release-v2-thin` | 21 538 072 o    | 13,8 %           | 3 min 43      | 3 min 51                                |
+   | `release-v2-fat`  | 19 615 880 o    | 21,5 %           | 12 min 31     | 16 min 13                               |
+   - Mémoire au repos, p50 : de 53,7 à 57,4 Mio pour les trois profils, donc sans écart visible.
+   - Première frame : les mesures, prises sous une charge moyenne de 30 à 56, vont de 202 à 339 ms au p50 sans
+     ordre stable entre les profils. Elles ne permettent pas de conclure. Le profil vert au repos donnera les
+     chiffres de `release-v2-thin`.
+   - Les temps de build ont été pris sous une charge de 37 à 55 ; au repos, ils devraient être plus courts.
+
+3. **Choix.** `release-v2-thin` devient le build produit mesuré par `v2-measure`. Il donne 13,8 % de marge, pour
+   environ 4 min par passage du profil. `release-v2-fat` gagne encore 1,9 Mo mais coûte 16 min par recompilation :
+   il est gardé pour le packaging de la phase 7. L'autotest reste construit en `release`.
+   `validate-local-automation` vérifie que le benchmark mesure le build `release-v2-thin` qu'il vient de produire.
+4. **Budgets.** Ils ne changent pas. C'est le build mesuré qui change, et il est plus proche de ce qui sera livré.
+   La phase 2 ajoutera les codecs : il faudra mesurer leur poids avant de décider s'il faut réviser le budget de
+   taille.
+5. **Preuves :** `artifacts/v2/phase1-point4/` (non versionné) : builds, recompilations et six rapports de
+   benchmark.
 
 ## 5. Ordre et parallélisme
 

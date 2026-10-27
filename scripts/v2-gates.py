@@ -33,7 +33,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "target" / "release" / ("infinite-viewer-gpui.exe" if sys.platform == "win32" else "infinite-viewer-gpui")
+# The Cargo profile the gates run (`INFINITE_VIEWER_V2_PROFILE`, default `release`): its output directory under
+# `target/` holds the binary.
+PROFILE = os.environ.get("INFINITE_VIEWER_V2_PROFILE") or "release"
+BINARY = ROOT / "target" / PROFILE / ("infinite-viewer-gpui.exe" if sys.platform == "win32" else "infinite-viewer-gpui")
 OUT = ROOT / "artifacts" / "v2" / "local-gates"
 AX_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-ax.txt"
 AX_FOCUS_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-focus.txt"
@@ -832,6 +835,7 @@ def run_measure() -> int:
             "machine": machine(),
             "duration_s": round(time.perf_counter() - started, 2),
             "pin": {"gpui-kit": "=0.8.0", "gpui-pre": "=0.3.9", "wgpu": "=30.0.1"},
+            "cargo_profile": PROFILE,
             "binary": binary,
             "startup": startup,
             "idle_memory": memory,

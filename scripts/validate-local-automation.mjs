@@ -350,6 +350,13 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     step('v2-measure').env?.INFINITE_VIEWER_BENCH_MACHINE === `local-${platform}-test-machine`,
     `the benchmark must record the non-personal machine alias (${platform})`,
   );
+  const productProfile =
+    step('v2-build-release').args?.[step('v2-build-release').args.indexOf('--profile') + 1];
+  assert(
+    productProfile === 'release-v2-thin' &&
+      step('v2-measure').env?.INFINITE_VIEWER_V2_PROFILE === productProfile,
+    `the benchmark must measure the release-v2-thin product build it just made (${platform})`,
+  );
 }
 
 const performancePlan = createLocalGatePlan({
