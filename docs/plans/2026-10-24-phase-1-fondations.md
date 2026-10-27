@@ -1,6 +1,6 @@
 # Refonte v2 : gel de la V1 et phase 1 « fondations »
 
-Date : 24 octobre 2026. Référence : commit `4dff8e4` sur `codex/v1-finalisation-sol-6-1`.
+Date : 24 octobre 2026. Référence : commit `4dff8e4` sur `codex/v1-finalisation-sol-6-1`. La suite (phases 2 à 7, ordre macOS d'abord) est dans la [roadmap v2](2026-10-27-v2-roadmap.md).
 
 Sources :
 
