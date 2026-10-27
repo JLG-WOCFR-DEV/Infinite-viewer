@@ -23,4 +23,13 @@ chemins du manifeste sont relatifs à cette racine.
 - **Références de R5 :** les TIFF des fichiers JP2 sont en 8 bits, y compris pour `file6` (12 bits) et `file7`
   (16 bits). Les PGX des codestreams sont en 12 bits. La tolérance vient d'ISO/IEC 15444-4, telle qu'OpenJPEG
   l'applique.
+- **Contrôles de R6 :** R6 n'a pas d'image de référence décodée. Les quatre EXR `Chromaticities` servent de
+  référence mutuelle : bien interprétés, ils doivent s'afficher identiques. `Rec709` et `Rec709_YC` n'ont pas
+  d'attribut `chromaticities` et valent donc BT.709 par défaut. `WideFloatRange` est compressé en PXR24, avec
+  pertes sur les flottants 32 bits.
+- **Licence de R6 :** les TIFF `flower` sont placés dans le domaine public par leur auteur (`README.txt` du
+  dossier `depth`) ; `THIRD-PARTY.md` d'OpenImageIO-images range `libtiffpic` sous la licence libtiff.
+- **Lacunes de R6 :** aucun TIFF n'a de profil ICC, aucun n'est en flottants et tous font 73 × 43 px. Le
+  générateur synthétique couvre les flottants ; un export TIFF 16 bits ProPhoto de l'utilisateur couvrirait le
+  reste.
 - **Vérification :** `shasum -a 256` sur chaque fichier doit donner l'empreinte du manifeste.
