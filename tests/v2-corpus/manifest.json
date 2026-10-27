@@ -16,7 +16,9 @@
       "gaps": "no public HLG AVIF and no HDR AVIF of 24 MP or more; the user will export one"
     },
     "R4": {
-      "status": "to propose (JPEG XL HDR)"
+      "status": "downloaded 2026-10-27 with the user's approval",
+      "purpose": "JPEG XL: official conformance cases with decoded references and tolerances (float 32, 16-bit with spot colours, 10-bit with orientation), synthetic PQ and HLG headers",
+      "gaps": "no public HDR JPEG XL photo and no file of 24 MP or more; the user will export one"
     },
     "R5": {
       "status": "to propose (JPEG 2000 16-bit)"
@@ -252,6 +254,186 @@
       "source_path": "fox.profile0.10bpc.yuv420.odd-width.avif",
       "bytes": 80552,
       "sha256": "de3399d8b56431f0ed34e2f14200f31dd54544fddbb12f39b4d55449d5660c56"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "JPEG XL lossless, 32-bit float samples (8 exponent bits), sRGB, container",
+      "width": 500,
+      "height": 500,
+      "tolerance": {
+        "rms_error": 0.0,
+        "peak_error": 0.0
+      },
+      "reference": "R4-lossless-pfm-reference",
+      "expectations": "R4-lossless-pfm-test",
+      "id": "R4-lossless-pfm",
+      "file": "R4/conformance/lossless_pfm/input.jxl",
+      "source_path": "testcases/lossless_pfm/input.jxl",
+      "bytes": 774294,
+      "sha256": "61ae52b5851ab2e156aec1d22502e8e1ec0cdf6bc0d6a3956ac6d7d6d2969d5e"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "PFM, 32-bit float RGB, little-endian; decoded reference",
+      "width": 500,
+      "height": 500,
+      "id": "R4-lossless-pfm-reference",
+      "file": "R4/conformance/lossless_pfm/ref.pfm",
+      "source_path": "testcases/lossless_pfm/ref.pfm",
+      "bytes": 3000016,
+      "sha256": "8203553df55ec1cd70b51f3c39457c92c90a87de18d903c91b4756697be6f8b5"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "JSON: expected bit depths, extra channels, intensity target and error tolerances",
+      "id": "R4-lossless-pfm-test",
+      "file": "R4/conformance/lossless_pfm/test.json",
+      "source_path": "testcases/lossless_pfm/test.json",
+      "bytes": 509,
+      "sha256": "7086f95f318178163c561e375a2db06be92083a5bb0cb78cb0076a3506b6d3e9"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "JPEG XL 16-bit with ICC, alpha and two spot colour channels, container",
+      "width": 600,
+      "height": 400,
+      "tolerance": {
+        "rms_error": 3.815e-6,
+        "peak_error": 3.815e-6
+      },
+      "reference": "R4-spot-reference",
+      "expectations": "R4-spot-test",
+      "id": "R4-spot",
+      "file": "R4/conformance/spot/input.jxl",
+      "source_path": "testcases/spot/input.jxl",
+      "bytes": 392254,
+      "sha256": "69d48f7ace25683db9eb908f112cef112bd1583870abab0fbf166018889893fa"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "PNG 16-bit RGBA with ICC; decoded reference",
+      "width": 600,
+      "height": 400,
+      "id": "R4-spot-reference",
+      "file": "R4/conformance/spot/ref.png",
+      "source_path": "testcases/spot/ref.png",
+      "bytes": 931754,
+      "sha256": "aac00565f85ea7e2c63707da8bdf50e81a656bb151bd9988e38d21192fb3a8e8"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "JSON: expected bit depths, extra channels, intensity target and error tolerances",
+      "id": "R4-spot-test",
+      "file": "R4/conformance/spot/test.json",
+      "source_path": "testcases/spot/test.json",
+      "bytes": 741,
+      "sha256": "6f2f0d6d37faa979d11fe8e1ca31bfa658563b16ca8f2212645d81fd636aac29"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "JPEG XL 10-bit sRGB with alpha, orientation 7 (transpose), bare codestream",
+      "width": 1386,
+      "height": 924,
+      "tolerance": {
+        "rms_error": 0.000244141,
+        "peak_error": 0.000244141
+      },
+      "reference": "R4-sunset-logo-reference",
+      "expectations": "R4-sunset-logo-test",
+      "id": "R4-sunset-logo",
+      "file": "R4/conformance/sunset_logo/input.jxl",
+      "source_path": "testcases/sunset_logo/input.jxl",
+      "bytes": 218,
+      "sha256": "6617480923e1fdef555e165a1e7df9ca648068dd0bdbc41a22c0e4213392d834"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "PNG 8-bit RGBA, sRGB, oriented 924x1386; decoded reference, coarser than the 10-bit tolerance",
+      "width": 924,
+      "height": 1386,
+      "id": "R4-sunset-logo-reference",
+      "file": "R4/conformance/sunset_logo/ref.png",
+      "source_path": "testcases/sunset_logo/ref.png",
+      "bytes": 904317,
+      "sha256": "c974b5a5c4232b22780c90fad60679d79bfb6088999cd5fbc6f5ebdd2f05f908"
+    },
+    {
+      "source": "https://github.com/libjxl/conformance",
+      "commit": "b1d0f990b03e57bf6d137c365cd5dc8b470b9191",
+      "license": "BSD-3-Clause",
+      "attribution": "The JPEG XL conformance authors (libjxl/conformance); source image CC0",
+      "format": "JSON: expected bit depths, extra channels, intensity target and error tolerances",
+      "id": "R4-sunset-logo-test",
+      "file": "R4/conformance/sunset_logo/test.json",
+      "source_path": "testcases/sunset_logo/test.json",
+      "bytes": 555,
+      "sha256": "54a0324f62e3ceee867913ec976c59aaa73a70fbb9c733168cba3f0c1b2c34b9"
+    },
+    {
+      "source": "https://github.com/libjxl/jxl-rs",
+      "commit": "d7a831fae15b903f1b56a76668030c19ac07bb6f",
+      "license": "BSD-3-Clause",
+      "attribution": "The jxl-rs authors, jxl/resources/test, synthetic fixture",
+      "format": "JPEG XL HDR: PQ, BT.2100 primaries, D65, 10-bit, intensity_target 10000",
+      "width": 1024,
+      "height": 1024,
+      "id": "R4-hdr-pq",
+      "file": "R4/jxl-rs/hdr_pq_test.jxl",
+      "source_path": "jxl/resources/test/hdr_pq_test.jxl",
+      "bytes": 106,
+      "sha256": "03fded8c230e0e7ba06e73f45670adc549eb721e62fdf141f17701d3281ee4e8"
+    },
+    {
+      "source": "https://github.com/libjxl/jxl-rs",
+      "commit": "d7a831fae15b903f1b56a76668030c19ac07bb6f",
+      "license": "BSD-3-Clause",
+      "attribution": "The jxl-rs authors, jxl/resources/test, synthetic fixture",
+      "format": "JPEG XL HDR: HLG, BT.2100 primaries, D65, 10-bit, intensity_target 1000",
+      "width": 1024,
+      "height": 1024,
+      "id": "R4-hdr-hlg",
+      "file": "R4/jxl-rs/hdr_hlg_test.jxl",
+      "source_path": "jxl/resources/test/hdr_hlg_test.jxl",
+      "bytes": 106,
+      "sha256": "8e36ec7b83fabee93b3d6b72ad2336d8e0f71f9b98cb35b2941cc20baa2fe2a3"
+    },
+    {
+      "source": "https://github.com/libjxl/jxl-rs",
+      "commit": "d7a831fae15b903f1b56a76668030c19ac07bb6f",
+      "license": "BSD-3-Clause",
+      "attribution": "The jxl-rs authors, jxl/resources/test, synthetic fixture",
+      "format": "JPEG XL HDR greyscale gradient: PQ, D65, 16-bit, intensity_target 10000",
+      "width": 1088,
+      "height": 64,
+      "id": "R4-pq-gradient",
+      "file": "R4/jxl-rs/pq_gradient.jxl",
+      "source_path": "jxl/resources/test/pq_gradient.jxl",
+      "bytes": 137,
+      "sha256": "b37c9cd69b62458a3d5fb4efc2efe9f6da8e434db4772d9e03cbbf0d50945193"
     }
   ]
 }

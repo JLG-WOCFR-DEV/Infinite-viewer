@@ -57,8 +57,8 @@ le critère 2 le vérifie.
 2. **Corpus réel, hors dépôt** (D7) : les fichiers R1 à R6 de la liste manuelle. Ils viennent de toi ou de jeux de
    conformance publics, et rien n'est téléchargé sans ton accord, fichier par fichier. Le manifeste versionné
    (`tests/v2-corpus/manifest.json`) ne garde que l'empreinte, le format, la taille, la licence et les valeurs de
-   référence, jamais un chemin local ni des pixels. R2 et R3 y sont depuis le 27 octobre 2026. R3 n'a ni HLG ni
-   fichier de 24 MP : tu exporteras un AVIF HDR toi-même.
+   référence, jamais un chemin local ni des pixels. R2, R3 et R4 y sont depuis le 27 octobre 2026. Il leur manque
+   une photo HLG en AVIF, une photo HDR en JPEG XL et un fichier de 24 MP : tu les exporteras toi-même.
 3. **Harnais** `scripts/v2-decode-conformance` : décode chaque entrée et mesure ΔE2000 (SDR) et l'erreur en nits
    (PQ, HLG) contre la référence, puis écrit un rapport JSON sous `artifacts/v2/`. Les références viennent des
    valeurs de génération, d'ImageIO (macOS) ou des données des suites de conformance.

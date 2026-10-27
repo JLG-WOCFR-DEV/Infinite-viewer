@@ -13,4 +13,9 @@ chemins du manifeste sont relatifs à cette racine.
   capture, un extrait) garde l'attribution et la même licence.
 - **Lacunes de R3 :** aucun jeu public trouvé ne contient d'AVIF HLG ni d'AVIF HDR de 24 MP ou plus. L'utilisateur
   en exportera un.
+- **Références de R4 :** les cas de la suite de conformance JPEG XL portent leur image décodée (`-reference`) et
+  leur `test.json` (`-test`), avec la tolérance officielle (erreur RMS et erreur maximale) reprise dans le
+  champ `tolerance`. La référence de `sunset_logo` est en 8 bits, plus grossière que sa tolérance en 10 bits.
+- **Lacunes de R4 :** les fixtures PQ et HLG de jxl-rs sont synthétiques. Aucune photo HDR en JPEG XL ni
+  fichier de 24 MP n'est public à notre connaissance ; l'utilisateur en exportera un.
 - **Vérification :** `shasum -a 256` sur chaque fichier doit donner l'empreinte du manifeste.
