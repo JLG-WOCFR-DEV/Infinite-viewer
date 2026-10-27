@@ -1,0 +1,115 @@
+{
+  "schema": "infinite-viewer/v2/corpus-manifest@1",
+  "root_env": "INFINITE_VIEWER_V2_CORPUS",
+  "note": "Files live outside the repository, under the corpus root; this manifest keeps only provenance, licence and SHA-256. Paths are relative to the root.",
+  "sets": {
+    "R1": {
+      "status": "awaiting the user's HEIC files (decision D7)"
+    },
+    "R2": {
+      "status": "downloaded 2026-10-27 with the user's approval",
+      "purpose": "JPEG Ultra HDR (hdrgm), Apple JPEG gain maps, ISO 21496-1 HEIC gain map"
+    },
+    "R3": {
+      "status": "to propose (AVIF HDR)"
+    },
+    "R4": {
+      "status": "to propose (JPEG XL HDR)"
+    },
+    "R5": {
+      "status": "to propose (JPEG 2000 16-bit)"
+    },
+    "R6": {
+      "status": "to propose (TIFF 16-bit, EXR chromaticities)"
+    }
+  },
+  "files": [
+    {
+      "source": "https://github.com/MishaalRahmanGH/Ultra_HDR_Samples",
+      "commit": "de109721ca479b2b0f31cc709e70b614531b413f",
+      "license": "CC-BY-4.0",
+      "attribution": "Mishaal Rahman, Ultra HDR Samples, CC BY 4.0",
+      "format": "JPEG Ultra HDR (Google): MPF, XMP hdrgm gain map, ICC; no ISO 21496-1 metadata",
+      "width": 4080,
+      "height": 3072,
+      "camera": "Pixel 6 Pro, Android 14 QPR1 Beta 2",
+      "id": "R2-pixel-01",
+      "file": "R2/ultra-hdr-samples/Ultra_HDR_Samples_Originals_01.jpg",
+      "source_path": "Originals/Ultra_HDR_Samples_Originals_01.jpg",
+      "bytes": 2746718,
+      "sha256": "b52c5f4b9f7c8e831ebe78c3338d6ed1b9a4d3aa4b6c30be7a1851294e094403"
+    },
+    {
+      "source": "https://github.com/MishaalRahmanGH/Ultra_HDR_Samples",
+      "commit": "de109721ca479b2b0f31cc709e70b614531b413f",
+      "license": "CC-BY-4.0",
+      "attribution": "Mishaal Rahman, Ultra HDR Samples, CC BY 4.0",
+      "format": "JPEG Ultra HDR (Google): MPF, XMP hdrgm gain map, ICC; no ISO 21496-1 metadata",
+      "width": 4080,
+      "height": 3072,
+      "camera": "Pixel 6 Pro, Android 14 QPR1 Beta 2",
+      "id": "R2-pixel-03",
+      "file": "R2/ultra-hdr-samples/Ultra_HDR_Samples_Originals_03.jpg",
+      "source_path": "Originals/Ultra_HDR_Samples_Originals_03.jpg",
+      "bytes": 7110323,
+      "sha256": "6fb57153c98cebd36a2571f309b102350e5d25c732e3fd4c24278fdc3ebf1fcd"
+    },
+    {
+      "source": "https://github.com/MishaalRahmanGH/Ultra_HDR_Samples",
+      "commit": "de109721ca479b2b0f31cc709e70b614531b413f",
+      "license": "CC-BY-4.0",
+      "attribution": "Mishaal Rahman, Ultra HDR Samples, CC BY 4.0",
+      "format": "JPEG Ultra HDR (Google): MPF, XMP hdrgm gain map, ICC; no ISO 21496-1 metadata",
+      "width": 4080,
+      "height": 3072,
+      "camera": "Pixel 6 Pro, Android 14 QPR1 Beta 2",
+      "id": "R2-pixel-05",
+      "file": "R2/ultra-hdr-samples/Ultra_HDR_Samples_Originals_05.jpg",
+      "source_path": "Originals/Ultra_HDR_Samples_Originals_05.jpg",
+      "bytes": 2290959,
+      "sha256": "9db9e5476c9075dfcdb2ba88843c3f81ceba1b515db2ad7cef415828026ba852"
+    },
+    {
+      "source": "https://github.com/google/libultrahdr",
+      "commit": "66821e0a261aa3a06c0e7c889f52eced52850be1",
+      "id": "R2-apple-gainmap-new",
+      "file": "R2/libultrahdr/apple_gainmap_new.jpg",
+      "source_path": "tests/data/apple_gainmap_new.jpg",
+      "bytes": 50824,
+      "sha256": "492a94bd0636bcf15b3f560c68142a7783936c1597e78b0d0461d8be7fddc078",
+      "license": "CC-BY-4.0",
+      "attribution": "The libultrahdr authors (Google), tests/data, CC BY 4.0",
+      "format": "JPEG with an Apple gain map (HDRGainMap, newer version): MPF, ICC",
+      "width": 384,
+      "height": 512
+    },
+    {
+      "source": "https://github.com/google/libultrahdr",
+      "commit": "66821e0a261aa3a06c0e7c889f52eced52850be1",
+      "id": "R2-apple-gainmap-old",
+      "file": "R2/libultrahdr/apple_gainmap_old.jpg",
+      "source_path": "tests/data/apple_gainmap_old.jpg",
+      "bytes": 50742,
+      "sha256": "2e4310a0dd37a98678e057e25d936bbc4f936bb6fe17380c0ce99e58ecaa603b",
+      "license": "CC-BY-4.0",
+      "attribution": "The libultrahdr authors (Google), tests/data, CC BY 4.0",
+      "format": "JPEG with an Apple gain map (HDRGainMap, older version): MPF, ICC",
+      "width": 384,
+      "height": 512
+    },
+    {
+      "source": "https://github.com/google/libultrahdr",
+      "commit": "66821e0a261aa3a06c0e7c889f52eced52850be1",
+      "id": "R2-heic-iso-gainmap",
+      "file": "R2/libultrahdr/gainmap_hevc_16x16.heic",
+      "source_path": "tests/data/gainmap_hevc_16x16.heic",
+      "bytes": 1523,
+      "sha256": "6dd810ee6d118d3ce876936d9b265338b94d44cde187bce2ba384ce93edb1b8e",
+      "license": "Apache-2.0 OR MIT",
+      "attribution": "The libultrahdr authors (Google), synthetic fixture",
+      "format": "HEIC with an ISO 21496-1 gain map (brand tmap), synthetic 16x16 HLG source",
+      "width": 16,
+      "height": 16
+    }
+  ]
+}

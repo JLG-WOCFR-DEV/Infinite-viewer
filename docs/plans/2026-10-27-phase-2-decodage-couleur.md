@@ -55,8 +55,9 @@ le critère 2 le vérifie.
    - rampes, paliers, patchs hors gamut.
      Elles servent de tests aux wrappers et ne contiennent aucune photo.
 2. **Corpus réel, hors dépôt** (D7) : les fichiers R1 à R6 de la liste manuelle. Ils viennent de toi ou de jeux de
-   conformance publics, et rien n'est téléchargé sans ton accord, fichier par fichier. Un manifeste versionné ne
-   garde que l'empreinte, le format, la taille et les valeurs de référence, jamais un chemin ni des pixels.
+   conformance publics, et rien n'est téléchargé sans ton accord, fichier par fichier. Le manifeste versionné
+   (`tests/v2-corpus/manifest.json`) ne garde que l'empreinte, le format, la taille, la licence et les valeurs de
+   référence, jamais un chemin local ni des pixels. R2 y est depuis le 27 octobre 2026.
 3. **Harnais** `scripts/v2-decode-conformance` : décode chaque entrée et mesure ΔE2000 (SDR) et l'erreur en nits
    (PQ, HLG) contre la référence, puis écrit un rapport JSON sous `artifacts/v2/`. Les références viennent des
    valeurs de génération, d'ImageIO (macOS) ou des données des suites de conformance.
