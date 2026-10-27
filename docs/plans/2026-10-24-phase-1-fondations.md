@@ -873,7 +873,7 @@ attendus en phase 3.
      automatique de L7). La passe tourne aussi sous XWayland : `env -u WAYLAND_DISPLAY`.
    - La relecture n'est bloquante hors macOS que sur une surface f16 copiable. Sur une surface SDR, l'écart reste
      ouvert (W6, L6).
-   - Les budgets de P1.8 ne bloquent que macOS. Ailleurs, ils sont publiés (décision D7), et chaque lancement et
+   - Les budgets de P1.8 ne bloquent que macOS. Ailleurs, ils sont publiés (décision D9), et chaque lancement et
      chaque échantillon de mémoire doivent aboutir. Mémoire comparée : `PrivateUsage` sous Windows, USS sous Linux.
    - Les rapports portent le nom de leur plateforme (`autotest-gate-wayland.json`), et l'auto-test des scripts couvre
      les quatre plateformes.
@@ -1162,6 +1162,6 @@ P1.0 ──▶ P1.1 ──┬─▶ P1.2 ──▶ P1.3 ────────
 | D4  | Qui exécute les lots : Codex, sessions Claude, ou mélange                                   | Tout                   | Codex pour P1.7 (suite de L6) ; Claude pour P1.0 à P1.6                                                                                       |
 | D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | **Décidé le 26 octobre 2026 : le patch est gardé** (`third_party/gpui-pre-apple`, `61eb8d1`, point 3) ; M3 confirmera à l'œil                 |
 | D6  | Machines : écran HDR ou XDR, PC Windows 11 avec écran HDR, poste Linux Wayland              | Critères 4 et 5        | À indiquer ; à défaut, une VM pour W1/W3 et L1/L3 (sans HDR)                                                                                  |
-| D7  | Budgets de démarrage, de mémoire et de taille propres à Windows et à Linux                  | Gates P1.9 hors macOS  | Après les premiers rapports bruts : la mesure plus environ 25 % ; d'ici là, publiés sans bloquer                                              |
 | D7  | Fichiers réels pour la phase 2 (photos de l'utilisateur, ou téléchargement de jeux publics) | Phase 2                | Voir la liste manuelle, section R                                                                                                             |
 | D8  | Fusion des branches de spike                                                                | P1.0                   | Ne pas fusionner. Citer leurs SHA dans l'ADR et copier le code utile dans les nouveaux crates ; supprimer les branches à la fin de la phase 1 |
+| D9  | Budgets de démarrage, de mémoire et de taille propres à Windows et à Linux                  | Gates P1.9 hors macOS  | Après les premiers rapports bruts : la mesure plus environ 25 % ; d'ici là, publiés sans bloquer                                              |

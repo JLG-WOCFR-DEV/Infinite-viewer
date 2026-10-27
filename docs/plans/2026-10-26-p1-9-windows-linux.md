@@ -224,6 +224,6 @@ je corrige ce qui casse, au niveau de la crate concernée (point 3 du lot).
 
 ## 6. Décision attendue
 
-**D7, budgets par OS.** Les budgets actuels ne valent que pour macOS. Proposition : après les premiers rapports bruts
+**D9, budgets par OS.** Les budgets actuels ne valent que pour macOS. Proposition : après les premiers rapports bruts
 de Windows et de Linux, fixer pour chacun un budget de première frame, de mémoire et de taille, avec une marge
 d'environ 25 % sur la mesure. Jusque-là, ils sont publiés sans bloquer.

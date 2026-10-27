@@ -53,7 +53,7 @@ BUDGETS = {
     "stripped_binary_bytes": 25_000_000,
 }
 # The budgets come from the macOS spike and gate macOS only. On Windows and Linux they are evaluated against the
-# closest metric and published until a human sets per-OS budgets from the first raw reports (decision D7).
+# closest metric and published until a human sets per-OS budgets from the first raw reports (decision D9).
 BUDGET_PLATFORMS = ("macos",)
 STARTUP_RUNS = 20
 MEMORY_RUNS = 5
