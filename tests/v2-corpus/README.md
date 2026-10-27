@@ -18,4 +18,9 @@ chemins du manifeste sont relatifs à cette racine.
   champ `tolerance`. La référence de `sunset_logo` est en 8 bits, plus grossière que sa tolérance en 10 bits.
 - **Lacunes de R4 :** les fixtures PQ et HLG de jxl-rs sont synthétiques. Aucune photo HDR en JPEG XL ni
   fichier de 24 MP n'est public à notre connaissance ; l'utilisateur en exportera un.
+- **Licence de R5 :** les fichiers de conformance ITU-T T.803 ne servent qu'à implémenter ou tester la conformance
+  à JPEG 2000. Leur notice (`R5-copyright`) reste à côté des fichiers et accompagne toute copie.
+- **Références de R5 :** les TIFF des fichiers JP2 sont en 8 bits, y compris pour `file6` (12 bits) et `file7`
+  (16 bits). Les PGX des codestreams sont en 12 bits. La tolérance vient d'ISO/IEC 15444-4, telle qu'OpenJPEG
+  l'applique.
 - **Vérification :** `shasum -a 256` sur chaque fichier doit donner l'empreinte du manifeste.
