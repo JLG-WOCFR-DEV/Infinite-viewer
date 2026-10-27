@@ -24,7 +24,8 @@ chemins du manifeste sont relatifs à cette racine.
   (16 bits). Les PGX des codestreams sont en 12 bits. La tolérance vient d'ISO/IEC 15444-4, telle qu'OpenJPEG
   l'applique.
 - **Contrôles de R6 :** R6 n'a pas d'image de référence décodée. Les quatre EXR `Chromaticities` servent de
-  référence mutuelle : bien interprétés, ils doivent s'afficher identiques. `Rec709` et `Rec709_YC` n'ont pas
+  référence mutuelle : bien interprétés, ils doivent s'afficher identiques. Le manifeste donne donc
+  `R6-exr-rec709` comme `reference` aux trois autres. `Rec709` et `Rec709_YC` n'ont pas
   d'attribut `chromaticities` et valent donc BT.709 par défaut. `WideFloatRange` est compressé en PXR24, avec
   pertes sur les flottants 32 bits.
 - **Licence de R6 :** les TIFF `flower` sont placés dans le domaine public par leur auteur (`README.txt` du
@@ -33,3 +34,5 @@ chemins du manifeste sont relatifs à cette racine.
   générateur synthétique couvre les flottants ; un export TIFF 16 bits ProPhoto de l'utilisateur couvrirait le
   reste.
 - **Vérification :** `shasum -a 256` sur chaque fichier doit donner l'empreinte du manifeste.
+- **Harnais :** `python3 scripts/v2-decode-conformance.py` vérifie chaque empreinte avant de décoder, compare
+  chaque fichier à sa `reference` et écrit son rapport sous `artifacts/v2/conformance/`, sans chemin local.

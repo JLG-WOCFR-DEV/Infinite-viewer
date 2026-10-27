@@ -281,6 +281,8 @@ const v2Packages = Object.freeze([
   'infinite-viewer-viewport-surface',
   '-p',
   'infinite-viewer-decoded-image',
+  '-p',
+  'infinite-viewer-v2-conformance',
 ]);
 
 /**

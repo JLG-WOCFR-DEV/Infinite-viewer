@@ -1,0 +1,34 @@
+[package]
+name = "infinite-viewer-v2-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 decoding conformance: synthetic fixtures of known values and the decode harness (phase 2, P2.0)."
+
+[lib]
+name = "v2_conformance"
+
+[[bin]]
+name = "v2-decode-conformance"
+path = "src/bin/v2-decode-conformance.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-color-core = { path = "../color-core" }
+atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
+atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
+exr = "1.74.2"
+half.workspace = true
+moxcms = "0.8.1"
+png = "0.18.1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tiff = "0.11.3"
