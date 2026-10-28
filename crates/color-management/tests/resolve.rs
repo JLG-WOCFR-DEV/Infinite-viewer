@@ -400,3 +400,25 @@ fn platform_converted_samples_pass_through_unchanged() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn prepared_lookup_tables_match_the_single_pixel_path() -> TestResult {
+    let bytes = encoded(&display_p3_lut_profile()?)?;
+    let resolved = resolve(Declaration::Icc(&bytes));
+    let codes: Vec<u16> = vec![0, 0, 0, 65_535, 0, 0, 13_000, 40_000, 60_000];
+    let mut out = vec![0.0; codes.len()];
+    resolved
+        .conversion()
+        .prepare(color_management::SampleKind::U16)
+        .convert_row(color_management::Row::U16(&codes), 3, &mut out)?;
+    for (pixel, rgb) in codes.chunks_exact(3).zip(out.chunks_exact(3)) {
+        let single = resolved
+            .conversion()
+            .to_working([pixel[0], pixel[1], pixel[2]].map(|c| f64::from(c) / 65_535.0))?;
+        assert!(
+            close3([rgb[0], rgb[1], rgb[2]].map(f64::from), single, 1e-6),
+            "{pixel:?}"
+        );
+    }
+    Ok(())
+}

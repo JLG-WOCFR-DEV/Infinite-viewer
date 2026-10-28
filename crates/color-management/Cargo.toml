@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 atlas-color-core = { path = "../color-core" }
+half.workspace = true
 infinite-viewer-decoded-image = { path = "../decoded-image" }
 moxcms = "0.8.1"
 thiserror.workspace = true

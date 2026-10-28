@@ -4,7 +4,7 @@
 //! 16-bit or float samples. Integer samples are normalised to [0, 1]; float samples pass unchanged. Nothing is
 //! narrowed to 8 bits on the way.
 
-use color_management::Resolved;
+use color_management::{Prepared, Resolved, Row, SampleKind};
 use decoded_image::{DecodedImage, SourceEncoding, f16};
 use image::metadata::Orientation;
 
@@ -32,6 +32,23 @@ impl Samples {
             Self::U8(values) => values.len(),
             Self::U16(values) | Self::F16(values) => values.len(),
             Self::F32(values) => values.len(),
+        }
+    }
+
+    const fn kind(&self) -> SampleKind {
+        match self {
+            Self::U8(_) => SampleKind::U8,
+            Self::U16(_) => SampleKind::U16,
+            Self::F16(_) | Self::F32(_) => SampleKind::Float,
+        }
+    }
+
+    fn row(&self, range: std::ops::Range<usize>) -> Row<'_> {
+        match self {
+            Self::U8(values) => Row::U8(&values[range]),
+            Self::U16(values) => Row::U16(&values[range]),
+            Self::F16(values) => Row::F16(&values[range]),
+            Self::F32(values) => Row::F32(&values[range]),
         }
     }
 
@@ -72,18 +89,6 @@ impl Raster {
             samples,
         })
     }
-
-    /// RGB signal and alpha of one pixel. Gray is replicated; a missing alpha is opaque.
-    fn pixel(&self, index: usize) -> ([f32; 3], f32) {
-        let base = index * self.channels;
-        let sample = |offset: usize| self.samples.get(base + offset);
-        match self.channels {
-            1 => ([sample(0); 3], 1.0),
-            2 => ([sample(0); 3], sample(1)),
-            3 => ([sample(0), sample(1), sample(2)], 1.0),
-            _ => ([sample(0), sample(1), sample(2)], sample(3)),
-        }
-    }
 }
 
 /// What the reader knows about the source, besides its samples.
@@ -104,30 +109,30 @@ pub struct Source {
 pub fn finish(raster: &Raster, source: Source) -> Result<DecodedImage, DecodeError> {
     let width = usize::try_from(raster.width).map_err(|_| DecodeError::Layout("width"))?;
     let height = usize::try_from(raster.height).map_err(|_| DecodeError::Layout("height"))?;
+    let prepared = source.resolved.conversion().prepare(raster.samples.kind());
     let mut pixels = vec![f16::ZERO; width * height * CHANNELS_OUT];
-    let mut row = vec![0.0_f32; width * 3];
-    let mut peak = 0.0_f32;
-    for (y, output_row) in pixels.chunks_exact_mut(width * CHANNELS_OUT).enumerate() {
-        for (x, rgb) in row.chunks_exact_mut(3).enumerate() {
-            rgb.copy_from_slice(&raster.pixel(y * width + x).0);
-        }
-        source.resolved.conversion().convert(&mut row)?;
-        for (x, (output, rgb)) in output_row
-            .chunks_exact_mut(CHANNELS_OUT)
-            .zip(row.chunks_exact(3))
+    let rows_per_band = height.div_ceil(bands(width * height));
+    let peaks: Vec<Result<f32, DecodeError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = pixels
+            .chunks_mut(rows_per_band * width * CHANNELS_OUT)
             .enumerate()
-        {
-            let alpha = raster.pixel(y * width + x).1;
-            for (channel, value) in output.iter_mut().zip([rgb[0], rgb[1], rgb[2], alpha]) {
-                let value = if value.is_nan() {
-                    0.0
-                } else {
-                    value.clamp(-F16_MAX, F16_MAX)
-                };
-                *channel = f16::from_f32(value);
-            }
-            peak = peak.max(sanitised_max(rgb));
-        }
+            .map(|(band, output)| {
+                let prepared = &prepared;
+                scope.spawn(move || convert_band(raster, prepared, band * rows_per_band, output))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or(Err(DecodeError::Layout("a conversion thread panicked")))
+            })
+            .collect()
+    });
+    let mut peak = 0.0_f32;
+    for band_peak in peaks {
+        peak = peak.max(band_peak?);
     }
     let (pixels, width, height) = orient(pixels, raster.width, raster.height, source.orientation);
     let working = DecodedImage::working_description(content_peak(peak))?;
@@ -139,6 +144,60 @@ pub fn finish(raster: &Raster, source: Source) -> Result<DecodedImage, DecodeErr
         working,
         None,
     )?)
+}
+
+/// Images below this many pixels convert on the calling thread: spawning costs more than it saves.
+const PARALLEL_MIN_PIXELS: usize = 1 << 18;
+/// At most this many bands, whatever the core count.
+const MAX_BANDS: usize = 16;
+
+fn bands(pixels: usize) -> usize {
+    if pixels < PARALLEL_MIN_PIXELS {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_BANDS))
+}
+
+/// Converts the rows from `first_row` that fill `output`, and returns their peak.
+fn convert_band(
+    raster: &Raster,
+    prepared: &Prepared<'_>,
+    first_row: usize,
+    output: &mut [f16],
+) -> Result<f32, DecodeError> {
+    let width = raster.width as usize;
+    let channels = raster.channels;
+    let mut rgb = vec![0.0_f32; width * 3];
+    let mut peak = 0.0_f32;
+    for (offset, output_row) in output.chunks_exact_mut(width * CHANNELS_OUT).enumerate() {
+        let start = (first_row + offset) * width * channels;
+        prepared.convert_row(
+            raster.samples.row(start..start + width * channels),
+            channels,
+            &mut rgb,
+        )?;
+        for (x, (pixel, colour)) in output_row
+            .chunks_exact_mut(CHANNELS_OUT)
+            .zip(rgb.chunks_exact(3))
+            .enumerate()
+        {
+            let alpha = if channels.is_multiple_of(2) {
+                raster.samples.get(start + x * channels + channels - 1)
+            } else {
+                1.0
+            };
+            for (channel, value) in pixel.iter_mut().zip([colour[0], colour[1], colour[2], alpha]) {
+                let value = if value.is_nan() {
+                    0.0
+                } else {
+                    value.clamp(-F16_MAX, F16_MAX)
+                };
+                *channel = f16::from_f32(value);
+            }
+            peak = peak.max(sanitised_max(colour));
+        }
+    }
+    Ok(peak)
 }
 
 /// Peaks within one f16 step of reference white are SDR white that colour conversion rounded up (ICC colorants are

@@ -4985,6 +4985,7 @@ name = "infinite-viewer-color-management"
 version = "0.0.1"
 dependencies = [
  "atlas-color-core",
+ "half",
  "infinite-viewer-decoded-image",
  "moxcms",
  "thiserror 2.0.20",

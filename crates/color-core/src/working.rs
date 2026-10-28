@@ -101,6 +101,25 @@ impl SignalColor {
         self.transfer
     }
 
+    /// Linear light → working space, the matrix [`Self::to_working`] applies after the transfer.
+    #[must_use]
+    pub const fn matrix(&self) -> &Mat3 {
+        &self.to_working
+    }
+
+    /// One channel's signal → linear light, when the transfer acts on each channel alone. `None` for HLG, whose OOTF
+    /// depends on the pixel's luminance. `to_working` equals this on each channel followed by [`Self::matrix`].
+    #[must_use]
+    pub fn channel_to_linear(self, signal: f64) -> Option<f64> {
+        match self.transfer {
+            SignalTransfer::Srgb => Some(srgb_eotf(signal)),
+            SignalTransfer::Linear => Some(signal),
+            SignalTransfer::Bt1886 => Some(signal.max(0.0).powf(2.4)),
+            SignalTransfer::Pq => Some(pq_eotf_nits(signal) / REFERENCE_WHITE_NITS),
+            SignalTransfer::Hlg => None,
+        }
+    }
+
     /// Signal → working space: [`SignalTransfer::to_linear`] followed by the primaries conversion. For HLG in
     /// primaries other than Rec.2020, the scene light is converted to Rec.2020 before the OOTF, where
     /// `to_linear` converts the signal.
@@ -168,6 +187,18 @@ impl MatrixShaper {
             curves: [curve.clone(), curve.clone(), curve],
             to_working: IDENTITY,
         }
+    }
+
+    /// The tone curve of `channel` (0 red, 1 green, 2 blue), or `None` past the third channel.
+    #[must_use]
+    pub fn curve(&self, channel: usize) -> Option<&ToneCurve> {
+        self.curves.get(channel)
+    }
+
+    /// Linear light → working space, the matrix [`Self::to_working`] applies after the curves.
+    #[must_use]
+    pub const fn matrix(&self) -> &Mat3 {
+        &self.to_working
     }
 
     /// Signal → working space, unclamped.

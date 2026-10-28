@@ -16,6 +16,7 @@
 //! ([`AssumedColor`]).
 
 mod icc;
+mod prepared;
 
 use std::sync::Arc;
 
@@ -25,6 +26,8 @@ use atlas_color_core::transfer::SignalTransfer;
 use atlas_color_core::working::{MatrixShaper, SignalColor, from_chromaticities_absolute};
 use decoded_image::{AssumedColor, Chromaticities, ColorSignal, IccSummary};
 use thiserror::Error;
+
+pub use prepared::{Prepared, Row, SampleKind};
 
 /// ITU-T H.273 code point for "unspecified", in both the primaries and the transfer tables.
 const CICP_UNSPECIFIED: u8 = 2;
@@ -171,6 +174,8 @@ pub enum ConversionError {
     Layout(usize),
     #[error("ICC lookup table transform failed: {0}")]
     Lut(String),
+    #[error("the row's sample type is not the one the conversion was prepared for")]
+    SampleKind,
 }
 
 /// Resolves a declaration. Unusable declarations fall back to sRGB; the returned signal says so.
