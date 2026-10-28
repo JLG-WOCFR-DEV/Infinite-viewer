@@ -5133,6 +5133,7 @@ dependencies = [
  "infinite-viewer-color-management",
  "infinite-viewer-decoded-image",
  "infinite-viewer-jpeg2000-codec",
+ "infinite-viewer-psd-codec",
  "moxcms",
  "png 0.18.1",
  "thiserror 2.0.20",

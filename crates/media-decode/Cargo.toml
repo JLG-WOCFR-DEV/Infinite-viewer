@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 atlas-color-core = { path = "../color-core" }
 atlas-jpeg2000-codec.workspace = true
+atlas-psd-codec.workspace = true
 exr = "1.74.2"
 half.workspace = true
 image.workspace = true

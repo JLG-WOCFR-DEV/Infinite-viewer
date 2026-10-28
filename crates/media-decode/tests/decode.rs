@@ -396,3 +396,67 @@ fn sixteen_bit_jpeg2000_keeps_its_precision() -> TestResult {
     }
     Ok(())
 }
+
+/// A 2 × 1 16-bit RGB PSD with raw planar data and, optionally, an ICC profile resource.
+fn psd16(planes: [[u16; 2]; 3], icc: Option<&[u8]>) -> Vec<u8> {
+    let mut bytes = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+    bytes.extend_from_slice(&1_u32.to_be_bytes());
+    bytes.extend_from_slice(&2_u32.to_be_bytes());
+    bytes.extend_from_slice(&16_u16.to_be_bytes());
+    bytes.extend_from_slice(&3_u16.to_be_bytes());
+    bytes.extend_from_slice(&0_u32.to_be_bytes());
+    let mut resources = Vec::new();
+    if let Some(profile) = icc {
+        resources.extend_from_slice(b"8BIM\x04\x0f\0\0");
+        resources.extend_from_slice(&u32::try_from(profile.len()).unwrap_or(u32::MAX).to_be_bytes());
+        resources.extend_from_slice(profile);
+        if profile.len() % 2 == 1 {
+            resources.push(0);
+        }
+    }
+    bytes.extend_from_slice(&u32::try_from(resources.len()).unwrap_or(u32::MAX).to_be_bytes());
+    bytes.extend_from_slice(&resources);
+    bytes.extend_from_slice(&0_u32.to_be_bytes());
+    bytes.extend_from_slice(&0_u16.to_be_bytes());
+    for plane in planes {
+        for value in plane {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    bytes
+}
+
+#[test]
+fn sixteen_bit_psd_keeps_its_precision_and_its_profile() -> TestResult {
+    let plain = psd16([[30_000, 30_040], [30_000, 30_040], [30_000, 30_040]], None);
+    assert_eq!(detect(&plain)?, Format::Psd);
+    let image = decode_working(&plain, Limits::default())?;
+    assert_eq!(image.source().codec(), "psd");
+    assert_eq!(image.source().bits_per_sample(), 16);
+    assert_eq!(
+        *image.source().signal(),
+        ColorSignal::Assumed(AssumedColor::SrgbDefault)
+    );
+    // 30000 and 30040 are one 8-bit level apart at most; at 16 bits they stay distinct and exact.
+    for (x, code) in [(0, 30_000_u16), (1, 30_040)] {
+        let grey = srgb_eotf(f64::from(code) / f64::from(u16::MAX));
+        assert!(close3(pixel(&image, x, 0)?, [grey; 3], 1e-3), "x = {x}");
+    }
+    assert_ne!(
+        pixel(&image, 0, 0)?[1].to_bits(),
+        pixel(&image, 1, 0)?[1].to_bits()
+    );
+
+    let mut profile = moxcms::ColorProfile::new_display_p3();
+    profile.cicp = None;
+    let icc = profile.encode()?;
+    let tagged = psd16([[u16::MAX, 0], [0, 0], [0, 0]], Some(&icc));
+    let image = decode_working(&tagged, Limits::default())?;
+    assert!(matches!(image.source().signal(), ColorSignal::Icc(_)));
+    let expected = mul_vec(
+        &conversion(Primaries::DisplayP3, Primaries::Rec2020),
+        [1.0, 0.0, 0.0],
+    );
+    assert!(close3(pixel(&image, 0, 0)?, expected, 2e-3));
+    Ok(())
+}

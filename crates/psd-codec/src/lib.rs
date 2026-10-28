@@ -46,6 +46,20 @@ pub struct DecodedPsdPreview {
     pub rgba: Vec<u8>,
 }
 
+/// The flattened composite at its own precision, for the v2 working-space path: RGBA16, grey replicated, the
+/// palette resolved and CMYK converted with the V1 formula at 16 bits.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecodedPsdSamples {
+    pub metadata: PsdMetadata,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u16>,
+    /// The embedded ICC profile (image resource 1039), when the document has one.
+    pub icc_profile: Option<Vec<u8>>,
+    /// Whether the composite is greyscale, so an ICC profile is a grey one.
+    pub grayscale: bool,
+}
+
 /// Redacted failure at the Photoshop composite boundary.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum PsdCodecError {
@@ -108,7 +122,7 @@ pub fn decode_psd_preview(
         return Err(PsdCodecError::InvalidPreviewEdge);
     }
     let document = parse_document(bytes, max_pixels)?;
-    let rgba = decode_composite(&document)?;
+    let rgba = decode_composite::<u8>(&document)?;
     let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(document.width, document.height, rgba)
         .ok_or(PsdCodecError::InvalidDecodedBuffer)?;
     let target_width = document.width.min(u32::from(max_edge));
@@ -123,6 +137,77 @@ pub fn decode_psd_preview(
         height,
         rgba: preview.into_raw(),
     })
+}
+
+/// Decodes the flattened composite at full resolution and full precision (16-bit documents stay 16-bit), with the
+/// embedded ICC profile. [`decode_psd_preview`] is unchanged.
+///
+/// # Errors
+///
+/// Returns the errors of [`decode_psd_preview`] other than the preview edge.
+pub fn decode_psd_samples(bytes: &[u8], max_pixels: u64) -> Result<DecodedPsdSamples, PsdCodecError> {
+    let document = parse_document(bytes, max_pixels)?;
+    let rgba = decode_composite::<u16>(&document)?;
+    Ok(DecodedPsdSamples {
+        metadata: document.metadata(),
+        width: document.width,
+        height: document.height,
+        rgba,
+        icc_profile: document.icc_profile.map(<[u8]>::to_vec),
+        grayscale: matches!(document.color_mode, ColorMode::Grayscale | ColorMode::Bitmap),
+    })
+}
+
+/// A composite sample: `u8` for the V1 preview, `u16` for the v2 path. The `u8` instantiation is the V1 code.
+trait Sample: Copy {
+    const ZERO: Self;
+    const MAX: Self;
+    fn read(row: &[u8], x: u32, depth: u16) -> Result<Self, PsdCodecError>;
+    fn from_palette(value: u8) -> Self;
+    fn palette_index(self) -> usize;
+    fn convert_cmyk(rgba: &mut [Self]);
+}
+
+impl Sample for u8 {
+    const ZERO: Self = 0;
+    const MAX: Self = Self::MAX;
+
+    fn read(row: &[u8], x: u32, depth: u16) -> Result<Self, PsdCodecError> {
+        sample_to_u8(row, x, depth)
+    }
+
+    fn from_palette(value: u8) -> Self {
+        value
+    }
+
+    fn palette_index(self) -> usize {
+        usize::from(self)
+    }
+
+    fn convert_cmyk(rgba: &mut [Self]) {
+        convert_cmyk_to_rgb(rgba);
+    }
+}
+
+impl Sample for u16 {
+    const ZERO: Self = 0;
+    const MAX: Self = Self::MAX;
+
+    fn read(row: &[u8], x: u32, depth: u16) -> Result<Self, PsdCodecError> {
+        sample_to_u16(row, x, depth)
+    }
+
+    fn from_palette(value: u8) -> Self {
+        Self::from(value) * 257
+    }
+
+    fn palette_index(self) -> usize {
+        usize::from(self / 257)
+    }
+
+    fn convert_cmyk(rgba: &mut [Self]) {
+        convert_cmyk_to_rgb16(rgba);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +261,7 @@ struct ParsedDocument<'a> {
     depth: u16,
     color_mode: ColorMode,
     palette: Option<&'a [u8]>,
+    icc_profile: Option<&'a [u8]>,
     compression: Compression,
     image_data: &'a [u8],
     row_bytes: usize,
@@ -234,7 +320,9 @@ fn parse_document(bytes: &[u8], max_pixels: u64) -> Result<ParsedDocument<'_>, P
     } else {
         None
     };
-    skip_u32_section(&mut reader)?;
+    let resources_len =
+        usize::try_from(reader.read_u32()?).map_err(|_| PsdCodecError::InvalidSectionLength)?;
+    let icc_profile = find_icc_profile(reader.take(resources_len)?);
     match version {
         PsdVersion::Psd => skip_u32_section(&mut reader)?,
         PsdVersion::Psb => skip_u64_section(&mut reader)?,
@@ -271,6 +359,7 @@ fn parse_document(bytes: &[u8], max_pixels: u64) -> Result<ParsedDocument<'_>, P
         depth,
         color_mode,
         palette,
+        icc_profile,
         compression,
         image_data: reader.remaining(),
         row_bytes,
@@ -313,21 +402,46 @@ fn skip_u32_section(reader: &mut ByteReader<'_>) -> Result<(), PsdCodecError> {
     Ok(())
 }
 
+/// Image resource 1039, the ICC profile. A malformed resource section yields no profile rather than an error, as
+/// the V1 preview never parsed this section.
+fn find_icc_profile(resources: &[u8]) -> Option<&[u8]> {
+    const ICC_PROFILE_RESOURCE: u16 = 0x040f;
+    let mut reader = ByteReader::new(resources);
+    while let Ok(signature) = reader.take(4) {
+        if signature != b"8BIM" {
+            return None;
+        }
+        let id = reader.read_u16().ok()?;
+        let name_len = usize::from(*reader.take(1).ok()?.first()?);
+        // The Pascal name and its length byte together are padded to an even size.
+        reader.take(name_len + (name_len + 1) % 2).ok()?;
+        let data_len = usize::try_from(reader.read_u32().ok()?).ok()?;
+        let data = reader.take(data_len).ok()?;
+        if data_len % 2 == 1 {
+            reader.take(1).ok()?;
+        }
+        if id == ICC_PROFILE_RESOURCE && !data.is_empty() {
+            return Some(data);
+        }
+    }
+    None
+}
+
 fn skip_u64_section(reader: &mut ByteReader<'_>) -> Result<(), PsdCodecError> {
     let len = usize::try_from(reader.read_u64()?).map_err(|_| PsdCodecError::InvalidSectionLength)?;
     reader.take(len)?;
     Ok(())
 }
 
-fn decode_composite(document: &ParsedDocument<'_>) -> Result<Vec<u8>, PsdCodecError> {
+fn decode_composite<T: Sample>(document: &ParsedDocument<'_>) -> Result<Vec<T>, PsdCodecError> {
     let rgba_len = u64::from(document.width)
         .checked_mul(u64::from(document.height))
         .and_then(|pixels| pixels.checked_mul(4))
         .and_then(|bytes| usize::try_from(bytes).ok())
         .ok_or(PsdCodecError::InvalidDecodedBuffer)?;
-    let mut rgba = vec![0_u8; rgba_len];
+    let mut rgba = vec![T::ZERO; rgba_len];
     for alpha in rgba[3..].iter_mut().step_by(4) {
-        *alpha = u8::MAX;
+        *alpha = T::MAX;
     }
     match document.compression {
         Compression::Raw => decode_raw(document, &mut rgba)?,
@@ -335,19 +449,19 @@ fn decode_composite(document: &ParsedDocument<'_>) -> Result<Vec<u8>, PsdCodecEr
         Compression::Zip | Compression::ZipPrediction => decode_zip(document, &mut rgba)?,
     }
     if document.color_mode == ColorMode::Cmyk {
-        convert_cmyk_to_rgb(&mut rgba);
+        T::convert_cmyk(&mut rgba);
     }
     Ok(rgba)
 }
 
-fn decode_raw(document: &ParsedDocument<'_>, rgba: &mut [u8]) -> Result<(), PsdCodecError> {
+fn decode_raw<T: Sample>(document: &ParsedDocument<'_>, rgba: &mut [T]) -> Result<(), PsdCodecError> {
     if document.image_data.len() < document.planar_bytes {
         return Err(PsdCodecError::Truncated);
     }
     write_planar(document, &document.image_data[..document.planar_bytes], rgba)
 }
 
-fn decode_rle(document: &ParsedDocument<'_>, rgba: &mut [u8]) -> Result<(), PsdCodecError> {
+fn decode_rle<T: Sample>(document: &ParsedDocument<'_>, rgba: &mut [T]) -> Result<(), PsdCodecError> {
     let count_bytes = match document.version {
         PsdVersion::Psd => 2_usize,
         PsdVersion::Psb => 4_usize,
@@ -379,7 +493,7 @@ fn decode_rle(document: &ParsedDocument<'_>, rgba: &mut [u8]) -> Result<(), PsdC
     Ok(())
 }
 
-fn decode_zip(document: &ParsedDocument<'_>, rgba: &mut [u8]) -> Result<(), PsdCodecError> {
+fn decode_zip<T: Sample>(document: &ParsedDocument<'_>, rgba: &mut [T]) -> Result<(), PsdCodecError> {
     let limit = u64::try_from(document.planar_bytes)
         .map_err(|_| PsdCodecError::DecodedDataLimitExceeded)?
         .saturating_add(1);
@@ -411,7 +525,11 @@ fn reverse_prediction(document: &ParsedDocument<'_>, planar: &mut [u8]) -> Resul
     Ok(())
 }
 
-fn write_planar(document: &ParsedDocument<'_>, planar: &[u8], rgba: &mut [u8]) -> Result<(), PsdCodecError> {
+fn write_planar<T: Sample>(
+    document: &ParsedDocument<'_>,
+    planar: &[u8],
+    rgba: &mut [T],
+) -> Result<(), PsdCodecError> {
     let height = usize::try_from(document.height).map_err(|_| PsdCodecError::InvalidDecodedBuffer)?;
     let plane_bytes = document
         .row_bytes
@@ -447,12 +565,12 @@ fn write_planar(document: &ParsedDocument<'_>, planar: &[u8], rgba: &mut [u8]) -
     Ok(())
 }
 
-fn write_row(
+fn write_row<T: Sample>(
     document: &ParsedDocument<'_>,
     channel: u16,
     row_index: u32,
     row: &[u8],
-    rgba: &mut [u8],
+    rgba: &mut [T],
 ) -> Result<(), PsdCodecError> {
     let row_start = u64::from(row_index)
         .checked_mul(u64::from(document.width))
@@ -460,7 +578,7 @@ fn write_row(
         .and_then(|bytes| usize::try_from(bytes).ok())
         .ok_or(PsdCodecError::InvalidDecodedBuffer)?;
     for x in 0..document.width {
-        let value = sample_to_u8(row, x, document.depth)?;
+        let value = T::read(row, x, document.depth)?;
         let pixel = row_start
             .checked_add(
                 usize::try_from(x)
@@ -480,10 +598,10 @@ fn write_row(
             },
             ColorMode::Indexed => {
                 let palette = document.palette.ok_or(PsdCodecError::InvalidSectionLength)?;
-                let index = usize::from(value);
-                target[0] = palette[index];
-                target[1] = palette[256 + index];
-                target[2] = palette[512 + index];
+                let index = value.palette_index();
+                target[0] = T::from_palette(palette[index]);
+                target[1] = T::from_palette(palette[256 + index]);
+                target[2] = T::from_palette(palette[512 + index]);
             }
             ColorMode::Rgb | ColorMode::Cmyk => {
                 let slot = target
@@ -517,6 +635,36 @@ fn sample_to_u8(row: &[u8], x: u32, depth: u16) -> Result<u8, PsdCodecError> {
             u8::try_from((sample + 128) / 257).map_err(|_| PsdCodecError::InvalidDecodedBuffer)
         }
         _ => Err(PsdCodecError::UnsupportedDepth),
+    }
+}
+
+/// [`sample_to_u8`] without the rounding to 8 bits.
+fn sample_to_u16(row: &[u8], x: u32, depth: u16) -> Result<u16, PsdCodecError> {
+    if depth == 16 {
+        let offset = usize::try_from(x)
+            .ok()
+            .and_then(|x| x.checked_mul(2))
+            .ok_or(PsdCodecError::InvalidDecodedBuffer)?;
+        let bytes: [u8; 2] = row
+            .get(offset..offset + 2)
+            .ok_or(PsdCodecError::InvalidDecodedBuffer)?
+            .try_into()
+            .map_err(|_| PsdCodecError::InvalidDecodedBuffer)?;
+        Ok(u16::from_be_bytes(bytes))
+    } else {
+        sample_to_u8(row, x, depth).map(|value| u16::from(value) * 257)
+    }
+}
+
+/// [`convert_cmyk_to_rgb`] at 16 bits: Photoshop stores inverted ink, 65535 meaning none.
+fn convert_cmyk_to_rgb16(rgba: &mut [u16]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let black = u32::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            let value = (u32::from(*channel) + black).saturating_sub(u32::from(u16::MAX));
+            *channel = u16::try_from(value.min(u32::from(u16::MAX))).unwrap_or(0);
+        }
+        pixel[3] = u16::MAX;
     }
 }
 
@@ -623,7 +771,8 @@ mod tests {
     use flate2::{Compression, write::ZlibEncoder};
 
     use super::{
-        DecodedPsdPreview, PsdCodecError, PsdVersion, decode_packbits, decode_psd_preview, inspect_psd,
+        DecodedPsdPreview, PsdCodecError, PsdVersion, decode_packbits, decode_psd_preview,
+        decode_psd_samples, inspect_psd,
     };
 
     const UPSTREAM_LAYERED_RGB: &str =
@@ -796,6 +945,112 @@ mod tests {
         let gimp = decode_psd_preview(&decode_fixture(UPSTREAM_GIMP_EMPTY_CHANNEL)?, 640, 1)?;
         assert_eq!((gimp.width, gimp.height), (1, 1));
         assert_eq!(gimp.rgba, [255, 255, 255, 0]);
+        Ok(())
+    }
+
+    /// One image resource block: signature, id, padded Pascal name, length and padded data.
+    fn resource(id: u16, name: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut block = b"8BIM".to_vec();
+        block.extend_from_slice(&id.to_be_bytes());
+        block.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
+        block.extend_from_slice(name);
+        if (name.len() + 1) % 2 == 1 {
+            block.push(0);
+        }
+        block.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_be_bytes());
+        block.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            block.push(0);
+        }
+        block
+    }
+
+    /// `document` with `resources` in place of its empty image resource section.
+    fn with_resources(mut bytes: Vec<u8>, color_data_len: usize, resources: &[u8]) -> Vec<u8> {
+        let offset = 26 + 4 + color_data_len;
+        let mut section = u32::try_from(resources.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes()
+            .to_vec();
+        section.extend_from_slice(resources);
+        bytes.splice(offset..offset + 4, section);
+        bytes
+    }
+
+    #[test]
+    fn full_precision_samples_keep_sixteen_bits_and_the_icc_profile() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let planar: Vec<u8> = [1_000_u16, 1_001, 40_000, 40_003, u16::MAX, 0]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let profile = b"odd-length ICC payload";
+        let resources = [resource(0x03ed, b"ab", b"xyz"), resource(0x040f, b"", profile)].concat();
+        let bytes = with_resources(
+            document(PsdVersion::Psd, 3, 2, 1, 16, 3, &[], 0, &planar),
+            0,
+            &resources,
+        );
+        let samples = decode_psd_samples(&bytes, 2)?;
+        assert_eq!(
+            samples.rgba,
+            [1_000, 40_000, u16::MAX, u16::MAX, 1_001, 40_003, 0, u16::MAX]
+        );
+        assert_eq!(samples.icc_profile.as_deref(), Some(&profile[..]));
+        assert!(!samples.grayscale);
+        // The V1 preview still rounds each sample to 8 bits, where 1000 and 1001 are one level.
+        let preview = decode_psd_preview(&bytes, 16, 2)?;
+        let rounded: Vec<u8> = samples
+            .rgba
+            .iter()
+            .map(|&v| u8::try_from((u32::from(v) + 128) / 257).unwrap_or(u8::MAX))
+            .collect();
+        assert_eq!(preview.rgba, rounded);
+        assert_eq!(preview.rgba[0], preview.rgba[4]);
+
+        // A truncated resource yields no profile and changes nothing else.
+        let broken = with_resources(
+            document(PsdVersion::Psd, 3, 2, 1, 16, 3, &[], 0, &planar),
+            0,
+            &resource(0x040f, b"", profile)[..10],
+        );
+        assert_eq!(decode_psd_samples(&broken, 2)?.icc_profile, None);
+        assert_eq!(decode_psd_preview(&broken, 16, 2)?.rgba, preview.rgba);
+
+        let gray = decode_psd_samples(&decode_fixture(UPSTREAM_GRAYSCALE_16)?, 1)?;
+        assert!(gray.grayscale);
+        let gray_preview = decode_psd_preview(&decode_fixture(UPSTREAM_GRAYSCALE_16)?, 16, 1)?;
+        assert_eq!(
+            u8::try_from((u32::from(gray.rgba[0]) + 128) / 257)?,
+            gray_preview.rgba[0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn eight_bit_and_cmyk_documents_widen_without_changing_values() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let bytes = raw_rgb_2x1(PsdVersion::Psd);
+        let samples = decode_psd_samples(&bytes, 2)?;
+        let preview = decode_psd_preview(&bytes, 16, 2)?;
+        assert_eq!(
+            samples.rgba,
+            preview
+                .rgba
+                .iter()
+                .map(|&v| u16::from(v) * 257)
+                .collect::<Vec<_>>()
+        );
+        // Inverted CMYK: 65535 is no ink. No ink at all is white; full black ink is black.
+        let cmyk: Vec<u8> = [u16::MAX, 0, u16::MAX, 0, u16::MAX, 0, u16::MAX, 0]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let cmyk = decode_psd_samples(&document(PsdVersion::Psd, 4, 2, 1, 16, 4, &[], 0, &cmyk), 2)?;
+        assert_eq!(
+            cmyk.rgba,
+            [u16::MAX, u16::MAX, u16::MAX, u16::MAX, 0, 0, 0, u16::MAX]
+        );
         Ok(())
     }
 }

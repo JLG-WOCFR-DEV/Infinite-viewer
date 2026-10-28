@@ -6,7 +6,7 @@
 //! the v2 path beside it and changes none of the V1 output.
 //!
 //! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), JPEG 2000 (up to 16 bits per
-//! component, with its `colr` box), and the other formats the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP,
+//! component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC profile), and the other formats the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP,
 //! ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL wait for decisions D10 and D11; HEIF goes
 //! through `ImageIO` in its own lot.
 
@@ -57,6 +57,8 @@ pub enum Format {
     OpenExr,
     /// A JP2 container or a raw codestream.
     Jpeg2000,
+    /// A PSD or PSB document's flattened composite.
+    Psd,
     /// Another format of the `image` crate.
     Image(ImageFormat),
 }
@@ -90,6 +92,8 @@ pub enum DecodeError {
     #[error(transparent)]
     Jpeg2000(#[from] atlas_jpeg2000_codec::Jpeg2000CodecError),
     #[error(transparent)]
+    Psd(#[from] atlas_psd_codec::PsdCodecError),
+    #[error(transparent)]
     Conversion(#[from] ConversionError),
     #[error(transparent)]
     Contract(#[from] ContractError),
@@ -106,6 +110,9 @@ pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
     }
     if bytes.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n") || bytes.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
         return Ok(Format::Jpeg2000);
+    }
+    if bytes.starts_with(b"8BPS") {
+        return Ok(Format::Psd);
     }
     match image::guess_format(bytes).map_err(|_| DecodeError::UnsupportedFormat)? {
         ImageFormat::Png => Ok(Format::Png),
@@ -138,6 +145,7 @@ pub fn decode_working(bytes: &[u8], limits: Limits) -> Result<DecodedImage, Deco
         Format::Png => readers::png(bytes, limits)?,
         Format::OpenExr => readers::exr(bytes, limits)?,
         Format::Jpeg2000 => readers::jpeg2000(bytes, limits)?,
+        Format::Psd => readers::psd(bytes, limits)?,
         Format::Image(format) => readers::image_crate(bytes, format, limits)?,
     };
     raster::finish(&raster, source)

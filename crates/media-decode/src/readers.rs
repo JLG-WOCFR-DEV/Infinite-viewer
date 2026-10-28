@@ -179,6 +179,27 @@ pub fn jpeg2000(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), Decode
     ))
 }
 
+/// A Photoshop document's flattened composite at its own depth, with its ICC profile (image resource 1039).
+pub fn psd(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let decoded = atlas_psd_codec::decode_psd_samples(bytes, limits.max_pixels)?;
+    let raster = Raster::new(decoded.width, decoded.height, 4, Samples::U16(decoded.rgba))?;
+    let declaration = decoded
+        .icc_profile
+        .as_deref()
+        .map_or(Declaration::Absent(FormatDefault::Srgb), Declaration::Icc);
+    let resolved = resolve(declaration);
+    let bits = u8::try_from(decoded.metadata.depth).map_err(|_| DecodeError::Layout("PSD depth"))?;
+    let encoding = SourceEncoding::new("psd", bits, false, resolved.signal(), None)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation: Orientation::NoTransforms,
+        },
+    ))
+}
+
 /// Any other format the `image` crate decodes, with its ICC profile and orientation.
 pub fn image_crate(
     bytes: &[u8],
