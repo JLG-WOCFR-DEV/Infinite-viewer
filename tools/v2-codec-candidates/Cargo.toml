@@ -1,0 +1,66 @@
+# Measurements for decisions D10 (AVIF decoder) and D11 (jxl-oxide upgrade), phase 2 plan.
+#
+# A standalone workspace with its own Cargo.lock: the candidate decoders never enter the product's dependency graph
+# before a decision. Run it through `python3 scripts/v2-codec-candidates.py`.
+[package]
+name = "v2-codec-candidates"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "UNLICENSED"
+
+[workspace]
+
+[[bin]]
+name = "v2-codec-candidates"
+path = "src/main.rs"
+required-features = [ "avif-rust", "dav1d", "jxl-oxide" ]
+
+# One decoder per build, to weigh what each adds to a stripped binary.
+[[bin]]
+name = "weight"
+path = "src/bin/weight.rs"
+
+[features]
+default = [ "avif-rust", "dav1d", "jxl-oxide" ]
+avif-rust = [ "dep:avif-rust" ]
+dav1d = [ "dep:dav1d", "dep:avif-parse" ]
+jxl-oxide = [ "dep:jxl-oxide" ]
+# jxl-oxide's own thread pool, which the product build leaves out (no default features).
+jxl-rayon = [ "jxl-oxide", "jxl-oxide/rayon" ]
+
+[dependencies]
+atlas-color-core = { path = "../../crates/color-core" }
+avif-parse = { version = "=2.1.0", optional = true }
+avif-rust = { version = "=0.0.6", optional = true }
+dav1d = { version = "=0.11.1", optional = true }
+half = "2.7.1"
+image = { version = "0.25.10", default-features = false }
+infinite-viewer-color-management = { path = "../../crates/color-management" }
+infinite-viewer-media-decode = { path = "../../crates/media-decode" }
+infinite-viewer-v2-conformance = { path = "../../crates/v2-conformance" }
+jxl-oxide = { version = "0.12.5", default-features = false, optional = true }
+libc = "0.2.189"
+serde_json = "1.0.149"
+sha2 = "0.10.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../../crates/platform-image-codec" }
+
+# The v2 product build (release-v2-thin), so the weights compare with the shipped binary.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+expect_used = "deny"
+panic = "deny"
+unwrap_used = "deny"
