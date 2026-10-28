@@ -7,6 +7,7 @@
 //!   HDR patches, and the distinct levels kept along a gradient strip.
 //! - [`reference`] reads the fixtures back at full precision; the harness reports it as a row that must be exact.
 //! - [`color_managed`] converts the same samples from the file's own declarations with `color-management` (P2.1).
+//! - [`WorkingImage::from_decoded`] measures the v2 decoders of `media-decode` (P2.2) on the same terms.
 //!
 //! The `v2-decode-conformance` binary runs the decoders over the fixtures and the real corpus
 //! (`tests/v2-corpus/manifest.json`) and prints a JSON report. No photo and no local path enters this crate.

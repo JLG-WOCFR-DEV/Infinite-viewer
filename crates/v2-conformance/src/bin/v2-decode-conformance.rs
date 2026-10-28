@@ -24,6 +24,8 @@ use atlas_color_core::primaries::{Primaries, conversion};
 use atlas_color_core::transfer::srgb_eotf;
 use atlas_media_protocol::{MAX_PREVIEW_EDGE, MediaSource};
 use atlas_media_worker::decode_preview;
+use decoded_image::DecodedImage;
+use media_decode::Limits;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use v2_conformance::{
@@ -35,7 +37,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Passes = BTreeMap<&'static str, (usize, usize)>;
 
 const REPORT_SCHEMA: &str = "infinite-viewer/v2/decode-conformance@1";
-const DECODERS: [(&str, &str); 3] = [
+const DECODERS: [(&str, &str); 4] = [
     (
         "reference",
         "Full-precision read of the fixture samples with the generator's own knowledge; must be exact.",
@@ -43,7 +45,11 @@ const DECODERS: [(&str, &str); 3] = [
     (
         "v2-color",
         "P2.1 colour management: the full-precision samples converted from the file's own declarations (cICP, \
-         ICC, sRGB chunk, OpenEXR chromaticities) by color-management. Codecs come with P2.2.",
+         ICC, sRGB chunk, OpenEXR chromaticities) by color-management, without the codecs.",
+    ),
+    (
+        "v2-decode",
+        "P2.2 v2 decoders (media-decode): the file's bytes to an f16 DecodedImage in the working space.",
     ),
     (
         "v1-8bit",
@@ -207,9 +213,18 @@ fn fixture_reports() -> Result<(Vec<Value>, Passes)> {
             start,
         );
         let start = Instant::now();
+        let v2_decode = fixture_result(
+            &fixture,
+            media_decode::decode_working(&fixture.bytes, Limits::default())
+                .map(|image| WorkingImage::from_decoded(&image))
+                .map_err(|e| e.to_string()),
+            start,
+        );
+        let start = Instant::now();
         let v1 = v1_decode(&path).map(|image| rgba8_to_working(&image));
         let v1 = fixture_result(&fixture, v1.map_err(|e| sanitise(&e, &[directory.path()])), start);
-        let results = json!({ "reference": reference, "v2-color": v2_color, "v1-8bit": v1 });
+        let results =
+            json!({ "reference": reference, "v2-color": v2_color, "v2-decode": v2_decode, "v1-8bit": v1 });
         for (decoder, _) in DECODERS {
             let measure = &results[decoder]["measure"];
             let meets_criteria = measure["passesDeltaE2000"] == json!(true)
@@ -273,10 +288,64 @@ fn compare(input: &Rgba8, reference: &Rgba8) -> Value {
     })
 }
 
+/// The kind of colour signal, without an ICC digest or chromaticity values.
+fn signal_kind(signal: &decoded_image::ColorSignal) -> String {
+    match signal {
+        decoded_image::ColorSignal::Cicp {
+            primaries, transfer, ..
+        } => format!("cicp {primaries}/{transfer}"),
+        decoded_image::ColorSignal::Icc(summary) => {
+            format!(
+                "icc {}",
+                if summary.matrix_shaper() {
+                    "analytic"
+                } else {
+                    "lut"
+                }
+            )
+        }
+        decoded_image::ColorSignal::NamedSrgb => "named sRGB".to_owned(),
+        decoded_image::ColorSignal::Chromaticities(_) => "chromaticities".to_owned(),
+        decoded_image::ColorSignal::Assumed(reason) => format!("assumed {reason:?}"),
+    }
+}
+
+/// ΔE2000 between two v2 decodes, in the working space.
+#[allow(clippy::cast_precision_loss, reason = "pixel counts are far below 2^52")]
+fn compare_working(input: &DecodedImage, reference: &DecodedImage) -> Value {
+    if (input.width(), input.height()) != (reference.width(), reference.height()) {
+        return json!({
+            "status": "size-mismatch",
+            "inputSize": [input.width(), input.height()],
+            "referenceSize": [reference.width(), reference.height()],
+        });
+    }
+    let (a, b) = (
+        WorkingImage::from_decoded(input),
+        WorkingImage::from_decoded(reference),
+    );
+    let (mut sum, mut max) = (0.0_f64, 0.0_f64);
+    for (p, q) in a.pixels.iter().zip(&b.pixels) {
+        let delta = delta_e2000(
+            lab_from_linear(Primaries::Rec2020, *p),
+            lab_from_linear(Primaries::Rec2020, *q),
+        );
+        sum += delta;
+        max = max.max(delta);
+    }
+    json!({
+        "status": "ok",
+        "pixels": a.pixels.len(),
+        "meanDeltaE2000": sum / a.pixels.len().max(1) as f64,
+        "maxDeltaE2000": max,
+    })
+}
+
 fn corpus_report(manifest: &Value, root: &Path) -> Value {
     let files = manifest_files(manifest);
     let referenced: BTreeSet<&str> = files.iter().filter_map(|f| f["reference"].as_str()).collect();
     let mut kept: BTreeMap<String, Rgba8> = BTreeMap::new();
+    let mut kept_v2: BTreeMap<String, DecodedImage> = BTreeMap::new();
     let mut entries = Vec::new();
     for entry in files.iter().copied().filter(|e| is_image(e)) {
         let id = entry["id"].as_str().unwrap_or_default();
@@ -291,7 +360,30 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
         match fs::read(&path) {
             Err(_) => row["status"] = json!("missing"),
             Ok(bytes) if json!(sha256(&bytes)) != entry["sha256"] => row["status"] = json!("hash-mismatch"),
-            Ok(_) => {
+            Ok(bytes) => {
+                let start = Instant::now();
+                let v2 = media_decode::decode_working(&bytes, Limits::default());
+                let v2_ms = milliseconds(start);
+                row["v2"] = match v2 {
+                    Ok(image) => {
+                        let source = image.source();
+                        let summary = json!({
+                            "status": "ok",
+                            "decodeMs": v2_ms,
+                            "decodedSize": [image.width(), image.height()],
+                            "codec": source.codec(),
+                            "bitsPerSample": source.bits_per_sample(),
+                            "floatSamples": source.float_samples(),
+                            "signal": format!("{:?}", signal_kind(source.signal())),
+                            "headroom": image.working().hdr_headroom,
+                        });
+                        if referenced.contains(id) || entry["reference"].is_string() {
+                            kept_v2.insert(id.to_owned(), image);
+                        }
+                        summary
+                    }
+                    Err(error) => json!({ "status": "error", "decodeMs": v2_ms, "error": error.to_string() }),
+                };
                 let start = Instant::now();
                 let decoded = v1_decode(&path);
                 row["decodeMs"] = json!(milliseconds(start));
@@ -323,8 +415,16 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
                     (Some(input), Some(target)) => compare(input, target),
                     _ => json!({ "status": "not-decoded" }),
                 };
-                row["reference"] =
-                    json!({ "id": reference, "comparison": comparison, "tolerance": entry["tolerance"] });
+                let v2_comparison = match (kept_v2.get(&id), kept_v2.get(reference.as_str())) {
+                    (Some(input), Some(target)) => compare_working(input, target),
+                    _ => json!({ "status": "not-decoded" }),
+                };
+                row["reference"] = json!({
+                    "id": reference,
+                    "comparison": comparison,
+                    "v2Comparison": v2_comparison,
+                    "tolerance": entry["tolerance"],
+                });
             }
             Value::Array(_) => {
                 row["reference"] = json!({ "status": "skipped", "why": "multi-component reference (PGX)" });
@@ -342,6 +442,8 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
             "errors": count("error"),
             "missing": count("missing"),
             "hashMismatches": count("hash-mismatch"),
+            "v2Decoded": entries.iter().filter(|r| r["v2"]["status"] == json!("ok")).count(),
+            "v2Errors": entries.iter().filter(|r| r["v2"]["status"] == json!("error")).count(),
         },
         "entries": entries,
     })

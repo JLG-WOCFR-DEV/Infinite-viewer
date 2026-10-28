@@ -49,14 +49,24 @@ pub fn bradford(from: Rgb, to: Rgb) -> Option<Mat3> {
 
 /// Linear RGB → CIE XYZ for red, green, blue and white xy chromaticities, normalised so that white has Y = 1.
 ///
-/// Returns `None` when the chromaticities are not finite, have y ≤ 0, or are linearly dependent.
+/// A primary may have y = 0, like the Z axis of XYZ-encoded `OpenEXR` files at (0, 0): only its direction
+/// (x, y, 1 − x − y) matters, and the white's scale fixes its length. The white needs y > 0.
+///
+/// Returns `None` when the chromaticities are not finite, the white has y ≤ 0, or the primaries are linearly
+/// dependent.
 #[must_use]
 pub fn rgb_to_xyz_for(chromaticities: [[f64; 2]; 4]) -> Option<Mat3> {
-    if chromaticities.iter().flatten().any(|v| !v.is_finite()) || chromaticities.iter().any(|xy| xy[1] <= 0.0)
-    {
+    let [red, green, blue, white] = chromaticities;
+    if chromaticities.iter().flatten().any(|v| !v.is_finite()) || white[1] <= 0.0 {
         return None;
     }
-    let [red, green, blue, white] = chromaticities.map(xy_to_xyz);
+    let direction = |xy: [f64; 2]| [xy[0], xy[1], 1.0 - xy[0] - xy[1]];
+    let (red, green, blue, white) = (
+        direction(red),
+        direction(green),
+        direction(blue),
+        xy_to_xyz(white),
+    );
     let columns = [
         [red[0], green[0], blue[0]],
         [red[1], green[1], blue[1]],

@@ -213,8 +213,11 @@ fn chromaticities_keep_the_stored_values_and_refuse_invalid_ones() -> TestResult
     let mut negative_zero = p3;
     negative_zero[2][0] = -0.0;
     assert_eq!(Chromaticities::new(zero)?, Chromaticities::new(negative_zero)?);
+    // XYZ-encoded files put a primary at (0, 0); only the white needs y > 0.
+    let xyz = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0 / 3.0, 1.0 / 3.0]];
+    assert_eq!(Chromaticities::new(xyz)?.xy(), xyz);
     let mut flat = p3;
-    flat[1][1] = 0.0;
+    flat[3][1] = 0.0;
     assert!(matches!(
         Chromaticities::new(flat),
         Err(ContractError::NotPositive { .. })

@@ -22,7 +22,7 @@ use crate::chart::{self, GRADIENT_ROWS, Gradient, HEIGHT, PATCH, Range, WIDTH};
 use crate::colour::{SampleType, SourcePrimaries, Transfer};
 
 /// Version of the generator, recorded in every report. Bump it whenever a fixture's bytes or values change.
-pub const GENERATOR_VERSION: &str = "1";
+pub const GENERATOR_VERSION: &str = "2";
 
 /// Container a fixture is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,6 +72,11 @@ pub enum IccProfile {
     LinearSrgb,
 }
 
+/// The ICC header's creation date and time.
+pub const ICC_DATE_TIME: std::ops::Range<usize> = 24..36;
+/// 27 October 2026, 00:00:00, as six big-endian u16: the date the fixtures were first generated.
+pub const ICC_FIXED_DATE_TIME: [u8; 12] = [0x07, 0xea, 0, 10, 0, 27, 0, 0, 0, 0, 0, 0];
+
 impl IccProfile {
     fn profile(self) -> ColorProfile {
         match self {
@@ -99,9 +104,17 @@ impl IccProfile {
     ///
     /// Returns [`FixtureError::Icc`] when `moxcms` cannot encode the profile.
     pub fn bytes(self) -> Result<Vec<u8>, FixtureError> {
-        self.profile()
+        let mut bytes = self
+            .profile()
             .encode()
-            .map_err(|error| FixtureError::Icc(error.to_string()))
+            .map_err(|error| FixtureError::Icc(error.to_string()))?;
+        // `moxcms` stamps the encoding time into the header (ICC.1 7.2.8), so two builds straddling a second
+        // differed. The profile ID stays zero, so nothing else depends on these bytes.
+        bytes
+            .get_mut(ICC_DATE_TIME)
+            .ok_or_else(|| FixtureError::Icc("profile shorter than its header".to_owned()))?
+            .copy_from_slice(&ICC_FIXED_DATE_TIME);
+        Ok(bytes)
     }
 
     /// The transfer function the profile's curves describe, as stored (a `curv` gamma is u8.8 fixed point).
@@ -152,6 +165,9 @@ pub struct Fixture {
     pub patches: Vec<ExpectedPatch>,
     /// Distinct grey levels the file stores along the gradient strip.
     pub gradient_levels: usize,
+    /// Distinct green values of the strip's working-space values once rounded to f16, the working format. A
+    /// decoder writing f16 keeps at most this many; one writing wider floats keeps [`Self::gradient_levels`].
+    pub gradient_levels_f16: usize,
     #[serde(skip)]
     pub bytes: Vec<u8>,
     #[serde(skip)]
@@ -327,6 +343,7 @@ fn build(spec: &Spec) -> Result<Fixture, FixtureError> {
         });
     }
     let mut levels = BTreeSet::new();
+    let mut levels_f16 = BTreeSet::new();
     for column in 0..WIDTH {
         let t = f64::from(column) / f64::from(WIDTH - 1);
         let signal = match spec.range.gradient() {
@@ -335,6 +352,7 @@ fn build(spec: &Spec) -> Result<Fixture, FixtureError> {
         };
         let stored = quantise(spec.sample_type, signal)?;
         levels.insert(stored[1].to_bits());
+        levels_f16.insert(f16::from_f64(mul_vec(&to_working, transfer.decode(stored))[1]).to_bits());
         for row in GRADIENT_ROWS {
             signals[(row * WIDTH + column) as usize] = stored;
         }
@@ -356,6 +374,7 @@ fn build(spec: &Spec) -> Result<Fixture, FixtureError> {
         height: HEIGHT,
         patches,
         gradient_levels: levels.len(),
+        gradient_levels_f16: levels_f16.len(),
         bytes,
         signals,
     })

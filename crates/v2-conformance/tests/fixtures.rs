@@ -62,6 +62,29 @@ fn the_bytes_hold_the_stored_samples_and_declarations() -> TestResult {
 }
 
 #[test]
+fn icc_profiles_carry_a_fixed_date_not_the_encoding_time() -> TestResult {
+    // Regression: moxcms writes the current time into the header, which made two builds differ across a second.
+    for profile in [
+        IccProfile::DisplayP3,
+        IccProfile::ProPhoto,
+        IccProfile::LinearSrgb,
+    ] {
+        let bytes = profile.bytes()?;
+        assert_eq!(
+            bytes[fixtures::ICC_DATE_TIME],
+            fixtures::ICC_FIXED_DATE_TIME,
+            "{profile:?}"
+        );
+        assert!(
+            bytes[84..100].iter().all(|&b| b == 0),
+            "{profile:?}: profile ID must stay zero"
+        );
+        moxcms::ColorProfile::new_from_slice(&bytes)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn the_display_p3_profile_has_no_cicp_shortcut() -> TestResult {
     let profile = moxcms::ColorProfile::new_from_slice(&IccProfile::DisplayP3.bytes()?)?;
     assert!(profile.cicp.is_none());
@@ -107,6 +130,35 @@ fn color_management_meets_criterion_three_on_every_fixture() -> TestResult {
             result.max_luminance_error
         );
         assert_eq!(result.gradient_levels, fixture.gradient_levels, "{}", fixture.id);
+        assert!(result.passes_delta_e2000 && result.passes_luminance != Some(false));
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_decoders_meet_criterion_three_on_every_fixture() -> TestResult {
+    for fixture in fixtures::all()? {
+        let decoded = media_decode::decode_working(&fixture.bytes, media_decode::Limits::default())?;
+        assert!(
+            decoded.source().is_deep() || fixture.sample_type == SampleType::U8,
+            "{}",
+            fixture.id
+        );
+        let result = measure(&fixture, &WorkingImage::from_decoded(&decoded))?;
+        // f16 rounding adds to the ICC colorant rounding, both far below ΔE 1 and 1 %.
+        assert!(
+            result.max_delta_e2000 < 0.1,
+            "{}: ΔE {}",
+            fixture.id,
+            result.max_delta_e2000
+        );
+        assert!(
+            result.max_luminance_error.unwrap_or(0.0) < 2e-3,
+            "{}: {:?}",
+            fixture.id,
+            result.max_luminance_error
+        );
+        assert!(result.keeps_gradient_levels, "{}: {result:?}", fixture.id);
         assert!(result.passes_delta_e2000 && result.passes_luminance != Some(false));
     }
     Ok(())

@@ -97,8 +97,38 @@ fn chromaticities_reproduce_the_named_primaries() -> TestResult {
         None,
         "dependent primaries"
     );
-    assert_eq!(rgb_to_xyz_for([red, green, [0.15, 0.0], white]), None, "y = 0");
+    assert_eq!(
+        rgb_to_xyz_for([red, green, blue_of_srgb(), [0.3, 0.0]]),
+        None,
+        "white y = 0"
+    );
     assert_eq!(rgb_to_xyz_for([red, green, [f64::INFINITY, 0.1], white]), None);
+    Ok(())
+}
+
+const fn blue_of_srgb() -> [f64; 2] {
+    Primaries::Srgb.chromaticities()[2]
+}
+
+#[test]
+fn xyz_encoded_primaries_with_a_zero_y_are_accepted() -> TestResult {
+    // Regression: OpenEXR's XYZ test images declare R, G, B on the X, Y, Z axes, the last at xy (0, 0), with
+    // white E. Refusing y = 0 sent them to the Rec.709 default.
+    let third = 1.0 / 3.0;
+    let xyz = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [third, third]];
+    let to_xyz = rgb_to_xyz_for(xyz).ok_or("XYZ primaries refused")?;
+    assert!(
+        close_matrix(&to_xyz, &atlas_color_core::matrix::IDENTITY, 1e-12),
+        "{to_xyz:?}"
+    );
+    let to_working = from_chromaticities(xyz).ok_or("refused")?;
+    let expected = mul(
+        &Primaries::Rec2020.xyz_to_rgb(),
+        &bradford(xy_to_xyz([third, third]), xy_to_xyz(D65_XY)).ok_or("no adaptation")?,
+    );
+    assert!(close_matrix(&to_working, &expected, 1e-12));
+    // White E maps to working white.
+    assert!(close3(mul_vec(&to_working, [1.0; 3]), [1.0; 3], 1e-12));
     Ok(())
 }
 

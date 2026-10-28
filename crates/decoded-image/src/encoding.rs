@@ -72,12 +72,13 @@ impl Chromaticities {
     /// # Errors
     ///
     /// Returns [`ContractError::NotFinite`] for a non-finite coordinate, and [`ContractError::NotPositive`] for a
-    /// y that is not positive.
+    /// white whose y is not positive. A primary may sit at y = 0, as the Z axis of XYZ-encoded files does.
     pub fn new(xy: [[f32; 2]; 4]) -> Result<Self, ContractError> {
         for [x, y] in xy {
             finite("chromaticity x", f64::from(x))?;
-            positive_finite("chromaticity y", f64::from(y))?;
+            finite("chromaticity y", f64::from(y))?;
         }
+        positive_finite("white chromaticity y", f64::from(xy[3][1]))?;
         // Adding 0.0 turns -0.0 into 0.0, so equal values have one bit pattern.
         Ok(Self {
             bits: xy.map(|pair| pair.map(|v| (v + 0.0).to_bits())),

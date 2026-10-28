@@ -1,0 +1,213 @@
+//! Container readers: PNG through `png` (for `cICP`), `OpenEXR` through `exr` (for `chromaticities`), and the other
+//! formats of the `image` crate through its decoders.
+
+use std::io::Cursor;
+
+use color_management::{Declaration, FormatDefault, resolve};
+use decoded_image::SourceEncoding;
+use exr::meta::attribute::SampleType as ExrSampleType;
+use exr::prelude::{ReadChannels, ReadLayers};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+
+use crate::raster::{Raster, Samples, Source};
+use crate::{DecodeError, Limits};
+
+/// PNG with its `cICP`, `iCCP`, `sRGB`, `cLLI` and `eXIf` chunks. Palette, transparency and depths below 8 bits
+/// are expanded to 8 bits; 16-bit samples stay 16-bit.
+pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().map_err(|e| DecodeError::Png(e.to_string()))?;
+    let info = reader.info();
+    limits.check(info.width, info.height)?;
+    let bits = info.bit_depth as u8;
+    let cicp = info.coding_independent_code_points;
+    let icc = info.icc_profile.as_deref().map(<[u8]>::to_vec);
+    let named_srgb = info.srgb.is_some();
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "cLLI is a u32 in 0.0001 cd/m², far within f32 precision needs"
+    )]
+    let content_peak = info
+        .content_light_level
+        .map(|level| level.max_content_light_level as f32 / 10_000.0)
+        .filter(|nits| *nits > 0.0);
+    let orientation = info
+        .exif_metadata
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
+    let size = reader
+        .output_buffer_size()
+        .ok_or(DecodeError::Layout("PNG output size"))?;
+    let mut buffer = vec![0; size];
+    let frame = reader
+        .next_frame(&mut buffer)
+        .map_err(|e| DecodeError::Png(e.to_string()))?;
+    buffer.truncate(frame.buffer_size());
+    let channels = frame.color_type.samples();
+    let samples = match frame.bit_depth {
+        png::BitDepth::Sixteen => Samples::U16(
+            buffer
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect(),
+        ),
+        png::BitDepth::Eight => Samples::U8(buffer),
+        _ => return Err(DecodeError::Layout("PNG depth after expansion")),
+    };
+    let raster = Raster::new(frame.width, frame.height, channels, samples)?;
+    let declaration = match (&cicp, &icc) {
+        (Some(c), _) => Declaration::Cicp {
+            primaries: c.color_primaries,
+            transfer: c.transfer_function,
+            matrix: c.matrix_coefficients,
+            full_range: c.is_video_full_range_image,
+        },
+        (None, Some(profile)) => Declaration::Icc(profile),
+        (None, None) if named_srgb => Declaration::NamedSrgb,
+        (None, None) => Declaration::Absent(FormatDefault::Srgb),
+    };
+    let resolved = resolve(declaration);
+    let encoding = SourceEncoding::new("png", bits, false, resolved.signal(), content_peak)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation,
+        },
+    ))
+}
+
+/// The first RGB(A) layer of an `OpenEXR` file at its largest resolution, with its `chromaticities`.
+pub fn exr(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let exr_error = |e: exr::error::Error| DecodeError::Exr(e.to_string());
+    let meta = exr::meta::MetaData::read_from_buffered(Cursor::new(bytes), false).map_err(exr_error)?;
+    let header = meta
+        .headers
+        .first()
+        .ok_or(DecodeError::Layout("OpenEXR without a layer"))?;
+    let size = header.layer_size;
+    let (width, height) = (
+        u32::try_from(size.width()).map_err(|_| DecodeError::Layout("OpenEXR width"))?,
+        u32::try_from(size.height()).map_err(|_| DecodeError::Layout("OpenEXR height"))?,
+    );
+    limits.check(width, height)?;
+    let image = exr::prelude::read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .rgba_channels(
+            |resolution, _| (resolution.width(), vec![0.0_f32; resolution.area() * 4]),
+            |(row, samples): &mut (usize, Vec<f32>), position, rgba: (f32, f32, f32, f32)| {
+                let start = (position.y() * *row + position.x()) * 4;
+                samples[start..start + 4].copy_from_slice(&<[f32; 4]>::from(rgba));
+            },
+        )
+        .first_valid_layer()
+        .all_attributes()
+        .from_buffered(Cursor::new(bytes))
+        .map_err(exr_error)?;
+    let channels = &image.layer_data.channel_data.channels;
+    let all_half = [&channels.0, &channels.1, &channels.2]
+        .iter()
+        .all(|channel| channel.sample_type == ExrSampleType::F16);
+    let size = image.layer_data.size;
+    let raster = Raster::new(
+        u32::try_from(size.width()).map_err(|_| DecodeError::Layout("OpenEXR width"))?,
+        u32::try_from(size.height()).map_err(|_| DecodeError::Layout("OpenEXR height"))?,
+        4,
+        Samples::F32(image.layer_data.channel_data.pixels.1),
+    )?;
+    let declaration =
+        image
+            .attributes
+            .chromaticities
+            .map_or(Declaration::Absent(FormatDefault::LinearRec709), |c| {
+                Declaration::Chromaticities([
+                    [c.red.x(), c.red.y()],
+                    [c.green.x(), c.green.y()],
+                    [c.blue.x(), c.blue.y()],
+                    [c.white.x(), c.white.y()],
+                ])
+            });
+    let resolved = resolve(declaration);
+    let bits = if all_half { 16 } else { 32 };
+    let encoding = SourceEncoding::new("openexr", bits, true, resolved.signal(), None)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation: Orientation::NoTransforms,
+        },
+    ))
+}
+
+/// Any other format the `image` crate decodes, with its ICC profile and orientation.
+pub fn image_crate(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: Limits,
+) -> Result<(Raster, Source), DecodeError> {
+    let image_error = |e: image::ImageError| DecodeError::Image(e.to_string());
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.set_format(format);
+    let mut decoder = reader.into_decoder().map_err(image_error)?;
+    let (width, height) = decoder.dimensions();
+    limits.check(width, height)?;
+    let icc = decoder.icc_profile().ok().flatten();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let (width, height) = (image.width(), image.height());
+    let (channels, bits, float, samples) = match image {
+        DynamicImage::ImageLuma8(buffer) => (1, 8, false, Samples::U8(buffer.into_raw())),
+        DynamicImage::ImageLumaA8(buffer) => (2, 8, false, Samples::U8(buffer.into_raw())),
+        DynamicImage::ImageRgb8(buffer) => (3, 8, false, Samples::U8(buffer.into_raw())),
+        DynamicImage::ImageRgba8(buffer) => (4, 8, false, Samples::U8(buffer.into_raw())),
+        DynamicImage::ImageLuma16(buffer) => (1, 16, false, Samples::U16(buffer.into_raw())),
+        DynamicImage::ImageLumaA16(buffer) => (2, 16, false, Samples::U16(buffer.into_raw())),
+        DynamicImage::ImageRgb16(buffer) => (3, 16, false, Samples::U16(buffer.into_raw())),
+        DynamicImage::ImageRgba16(buffer) => (4, 16, false, Samples::U16(buffer.into_raw())),
+        DynamicImage::ImageRgb32F(buffer) => (3, 32, true, Samples::F32(buffer.into_raw())),
+        other => (4, 32, true, Samples::F32(other.into_rgba32f().into_raw())),
+    };
+    let raster = Raster::new(width, height, channels, samples)?;
+    // Float samples without a profile are scene-linear by convention (Radiance HDR, float TIFF), not sRGB signals.
+    let declaration = match &icc {
+        Some(profile) => Declaration::Icc(profile),
+        None if float => Declaration::Absent(FormatDefault::LinearRec709),
+        None => Declaration::Absent(FormatDefault::Srgb),
+    };
+    let resolved = resolve(declaration);
+    let encoding = SourceEncoding::new(codec_name(format), bits, float, resolved.signal(), None)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation,
+        },
+    ))
+}
+
+const fn codec_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Jpeg => "jpeg",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::WebP => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Tga => "tga",
+        ImageFormat::Pnm => "pnm",
+        ImageFormat::Qoi => "qoi",
+        ImageFormat::Dds => "dds",
+        ImageFormat::Farbfeld => "farbfeld",
+        ImageFormat::Hdr => "radiance-hdr",
+        ImageFormat::Png => "png",
+        ImageFormat::OpenExr => "openexr",
+        _ => "image",
+    }
+}

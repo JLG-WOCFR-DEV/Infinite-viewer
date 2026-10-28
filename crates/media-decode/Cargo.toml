@@ -1,0 +1,28 @@
+[package]
+name = "infinite-viewer-media-decode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 decoding into the working space: codec samples at their own depth, colour-managed into a DecodedImage (phase 2, P2.2)."
+
+[lib]
+name = "media_decode"
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-color-core = { path = "../color-core" }
+exr = "1.74.2"
+half.workspace = true
+image.workspace = true
+infinite-viewer-color-management = { path = "../color-management" }
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+png = "0.18.1"
+thiserror.workspace = true
+
+[dev-dependencies]
+moxcms = "0.8.1"

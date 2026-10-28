@@ -170,8 +170,15 @@ fn chromaticities_convert_linear_samples() -> TestResult {
     let negative = resolved.conversion().to_working([-0.1, 0.2, 0.3])?;
     assert!(negative[0] < 0.0, "{negative:?}");
 
+    // Regression: XYZ-encoded primaries put blue at (0, 0); they resolve instead of falling back.
+    let xyz = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0 / 3.0, 1.0 / 3.0]];
+    assert!(matches!(
+        resolve(Declaration::Chromaticities(xyz)).signal(),
+        ColorSignal::Chromaticities(_)
+    ));
+
     let mut flat = p3;
-    flat[0][1] = 0.0;
+    flat[3][1] = 0.0;
     assert_eq!(
         resolve(Declaration::Chromaticities(flat)).signal(),
         ColorSignal::Assumed(AssumedColor::LinearRec709Default)

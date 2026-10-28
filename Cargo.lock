@@ -5122,6 +5122,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-media-decode"
+version = "0.0.1"
+dependencies = [
+ "atlas-color-core",
+ "exr",
+ "half",
+ "image",
+ "infinite-viewer-color-management",
+ "infinite-viewer-decoded-image",
+ "moxcms",
+ "png 0.18.1",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "infinite-viewer-media-protocol"
 version = "0.0.1"
 dependencies = [
@@ -5301,6 +5316,7 @@ dependencies = [
  "half",
  "infinite-viewer-color-management",
  "infinite-viewer-decoded-image",
+ "infinite-viewer-media-decode",
  "infinite-viewer-media-protocol",
  "infinite-viewer-media-worker",
  "moxcms",

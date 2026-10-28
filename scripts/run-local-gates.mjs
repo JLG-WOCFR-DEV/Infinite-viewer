@@ -284,6 +284,8 @@ const v2Packages = Object.freeze([
   '-p',
   'infinite-viewer-color-management',
   '-p',
+  'infinite-viewer-media-decode',
+  '-p',
   'infinite-viewer-v2-conformance',
 ]);
 

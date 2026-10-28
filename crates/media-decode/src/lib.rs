@@ -1,0 +1,135 @@
+//! v2 decoding into the working space (phase 2, P2.2).
+//!
+//! [`decode_working`] turns a file's bytes into a [`DecodedImage`]: straight-alpha RGBA f16 in linear Rec.2020,
+//! unclamped, with 1.0 = 203 cd/m². Samples stay at the codec's own depth until the colour conversion of
+//! `color-management`; nothing goes through 8 bits. The V1 media worker keeps its own 8-bit path: this crate adds
+//! the v2 path beside it and changes none of the V1 output.
+//!
+//! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), and the other formats the `image`
+//! crate decodes (TIFF, JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL
+//! wait for decisions D10 and D11; HEIF goes through `ImageIO` in its own lot.
+
+mod raster;
+mod readers;
+
+use color_management::ConversionError;
+use decoded_image::{ContractError, DecodedImage};
+use image::ImageFormat;
+use thiserror::Error;
+
+pub use raster::orient;
+
+/// The V1 media worker's pixel limit, kept for the v2 path.
+pub const MAX_SOURCE_PIXELS: u64 = 250_000_000;
+
+/// Bounds a decode accepts before allocating its pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_pixels: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_pixels: MAX_SOURCE_PIXELS,
+        }
+    }
+}
+
+impl Limits {
+    fn check(self, width: u32, height: u32) -> Result<(), DecodeError> {
+        let pixels = u64::from(width) * u64::from(height);
+        if width == 0 || height == 0 {
+            return Err(DecodeError::Layout("zero dimension"));
+        }
+        if pixels > self.max_pixels {
+            return Err(DecodeError::TooManyPixels { width, height });
+        }
+        Ok(())
+    }
+}
+
+/// A container the v2 path decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    OpenExr,
+    /// Another format of the `image` crate.
+    Image(ImageFormat),
+}
+
+/// Formats left to later lots or decisions; [`detect`] names them so a caller can fall back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deferred {
+    /// Decoder choice: D10.
+    Avif,
+    /// `jxl-oxide` upgrade: D11.
+    JpegXl,
+}
+
+/// A decode that failed. Messages never quote a path: the decoder only sees bytes.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum DecodeError {
+    #[error("the format is not recognised or not supported")]
+    UnsupportedFormat,
+    #[error("{0:?} is not decoded by the v2 path yet")]
+    Deferred(Deferred),
+    #[error("{width}×{height} exceeds the pixel limit")]
+    TooManyPixels { width: u32, height: u32 },
+    #[error("invalid layout: {0}")]
+    Layout(&'static str),
+    #[error("PNG: {0}")]
+    Png(String),
+    #[error("OpenEXR: {0}")]
+    Exr(String),
+    #[error("image: {0}")]
+    Image(String),
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
+    #[error(transparent)]
+    Contract(#[from] ContractError),
+}
+
+/// Recognises a container from its leading bytes.
+///
+/// # Errors
+///
+/// Returns [`DecodeError::Deferred`] for AVIF and JPEG XL, and [`DecodeError::UnsupportedFormat`] otherwise.
+pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
+    if bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n") {
+        return Err(DecodeError::Deferred(Deferred::JpegXl));
+    }
+    match image::guess_format(bytes).map_err(|_| DecodeError::UnsupportedFormat)? {
+        ImageFormat::Png => Ok(Format::Png),
+        ImageFormat::OpenExr => Ok(Format::OpenExr),
+        ImageFormat::Avif => Err(DecodeError::Deferred(Deferred::Avif)),
+        format @ (ImageFormat::Bmp
+        | ImageFormat::Dds
+        | ImageFormat::Farbfeld
+        | ImageFormat::Gif
+        | ImageFormat::Hdr
+        | ImageFormat::Ico
+        | ImageFormat::Jpeg
+        | ImageFormat::Pnm
+        | ImageFormat::Qoi
+        | ImageFormat::Tga
+        | ImageFormat::Tiff
+        | ImageFormat::WebP) => Ok(Format::Image(format)),
+        _ => Err(DecodeError::UnsupportedFormat),
+    }
+}
+
+/// Decodes `bytes` into the working space.
+///
+/// # Errors
+///
+/// Returns a [`DecodeError`] for an unsupported or deferred format, a source over `limits`, a codec failure, or a
+/// result that breaks the decoding contract.
+pub fn decode_working(bytes: &[u8], limits: Limits) -> Result<DecodedImage, DecodeError> {
+    let (raster, source) = match detect(bytes)? {
+        Format::Png => readers::png(bytes, limits)?,
+        Format::OpenExr => readers::exr(bytes, limits)?,
+        Format::Image(format) => readers::image_crate(bytes, format, limits)?,
+    };
+    raster::finish(&raster, source)
+}

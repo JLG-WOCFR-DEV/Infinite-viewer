@@ -28,6 +28,21 @@ impl WorkingImage {
     fn pixel(&self, x: u32, y: u32) -> Rgb {
         self.pixels[(y * self.width + x) as usize]
     }
+
+    /// The RGB of a v2 [`DecodedImage`](decoded_image::DecodedImage), widened from f16; alpha is dropped.
+    #[must_use]
+    pub fn from_decoded(image: &decoded_image::DecodedImage) -> Self {
+        let pixels = image
+            .pixels()
+            .chunks_exact(4)
+            .map(|rgba| [rgba[0], rgba[1], rgba[2]].map(|v| f64::from(v.to_f32())))
+            .collect();
+        Self {
+            width: image.width(),
+            height: image.height(),
+            pixels,
+        }
+    }
 }
 
 /// One patch: expected and decoded values, and the error measure for its range.
@@ -54,6 +69,8 @@ pub struct FixtureMeasure {
     pub max_luminance_error: Option<f64>,
     pub gradient_levels: usize,
     pub gradient_levels_expected: usize,
+    /// What f16 can hold of the expected levels: the bar for a decoder writing the working format.
+    pub gradient_levels_f16: usize,
     pub passes_delta_e2000: bool,
     pub passes_luminance: Option<bool>,
     pub keeps_gradient_levels: bool,
@@ -125,9 +142,11 @@ pub fn measure(fixture: &Fixture, decoded: &WorkingImage) -> Result<FixtureMeasu
         max_luminance_error,
         gradient_levels: levels.len(),
         gradient_levels_expected: fixture.gradient_levels,
+        gradient_levels_f16: fixture.gradient_levels_f16,
         passes_delta_e2000: max_delta_e2000 < DELTA_E2000_MAX,
         passes_luminance: max_luminance_error.map(|e| e < LUMINANCE_ERROR_MAX),
-        keeps_gradient_levels: levels.len() >= fixture.gradient_levels,
+        // Losing levels to the f16 working format is not a decoder loss; losing more is.
+        keeps_gradient_levels: levels.len() >= fixture.gradient_levels.min(fixture.gradient_levels_f16),
         patches,
     })
 }

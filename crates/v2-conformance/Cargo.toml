@@ -21,6 +21,8 @@ workspace = true
 [dependencies]
 atlas-color-core = { path = "../color-core" }
 infinite-viewer-color-management = { path = "../color-management" }
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+infinite-viewer-media-decode = { path = "../media-decode" }
 atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
 atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
 exr = "1.74.2"
@@ -34,5 +36,3 @@ tempfile.workspace = true
 thiserror.workspace = true
 tiff = "0.11.3"
 
-[dev-dependencies]
-infinite-viewer-decoded-image = { path = "../decoded-image" }

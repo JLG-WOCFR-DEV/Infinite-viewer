@@ -1,0 +1,353 @@
+//! The v2 path keeps each source's depth, reads its colour declaration and produces the working space.
+//! Every fixture is built here, in memory; the P2.0 charts are measured by `v2-conformance`.
+
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::io::Cursor;
+
+use atlas_color_core::matrix::{Rgb, mul_vec};
+use atlas_color_core::primaries::{Primaries, conversion};
+use atlas_color_core::transfer::{pq_inverse_eotf, srgb_eotf};
+use decoded_image::{AssumedColor, ColorSignal, DecodedImage, f16};
+use exr::prelude::{Encoding, Image, Layer, LayerAttributes, SpecificChannels, Vec2, WritableImage};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageEncoder, ImageFormat, Rgba32FImage};
+use media_decode::{DecodeError, Deferred, Format, Limits, decode_working, detect, orient};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const WIDTH: u32 = 512;
+
+fn close3(actual: [f32; 4], expected: Rgb, tolerance: f64) -> bool {
+    actual[..3]
+        .iter()
+        .zip(expected)
+        .all(|(a, e)| (f64::from(*a) - e).abs() <= tolerance * e.abs().max(1.0))
+}
+
+fn pixel(image: &DecodedImage, x: u32, y: u32) -> Result<[f32; 4], Box<dyn Error>> {
+    image
+        .pixel(x, y)
+        .ok_or_else(|| format!("no pixel {x},{y}").into())
+}
+
+/// A 512 × 1 16-bit PNG ramp over a narrow signal range, where 8 bits keep only a few levels. `chunks` are
+/// written before the image data: the `png` encoder does not write `cICP` from its `Info`.
+fn png16(
+    configure: impl FnOnce(&mut png::Info<'_>),
+    chunks: &[([u8; 4], &[u8])],
+    signal: impl Fn(u32) -> u16,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut info = png::Info::with_size(WIDTH, 1);
+    info.color_type = png::ColorType::Rgb;
+    info.bit_depth = png::BitDepth::Sixteen;
+    configure(&mut info);
+    let mut out = Vec::new();
+    let mut writer = png::Encoder::with_info(&mut out, info)?.write_header()?;
+    for (name, data) in chunks {
+        writer.write_chunk(png::chunk::ChunkType(*name), data)?;
+    }
+    let data: Vec<u8> = (0..WIDTH)
+        .flat_map(|x| {
+            let [hi, lo] = signal(x).to_be_bytes();
+            [hi, lo, hi, lo, hi, lo]
+        })
+        .collect();
+    writer.write_image_data(&data)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+fn distinct_greens(image: &DecodedImage) -> Result<usize, Box<dyn Error>> {
+    let mut levels = BTreeSet::new();
+    for x in 0..image.width() {
+        levels.insert(pixel(image, x, 0)?[1].to_bits());
+    }
+    Ok(levels.len())
+}
+
+#[test]
+fn sixteen_bit_png_keeps_its_levels_and_its_srgb_chunk() -> TestResult {
+    let ramp = |x: u32| u16::try_from(26_000 + x * 4).unwrap_or(u16::MAX);
+    let bytes = png16(
+        |info| info.srgb = Some(png::SrgbRenderingIntent::Perceptual),
+        &[],
+        ramp,
+    )?;
+    assert_eq!(detect(&bytes)?, Format::Png);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!(image.source().codec(), "png");
+    assert_eq!(image.source().bits_per_sample(), 16);
+    assert_eq!(*image.source().signal(), ColorSignal::NamedSrgb);
+    let to_working = conversion(Primaries::Srgb, Primaries::Rec2020);
+    let expected = |x: u32| {
+        mul_vec(
+            &to_working,
+            [srgb_eotf(f64::from(ramp(x)) / f64::from(u16::MAX)); 3],
+        )
+    };
+    for x in [0, 100, 511] {
+        assert!(close3(pixel(&image, x, 0)?, expected(x), 1e-3), "x = {x}");
+    }
+    // 8 bits keep 9 levels of this ramp. f16 cannot keep all 512 of the source in linear light, but the decoder
+    // loses nothing beyond that rounding.
+    let f16_levels: BTreeSet<u16> = (0..WIDTH)
+        .map(|x| f16::from_f64(expected(x)[1]).to_bits())
+        .collect();
+    assert!(f16_levels.len() > 150, "{}", f16_levels.len());
+    assert_eq!(distinct_greens(&image)?, f16_levels.len());
+    assert_eq!(image.working().hdr_headroom, Some(1.0));
+    Ok(())
+}
+
+#[test]
+fn pq_png_declared_by_cicp_keeps_its_highlights() -> TestResult {
+    let nits = |x: u32| f64::from(x).mul_add(3.0, 100.0);
+    let signal = |x: u32| {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a PQ signal in [0, 1] scaled to 16 bits"
+        )]
+        let value = (pq_inverse_eotf(nits(x)) * f64::from(u16::MAX)).round() as u16;
+        value
+    };
+    let bytes = png16(|_| {}, &[(*b"cICP", &[9, 16, 0, 1])], signal)?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert!(matches!(
+        image.source().signal(),
+        ColorSignal::Cicp {
+            primaries: 9,
+            transfer: 16,
+            ..
+        }
+    ));
+    let brightest = pixel(&image, WIDTH - 1, 0)?;
+    let expected = nits(WIDTH - 1) / 203.0;
+    assert!(
+        (f64::from(brightest[1]) - expected).abs() / expected < 2e-3,
+        "{brightest:?} vs {expected}"
+    );
+    let headroom = image.working().hdr_headroom.ok_or("no headroom")?;
+    assert!(headroom > 8.0, "{headroom}");
+    Ok(())
+}
+
+#[test]
+fn float_tiff_without_a_profile_is_linear_and_keeps_values_above_white() -> TestResult {
+    let mut buffer = Rgba32FImage::new(4, 1);
+    for (x, value) in [0.0_f32, 0.18, 1.0, 6.5].into_iter().enumerate() {
+        buffer.put_pixel(u32::try_from(x)?, 0, image::Rgba([value, value, value, 0.5]));
+    }
+    let mut bytes = Vec::new();
+    image::codecs::tiff::TiffEncoder::new(Cursor::new(&mut bytes)).write_image(
+        DynamicImage::ImageRgba32F(buffer).as_bytes(),
+        4,
+        1,
+        image::ExtendedColorType::Rgba32F,
+    )?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!(image.source().codec(), "tiff");
+    assert!(image.source().float_samples() && image.source().bits_per_sample() == 32);
+    assert_eq!(
+        *image.source().signal(),
+        ColorSignal::Assumed(AssumedColor::LinearRec709Default)
+    );
+    let bright = pixel(&image, 3, 0)?;
+    assert!(close3(bright, [6.5; 3], 1e-3), "{bright:?}");
+    assert!((bright[3] - 0.5).abs() < 1e-3, "straight alpha passes through");
+    assert!(image.working().hdr_headroom.ok_or("no headroom")? >= 6.4);
+    Ok(())
+}
+
+fn exr_bytes(
+    values: [[f32; 3]; 4],
+    chromaticities: Option<[[f32; 2]; 4]>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let channels = SpecificChannels::rgb(|position: Vec2<usize>| {
+        let [r, g, b] = values[position.x()];
+        (f16::from_f32(r), f16::from_f32(g), f16::from_f32(b))
+    });
+    let layer = Layer::new(
+        (4, 1),
+        LayerAttributes::default(),
+        Encoding::SMALL_LOSSLESS,
+        channels,
+    );
+    let mut image = Image::from_layer(layer);
+    image.attributes.chromaticities =
+        chromaticities.map(|[r, g, b, w]| exr::meta::attribute::Chromaticities {
+            red: Vec2(r[0], r[1]),
+            green: Vec2(g[0], g[1]),
+            blue: Vec2(b[0], b[1]),
+            white: Vec2(w[0], w[1]),
+        });
+    let mut out = Cursor::new(Vec::new());
+    image.write().non_parallel().to_buffered(&mut out)?;
+    Ok(out.into_inner())
+}
+
+#[test]
+fn half_float_exr_reads_its_chromaticities_and_sanitises_non_finite_values() -> TestResult {
+    let p3 = [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06], [0.3127, 0.329]];
+    let values = [
+        [1.0, 0.0, 0.0],
+        [4.0, 4.0, 4.0],
+        [f32::NAN, 0.5, 0.5],
+        [f32::INFINITY, 0.0, 0.0],
+    ];
+    let bytes = exr_bytes(values, Some(p3))?;
+    assert_eq!(detect(&bytes)?, Format::OpenExr);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!(image.source().codec(), "openexr");
+    assert_eq!(image.source().bits_per_sample(), 16);
+    assert!(matches!(image.source().signal(), ColorSignal::Chromaticities(_)));
+    let red = pixel(&image, 0, 0)?;
+    let expected = mul_vec(
+        &conversion(Primaries::DisplayP3, Primaries::Rec2020),
+        [1.0, 0.0, 0.0],
+    );
+    assert!(close3(red, expected, 2e-3), "{red:?} vs {expected:?}");
+    assert!(close3(pixel(&image, 1, 0)?, [4.0; 3], 2e-3));
+    // NaN becomes 0; infinity is clamped to the largest f16, never emitted.
+    let nan = pixel(&image, 2, 0)?;
+    let infinite = pixel(&image, 3, 0)?;
+    assert!(
+        nan.iter().chain(&infinite).all(|v| v.is_finite()),
+        "{nan:?} {infinite:?}"
+    );
+    assert!(infinite[0] > 60_000.0, "{infinite:?}");
+
+    let default = decode_working(&exr_bytes(values, None)?, Limits::default())?;
+    assert_eq!(
+        *default.source().signal(),
+        ColorSignal::Assumed(AssumedColor::LinearRec709Default)
+    );
+    Ok(())
+}
+
+#[test]
+fn icc_profiles_and_gray_samples_go_through_color_management() -> TestResult {
+    let mut profile = moxcms::ColorProfile::new_display_p3();
+    profile.cicp = None;
+    let icc = profile.encode()?;
+    let mut info = png::Info::with_size(2, 1);
+    info.color_type = png::ColorType::Grayscale;
+    info.bit_depth = png::BitDepth::Sixteen;
+    let mut out = Vec::new();
+    let mut writer = png::Encoder::with_info(&mut out, info)?.write_header()?;
+    writer.write_image_data(&[0x80, 0x00, 0xff, 0xff])?;
+    writer.finish()?;
+    let gray = decode_working(&out, Limits::default())?;
+    let mid = srgb_eotf(f64::from(0x8000_u16) / f64::from(u16::MAX));
+    assert!(
+        close3(pixel(&gray, 0, 0)?, [mid; 3], 1e-3),
+        "gray is replicated to RGB"
+    );
+
+    let red = |x: u32| if x == 0 { u16::MAX } else { 0 };
+    let mut info = png::Info::with_size(WIDTH, 1);
+    info.color_type = png::ColorType::Rgb;
+    info.bit_depth = png::BitDepth::Sixteen;
+    info.icc_profile = Some(icc.into());
+    let mut out = Vec::new();
+    let mut writer = png::Encoder::with_info(&mut out, info)?.write_header()?;
+    let data: Vec<u8> = (0..WIDTH)
+        .flat_map(|x| {
+            let [hi, lo] = red(x).to_be_bytes();
+            [hi, lo, 0, 0, 0, 0]
+        })
+        .collect();
+    writer.write_image_data(&data)?;
+    writer.finish()?;
+    let image = decode_working(&out, Limits::default())?;
+    let ColorSignal::Icc(summary) = image.source().signal() else {
+        return Err("not read as ICC".into());
+    };
+    assert!(summary.matrix_shaper());
+    let expected = mul_vec(
+        &conversion(Primaries::DisplayP3, Primaries::Rec2020),
+        [1.0, 0.0, 0.0],
+    );
+    assert!(close3(pixel(&image, 0, 0)?, expected, 2e-3));
+    Ok(())
+}
+
+#[test]
+fn eight_bit_jpeg_decodes_through_the_image_crate() -> TestResult {
+    let source = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50]));
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 100).write_image(
+        source.as_raw(),
+        8,
+        8,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    assert_eq!(detect(&bytes)?, Format::Image(ImageFormat::Jpeg));
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!(image.source().codec(), "jpeg");
+    assert_eq!(image.source().bits_per_sample(), 8);
+    assert_eq!(
+        *image.source().signal(),
+        ColorSignal::Assumed(AssumedColor::SrgbDefault)
+    );
+    let expected = mul_vec(
+        &conversion(Primaries::Srgb, Primaries::Rec2020),
+        [200.0, 100.0, 50.0].map(|v: f64| srgb_eotf(v / 255.0)),
+    );
+    assert!(
+        close3(pixel(&image, 4, 4)?, expected, 0.02),
+        "JPEG quantisation only"
+    );
+    Ok(())
+}
+
+#[test]
+fn orientation_matches_the_image_crate_for_all_eight_cases() {
+    let (width, height) = (3_u32, 2_u32);
+    let source = Rgba32FImage::from_fn(width, height, |x, y| {
+        #[allow(clippy::cast_precision_loss, reason = "small test coordinates")]
+        let v = (y * width + x) as f32;
+        image::Rgba([v, v + 0.5, 0.0, 1.0])
+    });
+    let pixels: Vec<f16> = source.as_raw().iter().copied().map(f16::from_f32).collect();
+    for orientation in [
+        Orientation::NoTransforms,
+        Orientation::Rotate90,
+        Orientation::Rotate180,
+        Orientation::Rotate270,
+        Orientation::FlipHorizontal,
+        Orientation::FlipVertical,
+        Orientation::Rotate90FlipH,
+        Orientation::Rotate270FlipH,
+    ] {
+        let mut expected = DynamicImage::ImageRgba32F(source.clone());
+        expected.apply_orientation(orientation);
+        let (actual, w, h) = orient(pixels.clone(), width, height, orientation);
+        assert_eq!((w, h), (expected.width(), expected.height()), "{orientation:?}");
+        let actual: Vec<f32> = actual.into_iter().map(f16::to_f32).collect();
+        assert_eq!(actual, expected.into_rgba32f().into_raw(), "{orientation:?}");
+    }
+}
+
+#[test]
+fn limits_and_unsupported_formats_are_refused() -> TestResult {
+    let bytes = png16(|_| {}, &[], |_| 0)?;
+    assert_eq!(
+        decode_working(&bytes, Limits { max_pixels: 100 }),
+        Err(DecodeError::TooManyPixels {
+            width: WIDTH,
+            height: 1
+        })
+    );
+    assert_eq!(detect(b"not an image"), Err(DecodeError::UnsupportedFormat));
+    assert_eq!(
+        detect(&[0xff, 0x0a, 0x00]),
+        Err(DecodeError::Deferred(Deferred::JpegXl))
+    );
+    assert_eq!(
+        detect(b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf"),
+        Err(DecodeError::Deferred(Deferred::Avif))
+    );
+    Ok(())
+}
