@@ -580,8 +580,7 @@ fn decode_raster_with_hooks(
         .to_path_buf()
         .map_err(|_| CodecError::SourceIdentityUnavailable)?;
     let (reader, format) = prepare_reader(file, &path)?;
-    let (mut image, source_width, source_height, orientation) =
-        decode_image(reader, format, max_edge.unwrap_or(u16::MAX))?;
+    let (mut image, source_width, source_height, orientation) = decode_image(reader, format, max_edge)?;
     throw_if_cancelled(cancel)?;
     let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
     image.apply_orientation(orientation);
@@ -787,8 +786,10 @@ fn inspect_dimensions(
 fn decode_image(
     reader: SourceReader,
     format: DetectedFormat,
-    max_edge: u16,
+    preview_edge: Option<u16>,
 ) -> Result<(DynamicImage, u32, u32, Orientation), CodecError> {
+    // Codecs that bound their own work take the full-resolution request as the largest edge.
+    let max_edge = preview_edge.unwrap_or(u16::MAX);
     if format == DetectedFormat::Avif {
         let mut reader = reader.into_inner();
         reader.seek(SeekFrom::Start(0))?;
@@ -819,7 +820,11 @@ fn decode_image(
 
     if matches!(format, DetectedFormat::Jpeg2000(_)) {
         let bytes = read_jpeg2000_source_bytes(reader)?;
-        let decoded = atlas_jpeg2000_codec::decode_jpeg2000_preview(&bytes, max_edge, MAX_SOURCE_PIXELS)?;
+        // The JPEG 2000 codec refuses preview edges above its own limit: the full image has its own entry point.
+        let decoded = match preview_edge {
+            Some(edge) => atlas_jpeg2000_codec::decode_jpeg2000_preview(&bytes, edge, MAX_SOURCE_PIXELS)?,
+            None => atlas_jpeg2000_codec::decode_jpeg2000_image(&bytes, MAX_SOURCE_PIXELS)?,
+        };
         let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(decoded.width, decoded.height, decoded.rgba)
             .ok_or(CodecError::InvalidDecodedBuffer)?;
         return Ok((
@@ -2265,6 +2270,28 @@ mod tests {
             (128, 96)
         );
         assert!(j2k_preview.rgba.chunks_exact(4).all(|pixel| pixel[3] == u8::MAX));
+        Ok(())
+    }
+
+    #[test]
+    fn full_resolution_decodes_jp2_and_raw_j2k() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        for (name, encoded, size) in [
+            ("lossless.jp2", JP2_FIXTURE_BASE64, (32, 32)),
+            ("lossy.j2k", J2K_FIXTURE_BASE64, (512, 384)),
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(
+                &path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded.split_whitespace().collect::<String>())?,
+            )?;
+            let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+            let full = super::decode_image_with_cancel(&source, &AtomicBool::new(false))?;
+            assert_eq!((full.descriptor.width, full.descriptor.height), size, "{name}");
+            let preview = decode_preview(&source, u16::try_from(size.0)?)?;
+            assert_eq!(full.rgba, preview.rgba, "{name}");
+        }
         Ok(())
     }
 

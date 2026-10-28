@@ -102,9 +102,11 @@ lumières. Sur le corpus réel, 54 images sur 68 sont décodées. Le V1 refuse :
 Les 9 JP2 de R5 restent dans la tolérance ISO/IEC 15444-4 (au plus 2 codes d'écart, pour 4 permis). `XYZ.exr`
 s'écarte de `Rec709.exr` de 6,5 ΔE2000 en moyenne : le V1 ignore l'attribut `chromaticities`.
 
-**Bug du V1 trouvé en passant :** le décodage pleine résolution (`decode_image_with_cancel`) refuse tout
-JPEG 2000. Il passe une arête de `u16::MAX` au codec JPEG 2000, qui en refuse plus de 4096. L'aperçu n'est pas
-touché.
+**Bug du V1 trouvé en passant, corrigé le 28 octobre 2026 :** le décodage pleine résolution
+(`decode_image_with_cancel`) refusait tout JPEG 2000. Il passait une arête de `u16::MAX` au codec JPEG 2000, qui en
+refuse plus de 4096. Le codec a désormais une entrée pleine résolution (`decode_jpeg2000_image`), sans limite
+d'arête, avec les mêmes limites d'octets et de pixels ; le media-worker l'appelle quand aucune arête n'est
+demandée. Les octets de l'aperçu ne changent pas. Les tests de régression sont dans les deux crates.
 
 ### P2.1 Gestion de la couleur vers l'espace de travail — 3 j
 

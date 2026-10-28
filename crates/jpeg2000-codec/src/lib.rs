@@ -115,20 +115,53 @@ pub fn decode_jpeg2000_preview(
     }
     let metadata = inspect_jpeg2000(bytes, max_pixels)?;
     let (target_width, target_height) = fit_within_edge(metadata.width, metadata.height, u32::from(max_edge));
+    let decoded = decode_samples(bytes, Some((target_width, target_height)))?;
+    rgba_result(metadata, &decoded.thumbnail(target_width, target_height))
+}
+
+/// Decodes a JP2/J2K image at its full resolution and converts it to straight-alpha sRGB RGBA8.
+///
+/// The source byte and pixel limits match [`decode_jpeg2000_preview`]; no preview edge applies.
+///
+/// # Errors
+///
+/// Returns a bounded, redacted error for oversized, malformed, unsupported or excessive input.
+pub fn decode_jpeg2000_image(
+    bytes: &[u8],
+    max_pixels: u64,
+) -> Result<DecodedJpeg2000Preview, Jpeg2000CodecError> {
+    let metadata = inspect_jpeg2000(bytes, max_pixels)?;
+    let decoded = decode_samples(bytes, None)?;
+    if (decoded.width(), decoded.height()) != (metadata.width, metadata.height) {
+        return Err(Jpeg2000CodecError::InvalidDecodedBuffer);
+    }
+    rgba_result(metadata, &decoded)
+}
+
+fn decode_samples(
+    bytes: &[u8],
+    target_resolution: Option<(u32, u32)>,
+) -> Result<DynamicImage, Jpeg2000CodecError> {
     let settings = DecodeSettings {
-        target_resolution: Some((target_width, target_height)),
+        target_resolution,
         ..DecodeSettings::default()
     };
-    let decoded = catch_unwind(AssertUnwindSafe(|| {
+    catch_unwind(AssertUnwindSafe(|| {
         let image = Image::new(bytes, &settings).map_err(|_| Jpeg2000CodecError::DecodeFailed)?;
         DynamicImage::from_decoder(image).map_err(|_| Jpeg2000CodecError::DecodeFailed)
     }))
-    .map_err(|_| Jpeg2000CodecError::DecoderPanicked)??;
-    let preview = decoded.thumbnail(target_width, target_height).to_rgba8();
-    let (width, height) = preview.dimensions();
+    .map_err(|_| Jpeg2000CodecError::DecoderPanicked)?
+}
+
+fn rgba_result(
+    metadata: Jpeg2000Metadata,
+    image: &DynamicImage,
+) -> Result<DecodedJpeg2000Preview, Jpeg2000CodecError> {
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
     let expected_len = usize::try_from(u64::from(width) * u64::from(height) * 4)
         .map_err(|_| Jpeg2000CodecError::InvalidDecodedBuffer)?;
-    let rgba = preview.into_raw();
+    let rgba = rgba.into_raw();
     if width == 0 || height == 0 || rgba.len() != expected_len {
         return Err(Jpeg2000CodecError::InvalidDecodedBuffer);
     }
@@ -200,7 +233,7 @@ mod tests {
 
     use super::{
         Jpeg2000CodecError, Jpeg2000Format, MAX_JPEG2000_PREVIEW_EDGE, MAX_JPEG2000_SOURCE_BYTES,
-        decode_jpeg2000_preview, fit_within_edge, inspect_jpeg2000,
+        decode_jpeg2000_image, decode_jpeg2000_preview, fit_within_edge, inspect_jpeg2000,
     };
 
     const JP2_FIXTURE_BASE64: &str =
@@ -269,6 +302,30 @@ mod tests {
         assert_eq!(decoded.rgba.len(), 128 * 96 * 4);
         assert!(decoded.rgba.chunks_exact(4).all(|pixel| pixel[3] == u8::MAX));
         assert!(decoded.rgba.chunks_exact(4).any(|pixel| pixel[0] != pixel[1]));
+        Ok(())
+    }
+
+    #[test]
+    fn full_resolution_decode_is_not_bounded_by_the_preview_edge() -> Result<(), Box<dyn std::error::Error>> {
+        let jp2 = decode_fixture(JP2_FIXTURE_BASE64)?;
+        let full = decode_jpeg2000_image(&jp2, 1_024)?;
+        let source = image::load_from_memory(JP2_SOURCE_PNG)?.to_rgba8();
+        assert_eq!((full.width, full.height), (32, 32));
+        assert_eq!(full.rgba, source.into_raw());
+        assert!(matches!(
+            decode_jpeg2000_image(&jp2, 1_023),
+            Err(Jpeg2000CodecError::PixelLimitExceeded)
+        ));
+
+        let j2k = decode_fixture(J2K_FIXTURE_BASE64)?;
+        let full = decode_jpeg2000_image(&j2k, u64::MAX)?;
+        assert_eq!((full.width, full.height), (512, 384));
+        assert_eq!(full.rgba.len(), 512 * 384 * 4);
+        assert_eq!(full.rgba, decode_jpeg2000_preview(&j2k, 512, u64::MAX)?.rgba);
+        assert!(matches!(
+            decode_jpeg2000_image(b"not a codestream", u64::MAX),
+            Err(Jpeg2000CodecError::InvalidContainer)
+        ));
         Ok(())
     }
 }
