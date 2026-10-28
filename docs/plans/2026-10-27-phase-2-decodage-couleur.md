@@ -1,6 +1,6 @@
 # Phase 2 : décodage et couleur HDR
 
-Date : 27 octobre 2026. Brouillon à relire ; P2.0 et P2.1 sont faits. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
+Date : 27 octobre 2026. Brouillon à relire ; P2.0 et P2.1 sont faits, P2.2 est en cours. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
 et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). L'ordre est « macOS d'abord ».
 
 ## 1. Objectif et sortie
@@ -173,6 +173,67 @@ Pour chaque wrapper, une fonction `decode_working` renvoie une `DecodedImage`, �
 - Les correctifs de robustesse (fichiers valides refusés) sont des correctifs de crates, avec leur test de régression.
 
 **Fin :** critère de sortie 1, et les mesures du harnais en hausse sur chaque format.
+
+#### Fait le 28 octobre 2026, sans D10 ni D11
+
+Un nouveau crate v2, `media-decode`, fournit `decode_working(octets)`, qui renvoie une `DecodedImage` f16. Les
+échantillons gardent leur profondeur jusqu'à la conversion de `color-management`. Le media worker du V1 n'est
+pas touché ; P2.4 le branchera sur ce crate.
+
+| Famille                                  | Chemin                                                                                       |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------- |
+| PNG                                      | Crate `png`, pour cICP, iCCP, sRGB, cLLI et eXIf ; 16 bits conservés                         |
+| `OpenEXR`                                | Crate `exr`, pour `chromaticities` ; linéaire Rec.709 sinon                                  |
+| TIFF, JPEG, WebP, GIF, BMP et les autres | Crate `image`, avec ICC et orientation ; un flottant sans profil est linéaire, pas sRGB      |
+| JPEG 2000                                | `decode_jpeg2000_samples` : chaque composante à sa précision (jusqu'à 16 bits), boîte `colr` |
+| PSD                                      | `decode_psd_samples` : composite en 16 bits, profil ICC de la ressource 1039                 |
+| RAW                                      | Le plus grand JPEG embarqué, par le chemin JPEG (`largest_embedded_jpeg`)                    |
+| SVG, SVGZ                                | Rendu à la taille intrinsèque, sRGB                                                          |
+
+- **Codecs partagés avec le V1 :** chacun gagne une fonction à côté de ses entrées V1, qui ne changent pas.
+  L'écrivain du composite PSD devient générique, et son instanciation `u8` reste le code du V1. Un test vérifie
+  que l'aperçu V1 vaut l'arrondi de la sortie 16 bits.
+- **Sources 8 bits par nature :** SVG (`resvg` rend en 8 bits) et l'aperçu RAW (un JPEG) n'ont pas de fixture
+  plus profonde, contrairement à la règle d'`AGENTS.md`. Leur test vérifie qu'aucune précision n'est inventée : les
+  mêmes valeurs que le V1, élargies.
+- **Fixture JPEG 2000 16 bits :** générée localement avec OpenJPEG 2.5.4, depuis une rampe synthétique aux pas plus
+  fins que 8 bits ; la provenance est dans `tests/fixtures/README.md`.
+- **Arrondi f16 :** le f16 linéaire confond des niveaux voisins d'une source 16 bits (environ 0,05 % relatif). La
+  vérification du dégradé compare donc avec ce que le f16 peut garder des valeurs attendues.
+- **Harnais :** la ligne `v2-decode` remplit le critère 3 sur les 8 fixtures, avec un ΔE2000 d'au plus 0,045 et
+  une erreur de luminance d'au plus 4·10⁻⁴. Sur le corpus, la v2 décode 37 images sur 68, contre 54 pour le V1.
+  Elle refuse encore :
+  - 10 AVIF, en attente de D10 ;
+  - 6 JPEG XL, en attente de D11 ;
+  - le HEIC, qui viendra par `ImageIO` ;
+  - 6 références PFM et PGX ;
+  - les TIFF en 10, 12, 14 et 24 bits ;
+  - les EXR sous-échantillonnés et à canal unique ;
+  - `p0_06.j2k`.
+
+  Les TIFF, EXR et `p0_06.j2k` sont les mêmes refus que le V1, et appellent des correctifs de robustesse.
+
+- **Comparaisons sur le corpus :**
+  - les JP2 de R5 restent à moins de 0,26 ΔE moyen de leur référence, sauf `file5` (2,1). Ce fichier porte un profil
+    ICC que la v2 applique, alors que la référence ISO contient les échantillons bruts ;
+  - `XYZ.exr` ne s'écarte plus de `Rec709.exr` que de 0,019 ΔE en moyenne.
+
+**Corrigé en passant, avec un test de régression chacun :**
+
+- **Primaire à y = 0 :** une primaire peut avoir y = 0 ; le bleu des EXR encodés en XYZ est en (0, 0).
+- **Colorimétrie OpenEXR :** les chromaticités `OpenEXR` sont absolues, sans adaptation chromatique. P2.1 adaptait
+  le blanc, ce qui teintait `XYZ.exr`. Les profils ICC restent en colorimétrie relative, avec Bradford.
+- **Date des profils ICC :** `moxcms` écrit l'heure courante dans l'en-tête ICC. Deux générations de fixtures à
+  cheval sur une seconde différaient ; la date est désormais fixe (`GENERATOR_VERSION` 2).
+
+**Constaté sur le V1, non modifié :** l'aperçu RAW agrandit un JPEG embarqué plus petit que l'arête demandée.
+
+**Reste pour P2.2 :**
+
+- AVIF (D10) et JPEG XL (D11) ;
+- HEIC et HEIF par `ImageIO` ;
+- les correctifs de robustesse ci-dessus ;
+- la mesure du temps de décodage à 24 et 100 MP, en P2.6. La conversion se fait encore pixel par pixel en f64.
 
 ### P2.3 Gain maps — 3 j
 
