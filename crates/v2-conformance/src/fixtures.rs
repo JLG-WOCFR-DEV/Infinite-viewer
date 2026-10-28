@@ -22,7 +22,7 @@ use crate::chart::{self, GRADIENT_ROWS, Gradient, HEIGHT, PATCH, Range, WIDTH};
 use crate::colour::{SampleType, SourcePrimaries, Transfer};
 
 /// Version of the generator, recorded in every report. Bump it whenever a fixture's bytes or values change.
-pub const GENERATOR_VERSION: &str = "2";
+pub const GENERATOR_VERSION: &str = "3";
 
 /// Container a fixture is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -114,6 +114,16 @@ impl IccProfile {
             .get_mut(ICC_DATE_TIME)
             .ok_or_else(|| FixtureError::Icc("profile shorter than its header".to_owned()))?
             .copy_from_slice(&ICC_FIXED_DATE_TIME);
+        // ICC.1 7.2.2 pads a profile to a multiple of four bytes, and libpng refuses one that is not; `moxcms`
+        // does not pad. The header's size field follows.
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let size = u32::try_from(bytes.len())
+            .map_err(|_| FixtureError::Icc("profile larger than 4 GiB".to_owned()))?
+            .to_be_bytes();
+        bytes
+            .get_mut(..4)
+            .ok_or_else(|| FixtureError::Icc("profile shorter than its header".to_owned()))?
+            .copy_from_slice(&size);
         Ok(bytes)
     }
 
