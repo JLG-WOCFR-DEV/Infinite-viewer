@@ -247,22 +247,25 @@ fn icc_profiles_and_gray_samples_go_through_color_management() -> TestResult {
         "gray is replicated to RGB"
     );
 
-    let red = |x: u32| if x == 0 { u16::MAX } else { 0 };
     let mut info = png::Info::with_size(WIDTH, 1);
     info.color_type = png::ColorType::Rgb;
     info.bit_depth = png::BitDepth::Sixteen;
     info.icc_profile = Some(icc.into());
     let mut out = Vec::new();
     let mut writer = png::Encoder::with_info(&mut out, info)?.write_header()?;
+    // Red at x = 0, white at x = 1, black elsewhere.
     let data: Vec<u8> = (0..WIDTH)
-        .flat_map(|x| {
-            let [hi, lo] = red(x).to_be_bytes();
-            [hi, lo, 0, 0, 0, 0]
+        .flat_map(|x| match x {
+            0 => [0xff, 0xff, 0, 0, 0, 0],
+            1 => [0xff; 6],
+            _ => [0; 6],
         })
         .collect();
     writer.write_image_data(&data)?;
     writer.finish()?;
     let image = decode_working(&out, Limits::default())?;
+    // Regression: P3 white converted through the profile lands a hair above 1.0; it is still SDR.
+    assert_eq!(image.working().hdr_headroom, Some(1.0));
     let ColorSignal::Icc(summary) = image.source().signal() else {
         return Err("not read as ICC".into());
     };
@@ -532,5 +535,37 @@ fn svg_renders_at_its_intrinsic_size_in_srgb() -> TestResult {
     let image = decode_working_named(&svgz, Some("svgz"), Limits::default())?;
     assert_eq!((image.width(), image.height()), (40, 20));
     assert_eq!(image.source().codec(), "svgz");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ten_bit_hdr_heic_decodes_through_imageio_into_the_working_space() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/macos-imageio-pq-10bit-256x48.heic.b64"
+    ))?;
+    assert_eq!(detect(&bytes)?, Format::Heif);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!((image.width(), image.height()), (256, 48));
+    assert_eq!(image.source().codec(), "heif");
+    assert_eq!(image.source().bits_per_sample(), 10);
+    assert!(matches!(image.source().signal(), ColorSignal::Icc(_)));
+    // Chart patch 15 (x 248, y 8) holds 40× reference white; HEVC at 10 bits keeps it within a few percent.
+    let peak = pixel(&image, 248, 8)?;
+    assert!((peak[1] - 40.0).abs() / 40.0 < 0.03, "{peak:?}");
+    assert!(image.working().hdr_headroom.ok_or("no headroom")? > 35.0);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn heif_waits_for_its_platform_session_outside_macos() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/macos-imageio-pq-10bit-256x48.heic.b64"
+    ))?;
+    assert_eq!(
+        decode_working(&bytes, Limits::default()),
+        Err(DecodeError::Deferred(Deferred::Heif))
+    );
     Ok(())
 }

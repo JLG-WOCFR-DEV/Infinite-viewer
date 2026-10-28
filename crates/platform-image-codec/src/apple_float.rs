@@ -1,0 +1,332 @@
+//! `ImageIO` decoding to half-float extended linear Rec.2020 (macOS), for the v2 working-space path.
+//!
+//! `ImageIO` decodes the primary image; `ColorSync` draws it into a 16-bit float bitmap in
+//! `kCGColorSpaceExtendedLinearITUR_2020`, which keeps colours outside Rec.2020 and values above 1.0. The V1 path
+//! (`imageio`'s 8-bit BGRA) is unchanged; this module adds the v2 path beside it.
+
+#![allow(
+    unsafe_code,
+    reason = "CoreFoundation, ImageIO and CoreGraphics are C APIs: this module is the sole raw boundary for them, \
+              releases every object it creates or copies through `Owned`, keeps the source bytes borrowed while the \
+              CFData wraps them, and hands CoreGraphics a buffer it owns and sized from the checked dimensions"
+)]
+
+use std::ffi::c_void;
+
+use half::f16;
+use thiserror::Error;
+
+type CFTypeRef = *const c_void;
+type CFIndex = isize;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+/// `kCFNumberSInt64Type`.
+const CF_NUMBER_SINT64: CFIndex = 4;
+/// `kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little`.
+const HALF_FLOAT_RGBA: u32 = 1 | (1 << 8) | (1 << 12);
+const CHANNELS: usize = 4;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDataCreateWithBytesNoCopy(
+        allocator: CFTypeRef,
+        bytes: *const u8,
+        length: CFIndex,
+        deallocator: CFTypeRef,
+    ) -> CFTypeRef;
+    fn CFDataGetLength(data: CFTypeRef) -> CFIndex;
+    fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
+    fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFNumberGetValue(number: CFTypeRef, number_type: CFIndex, value: *mut c_void) -> u8;
+    fn CFRelease(object: CFTypeRef);
+    static kCFAllocatorNull: CFTypeRef;
+}
+
+#[link(name = "ImageIO", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageSourceCreateWithData(data: CFTypeRef, options: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceGetCount(source: CFTypeRef) -> usize;
+    fn CGImageSourceGetPrimaryImageIndex(source: CFTypeRef) -> usize;
+    fn CGImageSourceCopyPropertiesAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceCreateImageAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
+    static kCGImagePropertyPixelWidth: CFTypeRef;
+    static kCGImagePropertyPixelHeight: CFTypeRef;
+    static kCGImagePropertyOrientation: CFTypeRef;
+    static kCGImagePropertyDepth: CFTypeRef;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageGetWidth(image: CFTypeRef) -> usize;
+    fn CGImageGetHeight(image: CFTypeRef) -> usize;
+    fn CGImageGetBitsPerComponent(image: CFTypeRef) -> usize;
+    fn CGImageGetColorSpace(image: CFTypeRef) -> CFTypeRef;
+    fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
+    fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
+    fn CGColorSpaceUsesITUR_2100TF(space: CFTypeRef) -> bool;
+    fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: CFTypeRef,
+        bitmap_info: u32,
+    ) -> CFTypeRef;
+    fn CGContextDrawImage(context: CFTypeRef, rect: CGRect, image: CFTypeRef);
+    static kCGColorSpaceExtendedLinearITUR_2020: CFTypeRef;
+}
+
+/// A Core Foundation object this module created or copied, released on drop.
+struct Owned(CFTypeRef);
+
+impl Owned {
+    /// Takes ownership of `object`, or `None` when the API returned NULL.
+    fn new(object: CFTypeRef) -> Option<Self> {
+        (!object.is_null()).then_some(Self(object))
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: `Owned` only holds non-null objects returned by a Create or Copy function, released once.
+        unsafe { CFRelease(self.0) };
+    }
+}
+
+/// Primary image of an `ImageIO` source, in extended linear Rec.2020 half-float.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedAppleFloat {
+    pub width: u32,
+    pub height: u32,
+    /// Straight-alpha RGBA, f16 bit patterns, in `kCGColorSpaceExtendedLinearITUR_2020`: unclamped, with SDR white
+    /// at 1.0. Rows are not yet oriented.
+    pub rgba_f16: Vec<u16>,
+    /// EXIF orientation of the primary image (1 when absent).
+    pub orientation_exif: u8,
+    /// Bits per component the source stores, when `ImageIO` reports it.
+    pub source_bits: Option<u8>,
+    /// The ICC data of the image's colour space, as `ImageIO` built it from the file.
+    pub icc_profile: Option<Vec<u8>>,
+    /// Whether the source uses a BT.2100 transfer (PQ or HLG): its extended values then carry HDR highlights.
+    pub itur_2100_transfer: bool,
+}
+
+/// An `ImageIO` float decode that failed.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum AppleFloatError {
+    #[error("ImageIO cannot read the source")]
+    InvalidSource,
+    #[error("ImageIO source has no image")]
+    NoImage,
+    #[error("ImageIO image exceeds the pixel limit")]
+    PixelLimitExceeded,
+    #[error("CoreGraphics could not create the float bitmap")]
+    BitmapUnavailable,
+    #[error("ImageIO image dimensions are invalid")]
+    InvalidDimensions,
+}
+
+/// Decodes the primary image of `bytes` (HEIC, HEIF, or any format `ImageIO` reads) to half-float extended linear
+/// Rec.2020.
+///
+/// # Errors
+///
+/// Returns an [`AppleFloatError`] when `ImageIO` cannot read the source, the image exceeds `max_pixels`, or the bitmap
+/// cannot be created.
+pub fn decode_apple_float(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleFloat, AppleFloatError> {
+    let length = CFIndex::try_from(bytes.len()).map_err(|_| AppleFloatError::InvalidSource)?;
+    // SAFETY: the CFData borrows `bytes` (kCFAllocatorNull never frees them) and is released before this function
+    // returns, while `bytes` is still borrowed.
+    let data = Owned::new(unsafe {
+        CFDataCreateWithBytesNoCopy(std::ptr::null(), bytes.as_ptr(), length, kCFAllocatorNull)
+    })
+    .ok_or(AppleFloatError::InvalidSource)?;
+    // SAFETY: `data` is a valid CFData; a NULL options dictionary is allowed.
+    let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })
+        .ok_or(AppleFloatError::InvalidSource)?;
+    // SAFETY: `source` is a valid CGImageSource.
+    if unsafe { CGImageSourceGetCount(source.0) } == 0 {
+        return Err(AppleFloatError::NoImage);
+    }
+    // SAFETY: as above.
+    let index = unsafe { CGImageSourceGetPrimaryImageIndex(source.0) };
+    let (declared, orientation_exif, source_bits) = properties(&source, index);
+    if let Some((width, height)) = declared {
+        check_pixels(width, height, max_pixels)?;
+    }
+    // SAFETY: `index` is the primary index ImageIO reported for this source.
+    let image = Owned::new(unsafe { CGImageSourceCreateImageAtIndex(source.0, index, std::ptr::null()) })
+        .ok_or(AppleFloatError::NoImage)?;
+    // SAFETY: `image` is a valid CGImage; the getters do not transfer ownership.
+    let (width, height, bits, space) = unsafe {
+        (
+            CGImageGetWidth(image.0),
+            CGImageGetHeight(image.0),
+            CGImageGetBitsPerComponent(image.0),
+            CGImageGetColorSpace(image.0),
+        )
+    };
+    check_pixels(width, height, max_pixels)?;
+    let (icc_profile, itur_2100_transfer) = colour_space(space);
+    let rgba_f16 = draw(&image, width, height)?;
+    Ok(DecodedAppleFloat {
+        width: u32::try_from(width).map_err(|_| AppleFloatError::InvalidDimensions)?,
+        height: u32::try_from(height).map_err(|_| AppleFloatError::InvalidDimensions)?,
+        rgba_f16,
+        orientation_exif,
+        source_bits: source_bits.or_else(|| u8::try_from(bits).ok()),
+        icc_profile,
+        itur_2100_transfer,
+    })
+}
+
+fn check_pixels(width: usize, height: usize, max_pixels: u64) -> Result<(), AppleFloatError> {
+    let pixels = u64::try_from(width)
+        .ok()
+        .zip(u64::try_from(height).ok())
+        .and_then(|(w, h)| w.checked_mul(h))
+        .ok_or(AppleFloatError::InvalidDimensions)?;
+    if width == 0 || height == 0 {
+        return Err(AppleFloatError::InvalidDimensions);
+    }
+    if pixels > max_pixels {
+        return Err(AppleFloatError::PixelLimitExceeded);
+    }
+    Ok(())
+}
+
+/// Declared size, EXIF orientation and depth of the image at `index`.
+fn properties(source: &Owned, index: usize) -> (Option<(usize, usize)>, u8, Option<u8>) {
+    // SAFETY: `source` is valid and `index` is in range; the returned dictionary is owned and released by `Owned`.
+    let Some(dictionary) =
+        Owned::new(unsafe { CGImageSourceCopyPropertiesAtIndex(source.0, index, std::ptr::null()) })
+    else {
+        return (None, 1, None);
+    };
+    let number = |key: CFTypeRef| -> Option<i64> {
+        // SAFETY: `dictionary` is a valid CFDictionary and `key` an ImageIO property key; the value is borrowed.
+        let value = unsafe { CFDictionaryGetValue(dictionary.0, key) };
+        if value.is_null() {
+            return None;
+        }
+        let mut out = 0_i64;
+        // SAFETY: ImageIO stores these properties as CFNumber; `out` is a valid i64 for kCFNumberSInt64Type.
+        let converted = unsafe { CFNumberGetValue(value, CF_NUMBER_SINT64, (&raw mut out).cast()) };
+        (converted != 0).then_some(out)
+    };
+    // SAFETY: the ImageIO key constants are valid static CFStrings.
+    let (width, height, orientation, depth) = unsafe {
+        (
+            number(kCGImagePropertyPixelWidth),
+            number(kCGImagePropertyPixelHeight),
+            number(kCGImagePropertyOrientation),
+            number(kCGImagePropertyDepth),
+        )
+    };
+    let declared = width
+        .zip(height)
+        .and_then(|(w, h)| usize::try_from(w).ok().zip(usize::try_from(h).ok()));
+    let orientation = orientation
+        .and_then(|v| u8::try_from(v).ok())
+        .filter(|v| (1..=8).contains(v))
+        .unwrap_or(1);
+    (declared, orientation, depth.and_then(|v| u8::try_from(v).ok()))
+}
+
+/// The colour space's ICC data, and whether it uses a BT.2100 transfer.
+fn colour_space(space: CFTypeRef) -> (Option<Vec<u8>>, bool) {
+    if space.is_null() {
+        return (None, false);
+    }
+    // SAFETY: `space` is the image's colour space, borrowed for the image's lifetime.
+    let hdr = unsafe { CGColorSpaceUsesITUR_2100TF(space) };
+    // SAFETY: as above; the copied CFData is owned and released by `Owned`.
+    let icc = Owned::new(unsafe { CGColorSpaceCopyICCData(space) }).and_then(|data| {
+        // SAFETY: `data` is a valid CFData whose bytes live until it is released, after the copy below.
+        let (pointer, length) = unsafe { (CFDataGetBytePtr(data.0), CFDataGetLength(data.0)) };
+        let length = usize::try_from(length).ok()?;
+        // SAFETY: `pointer` addresses `length` readable bytes owned by `data`.
+        (!pointer.is_null() && length > 0)
+            .then(|| unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+    });
+    (icc, hdr)
+}
+
+/// Draws `image` into a half-float extended linear Rec.2020 bitmap and returns straight-alpha RGBA.
+fn draw(image: &Owned, width: usize, height: usize) -> Result<Vec<u16>, AppleFloatError> {
+    let samples = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(CHANNELS))
+        .ok_or(AppleFloatError::InvalidDimensions)?;
+    let bytes_per_row = width
+        .checked_mul(CHANNELS * size_of::<u16>())
+        .ok_or(AppleFloatError::InvalidDimensions)?;
+    let mut pixels = vec![0_u16; samples];
+    // SAFETY: the name is a valid static CFString; the created colour space is owned.
+    let space = Owned::new(unsafe { CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearITUR_2020) })
+        .ok_or(AppleFloatError::BitmapUnavailable)?;
+    {
+        // SAFETY: `pixels` holds `height × bytes_per_row` bytes, 2-byte aligned, and outlives the context, which is
+        // released at the end of this block before the buffer is read.
+        let context = Owned::new(unsafe {
+            CGBitmapContextCreate(
+                pixels.as_mut_ptr().cast(),
+                width,
+                height,
+                16,
+                bytes_per_row,
+                space.0,
+                HALF_FLOAT_RGBA,
+            )
+        })
+        .ok_or(AppleFloatError::BitmapUnavailable)?;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "dimensions are bounded by the pixel limit, below 2^52"
+        )]
+        let rect = CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: CGSize {
+                width: width as f64,
+                height: height as f64,
+            },
+        };
+        // SAFETY: `context` and `image` are valid; drawing writes only inside the bitmap.
+        unsafe { CGContextDrawImage(context.0, rect, image.0) };
+    }
+    unpremultiply(&mut pixels);
+    Ok(pixels)
+}
+
+/// `CoreGraphics` bitmaps hold premultiplied alpha; the contract wants straight alpha.
+fn unpremultiply(pixels: &mut [u16]) {
+    for pixel in pixels.chunks_exact_mut(CHANNELS) {
+        let alpha = f16::from_bits(pixel[3]).to_f32();
+        if alpha > 0.0 && alpha < 1.0 {
+            for channel in &mut pixel[..3] {
+                *channel = f16::from_f32(f16::from_bits(*channel).to_f32() / alpha).to_bits();
+            }
+        }
+    }
+}

@@ -1,0 +1,108 @@
+//! The `ImageIO` float path keeps 10-bit HEIC precision and HDR highlights, with SDR white at 1.0 = 203 cd/m².
+//!
+//! The fixtures are the P2.0 charts (`v2-decode-conformance fixtures`) re-encoded by `sips` as 10-bit HEIC; their
+//! expected values are the chart's working-space values. HEVC is lossy, so tolerances are a few percent.
+#![cfg(target_os = "macos")]
+
+use std::collections::BTreeSet;
+use std::error::Error;
+
+use atlas_platform_image_codec::{AppleFloatError, DecodedAppleFloat, decode_apple_float};
+use base64::Engine as _;
+use half::f16;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+fn decode(encoded: &str) -> Result<DecodedAppleFloat, Box<dyn Error>> {
+    let bytes =
+        base64::engine::general_purpose::STANDARD.decode(encoded.split_whitespace().collect::<String>())?;
+    Ok(decode_apple_float(&bytes, u64::MAX)?)
+}
+
+/// RGBA at the centre of chart patch `index` (two rows of sixteen 16 px patches).
+fn patch(image: &DecodedAppleFloat, index: usize) -> [f32; 4] {
+    let (x, y) = ((index % 16) * 16 + 8, (index / 16) * 16 + 8);
+    let start = (y * image.width as usize + x) * 4;
+    std::array::from_fn(|c| f16::from_bits(image.rgba_f16[start + c]).to_f32())
+}
+
+fn close(actual: f32, expected: f32, relative: f32) -> bool {
+    (actual - expected).abs() <= relative * expected.abs().max(0.05)
+}
+
+#[test]
+fn ten_bit_srgb_heic_lands_in_linear_rec2020_beyond_eight_bits() -> TestResult {
+    let image = decode(include_str!(
+        "../../../tests/fixtures/macos-imageio-srgb-10bit-256x48.heic.b64"
+    ))?;
+    assert_eq!((image.width, image.height), (256, 48));
+    assert_eq!(image.source_bits, Some(10));
+    assert!(!image.itur_2100_transfer);
+    assert!(image.icc_profile.is_some());
+    // Grey 0.18, white, and sRGB red in Rec.2020: ColorSync converted, nothing clipped.
+    for (index, expected) in [(8, [0.18; 3]), (15, [1.0; 3]), (16, [0.6274, 0.0691, 0.0164])] {
+        let actual = patch(&image, index);
+        for (a, e) in actual.iter().zip(expected) {
+            assert!(close(*a, e, 0.03), "patch {index}: {actual:?} vs {expected:?}");
+        }
+        assert!((actual[3] - 1.0).abs() < 1e-3);
+    }
+    // The gradient strip (rows 32 to 48) spans 14 levels at 8 bits; the 10-bit source keeps more.
+    let row = 40 * image.width as usize * 4;
+    let levels: BTreeSet<u16> = (0..image.width as usize)
+        .map(|x| image.rgba_f16[row + x * 4 + 1])
+        .collect();
+    assert!(levels.len() > 20, "{} levels", levels.len());
+    Ok(())
+}
+
+#[test]
+fn pq_and_hlg_heic_keep_highlights_with_white_at_one() -> TestResult {
+    // Chart patches 7 and 15: reference white, then the chart's peak (40× for PQ, 4.9× for HLG).
+    for (encoded, peak) in [
+        (
+            include_str!("../../../tests/fixtures/macos-imageio-pq-10bit-256x48.heic.b64"),
+            40.0,
+        ),
+        (
+            include_str!("../../../tests/fixtures/macos-imageio-hlg-10bit-256x48.heic.b64"),
+            4.9,
+        ),
+    ] {
+        let image = decode(encoded)?;
+        assert!(image.itur_2100_transfer);
+        assert_eq!(image.source_bits, Some(10));
+        let white = patch(&image, 7);
+        assert!(close(white[1], 1.0, 0.02), "white {white:?}");
+        let brightest = patch(&image, 15);
+        assert!(close(brightest[1], peak, 0.03), "peak {brightest:?} vs {peak}");
+    }
+    Ok(())
+}
+
+#[test]
+fn eight_bit_heic_and_invalid_sources() -> TestResult {
+    let image = decode(include_str!(
+        "../../../tests/fixtures/macos-imageio-tiny.heic.b64"
+    ))?;
+    assert!(image.width > 0 && image.height > 0);
+    assert_eq!(
+        image.rgba_f16.len(),
+        image.width as usize * image.height as usize * 4
+    );
+    // ImageIO opens a source over arbitrary bytes and finds no image in it.
+    assert!(matches!(
+        decode_apple_float(b"not an image", u64::MAX),
+        Err(AppleFloatError::InvalidSource | AppleFloatError::NoImage)
+    ));
+    let bytes = base64::engine::general_purpose::STANDARD.decode(
+        include_str!("../../../tests/fixtures/macos-imageio-srgb-10bit-256x48.heic.b64")
+            .split_whitespace()
+            .collect::<String>(),
+    )?;
+    assert_eq!(
+        decode_apple_float(&bytes, 1_000),
+        Err(AppleFloatError::PixelLimitExceeded)
+    );
+    Ok(())
+}

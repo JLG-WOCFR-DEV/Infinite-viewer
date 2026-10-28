@@ -21,6 +21,8 @@ const CHANNELS_OUT: usize = 4;
 pub enum Samples {
     U8(Vec<u8>),
     U16(Vec<u16>),
+    /// Half floats as bit patterns, as platform decoders write them.
+    F16(Vec<u16>),
     F32(Vec<f32>),
 }
 
@@ -28,7 +30,7 @@ impl Samples {
     const fn len(&self) -> usize {
         match self {
             Self::U8(values) => values.len(),
-            Self::U16(values) => values.len(),
+            Self::U16(values) | Self::F16(values) => values.len(),
             Self::F32(values) => values.len(),
         }
     }
@@ -37,6 +39,7 @@ impl Samples {
         match self {
             Self::U8(values) => f32::from(values[index]) / f32::from(u8::MAX),
             Self::U16(values) => f32::from(values[index]) / f32::from(u16::MAX),
+            Self::F16(values) => f16::from_bits(values[index]).to_f32(),
             Self::F32(values) => values[index],
         }
     }
@@ -127,7 +130,7 @@ pub fn finish(raster: &Raster, source: Source) -> Result<DecodedImage, DecodeErr
         }
     }
     let (pixels, width, height) = orient(pixels, raster.width, raster.height, source.orientation);
-    let working = DecodedImage::working_description(peak.max(1.0))?;
+    let working = DecodedImage::working_description(content_peak(peak))?;
     Ok(DecodedImage::new(
         width,
         height,
@@ -136,6 +139,19 @@ pub fn finish(raster: &Raster, source: Source) -> Result<DecodedImage, DecodeErr
         working,
         None,
     )?)
+}
+
+/// Peaks within one f16 step of reference white are SDR white that colour conversion rounded up (ICC colorants are
+/// s15Fixed16), not highlights.
+const SDR_WHITE_TOLERANCE: f32 = 2e-3;
+
+/// The relative peak the working description records: 1.0 for SDR content.
+fn content_peak(peak: f32) -> f32 {
+    if peak <= 1.0 + SDR_WHITE_TOLERANCE {
+        1.0
+    } else {
+        peak
+    }
 }
 
 fn sanitised_max(rgb: &[f32]) -> f32 {
@@ -181,5 +197,18 @@ pub fn orient(pixels: Vec<f16>, width: u32, height: u32, orientation: Orientatio
         (out, height, width)
     } else {
         (out, width, height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::content_peak;
+
+    #[test]
+    fn rounding_above_white_is_not_hdr() {
+        // Regression: ICC-converted SDR photos peaked at 1.0006 and were described as HDR.
+        assert!((content_peak(1.000_6) - 1.0).abs() < f32::EPSILON);
+        assert!((content_peak(0.4) - 1.0).abs() < f32::EPSILON);
+        assert!((content_peak(1.01) - 1.01).abs() < f32::EPSILON);
     }
 }

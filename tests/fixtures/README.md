@@ -17,6 +17,18 @@ only into temporary directories and never publish source bytes under `artifacts/
 - Purpose: deterministic HEIC metadata and preview regression coverage.
 - Contains no personal metadata or source path.
 
+## 10-bit HEIC charts (`macos-imageio-*-10bit-256x48.heic.b64`)
+
+- Generated locally with macOS `sips -s format heic` (macOS 27.0.1) from the P2.0 synthetic charts that
+  `v2-decode-conformance fixtures` writes: `png16-srgb`, `png16-rec2020-pq-cicp` and `png16-rec2020-hlg-cicp`.
+  `sips` writes 10-bit HEVC with an sRGB, BT.2100 PQ or BT.2100 HLG profile; re-encoding gives identical bytes.
+- SHA-256: sRGB `9463e41875f4053ce95784a2e8443d1e5dedb1f0812122ec3f19a0208118e228`, PQ
+  `ad02ae6d8518417134e5db1e8cba794ab90a1e9e202665f80c7b92cbbc4cc617`, HLG
+  `9093332252754373711c54638c32e69e922804e6cf55c5be12de11b4e331bc06`.
+- Purpose: the v2 `ImageIO` half-float path, deeper than 8 bits, with HDR highlights up to 40× reference white.
+  The patch values are those of the P2.0 chart; HEVC is lossy, so tests allow a few percent.
+- Contain no personal metadata or source path.
+
 ## `dds-dxt1-red-4x4.dds.b64`
 
 - Generated locally from the public DDS header layout documented by Microsoft.

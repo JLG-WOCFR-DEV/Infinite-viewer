@@ -16,6 +16,9 @@ thiserror.workspace = true
 [dev-dependencies]
 base64.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+half.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Win32_Foundation",

@@ -205,7 +205,6 @@ pas touché ; P2.4 le branchera sur ce crate.
   Elle refuse encore :
   - 10 AVIF, en attente de D10 ;
   - 6 JPEG XL, en attente de D11 ;
-  - le HEIC, qui viendra par `ImageIO` ;
   - 6 références PFM et PGX ;
   - les TIFF en 10, 12, 14 et 24 bits ;
   - les EXR sous-échantillonnés et à canal unique ;
@@ -228,12 +227,33 @@ pas touché ; P2.4 le branchera sur ce crate.
 
 **Constaté sur le V1, non modifié :** l'aperçu RAW agrandit un JPEG embarqué plus petit que l'arête demandée.
 
+#### HEIC et HEIF par `ImageIO`, fait le 28 octobre 2026
+
+- **Chemin :** `platform-image-codec` gagne `decode_apple_float` (macOS). `ImageIO` décode l'image principale, puis
+  `ColorSync` la dessine dans un bitmap demi-flottant en `kCGColorSpaceExtendedLinearITUR_2020`. Le résultat arrive
+  donc déjà dans l'espace de travail, sans écrêtage. La FFI CoreFoundation, `ImageIO` et CoreGraphics est écrite à
+  la main dans ce seul module : le crate `imageio` ne fournit que du BGRA 8 bits, et ajouter `objc2-image-io`
+  demandait un téléchargement. Le chemin V1 ne change pas.
+- **Échelle HDR mesurée :** CoreGraphics place le blanc de référence à 1,0 pour le PQ comme pour le HLG, comme
+  l'espace de travail. Sur la mire, 40 fois le blanc en PQ sort à 39,4, et 4,9 fois en HLG sort à 4,93. Aucune
+  remise à l'échelle n'est donc nécessaire.
+- **Fixtures :** trois HEIC 10 bits (sRGB, PQ, HLG), générées localement avec `sips` depuis les mires de P2.0.
+  Leur provenance est dans `tests/fixtures/README.md`.
+- **Corpus :** le HEIC à gain map de R2 se décode, et la v2 passe à 38 images sur 68. Hors macOS, HEIF répond
+  `Deferred::Heif` jusqu'aux sessions Windows et Linux.
+- **Corrigé :** une photo SDR convertie par son profil ICC dépassait 1,0 d'un cheveu (1,0006) et passait pour du
+  HDR. Un pic à moins d'un pas f16 du blanc reste SDR ; un test de régression couvre le cas.
+
+**Mesuré en passant, à traiter avant P2.4 :** un JPEG de 12,5 MP prend 2,7 à 3,9 s sur le chemin v2 en release.
+La conversion pixel par pixel en f64 en est la cause. Il faut des tables par canal pour les sources entières, une
+conversion matricielle en f32 et un traitement par bandes en parallèle, avant que le worker n'utilise ce chemin.
+
 **Reste pour P2.2 :**
 
 - AVIF (D10) et JPEG XL (D11) ;
-- HEIC et HEIF par `ImageIO` ;
 - les correctifs de robustesse ci-dessus ;
-- la mesure du temps de décodage à 24 et 100 MP, en P2.6. La conversion se fait encore pixel par pixel en f64.
+- la vitesse de conversion, ci-dessus ;
+- la mesure du temps de décodage à 24 et 100 MP, en P2.6.
 
 ### P2.3 Gain maps — 3 j
 

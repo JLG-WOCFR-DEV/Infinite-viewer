@@ -8,9 +8,9 @@
 //! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), JPEG 2000 (up to 16 bits per
 //! component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC profile), the
 //! largest JPEG embedded in a RAW file and SVG at its intrinsic size (both 8-bit sources, widened without
-//! inventing precision), and the other formats the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP,
-//! ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL wait for decisions D10 and D11; HEIF goes
-//! through `ImageIO` in its own lot.
+//! inventing precision), HEIC and HEIF through `ImageIO` in half float on macOS, and the other formats the `image`
+//! crate decodes (TIFF, JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL
+//! wait for decisions D10 and D11; HEIF on Windows and Linux comes with those sessions.
 
 mod raster;
 mod readers;
@@ -67,6 +67,8 @@ pub enum Format {
     Svg,
     /// Gzip-compressed SVG.
     Svgz,
+    /// HEVC-coded HEIF (HEIC), decoded by the platform.
+    Heif,
     /// Another format of the `image` crate.
     Image(ImageFormat),
 }
@@ -78,6 +80,8 @@ pub enum Deferred {
     Avif,
     /// `jxl-oxide` upgrade: D11.
     JpegXl,
+    /// HEIF outside macOS: WIC and libheif come with the Windows and Linux sessions.
+    Heif,
 }
 
 /// A decode that failed. Messages never quote a path: the decoder only sees bytes.
@@ -105,6 +109,8 @@ pub enum DecodeError {
     Raw(#[from] atlas_raw_preview_codec::RawPreviewError),
     #[error("SVG: {0}")]
     Svg(String),
+    #[error("ImageIO: {0}")]
+    Platform(String),
     #[error(transparent)]
     Conversion(#[from] ConversionError),
     #[error(transparent)]
@@ -147,6 +153,9 @@ pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
     if bytes.starts_with(b"8BPS") {
         return Ok(Format::Psd);
     }
+    if is_hevc_heif(bytes) {
+        return Ok(Format::Heif);
+    }
     if atlas_svg_codec::looks_like_svg(bytes) {
         return Ok(Format::Svg);
     }
@@ -168,6 +177,23 @@ pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
         | ImageFormat::WebP) => Ok(Format::Image(format)),
         _ => Err(DecodeError::UnsupportedFormat),
     }
+}
+
+/// An ISO base media file whose major or compatible brands name HEVC-coded HEIF, as the V1 worker recognises it.
+fn is_hevc_heif(bytes: &[u8]) -> bool {
+    let hevc = |brand: &[u8]| {
+        matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs"
+        )
+    };
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return false;
+    }
+    let size = usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .unwrap_or(0)
+        .min(bytes.len());
+    hevc(&bytes[8..12]) || bytes.get(16..size).unwrap_or_default().chunks_exact(4).any(hevc)
 }
 
 /// Decodes `bytes` into the working space.
@@ -198,6 +224,10 @@ pub fn decode_working_named(
         Format::Raw(format) => readers::raw(bytes, format, limits)?,
         Format::Svg => readers::svg(bytes, false, limits)?,
         Format::Svgz => readers::svg(bytes, true, limits)?,
+        #[cfg(target_os = "macos")]
+        Format::Heif => readers::heif(bytes, limits)?,
+        #[cfg(not(target_os = "macos"))]
+        Format::Heif => return Err(DecodeError::Deferred(Deferred::Heif)),
         Format::Image(format) => readers::image_crate(bytes, format, None, limits)?,
     };
     raster::finish(&raster, source)

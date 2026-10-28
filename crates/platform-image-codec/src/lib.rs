@@ -1,10 +1,14 @@
 //! Safe platform decoder boundaries that are shared by the scanner and media worker.
 
+#[cfg(target_os = "macos")]
+mod apple_float;
 #[cfg(target_os = "linux")]
 mod linux_heif;
 #[cfg(windows)]
 mod windows_heif;
 
+#[cfg(target_os = "macos")]
+pub use apple_float::{AppleFloatError, DecodedAppleFloat, decode_apple_float};
 #[cfg(target_os = "linux")]
 pub use linux_heif::{DecodedHeif, HeifDecodeError, HeifMetadata, decode_heif, inspect_heif};
 #[cfg(windows)]

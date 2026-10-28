@@ -5133,6 +5133,7 @@ dependencies = [
  "infinite-viewer-color-management",
  "infinite-viewer-decoded-image",
  "infinite-viewer-jpeg2000-codec",
+ "infinite-viewer-platform-image-codec",
  "infinite-viewer-psd-codec",
  "infinite-viewer-raw-preview-codec",
  "infinite-viewer-svg-codec",
@@ -5203,6 +5204,7 @@ name = "infinite-viewer-platform-image-codec"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "half",
  "thiserror 2.0.20",
  "windows 0.62.2",
 ]

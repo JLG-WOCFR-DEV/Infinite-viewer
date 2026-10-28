@@ -230,6 +230,18 @@ pub fn resolve(declaration: Declaration<'_>) -> Resolved {
     }
 }
 
+/// Samples a platform decoder already converted into the working space.
+///
+/// For `ColorSync` drawing into extended linear Rec.2020: the conversion is the identity, and `signal` records what
+/// the file declared.
+#[must_use]
+pub fn already_in_working_space(signal: ColorSignal) -> Resolved {
+    Resolved {
+        conversion: WorkingConversion::Signal(SignalColor::new(Primaries::Rec2020, SignalTransfer::Linear)),
+        signal,
+    }
+}
+
 /// Supported code points, with "unspecified" read as sRGB for that component alone.
 fn cicp_colour(primaries: u8, transfer: u8) -> Option<SignalColor> {
     let primaries = if primaries == CICP_UNSPECIFIED {

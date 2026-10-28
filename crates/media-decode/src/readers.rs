@@ -243,6 +243,38 @@ pub fn svg(bytes: &[u8], compressed: bool, limits: Limits) -> Result<(Raster, So
     ))
 }
 
+/// HEIC and HEIF through `ImageIO`, drawn by `ColorSync` into half-float extended linear Rec.2020: the samples
+/// arrive in the working space, PQ and HLG with reference white at 1.0 like the working space itself.
+#[cfg(target_os = "macos")]
+pub fn heif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let decoded = atlas_platform_image_codec::decode_apple_float(bytes, limits.max_pixels)
+        .map_err(|e| DecodeError::Platform(e.to_string()))?;
+    let raster = Raster::new(decoded.width, decoded.height, 4, Samples::F16(decoded.rgba_f16))?;
+    let signal = decoded
+        .icc_profile
+        .as_deref()
+        .and_then(|profile| decoded_image::IccSummary::new(profile, false).ok())
+        .map_or(
+            decoded_image::ColorSignal::Assumed(decoded_image::AssumedColor::SrgbDefault),
+            decoded_image::ColorSignal::Icc,
+        );
+    let resolved = color_management::already_in_working_space(signal);
+    let bits = decoded
+        .source_bits
+        .filter(|bits| (1..=16).contains(bits))
+        .unwrap_or(8);
+    let encoding = SourceEncoding::new("heif", bits, false, resolved.signal(), None)?;
+    let orientation = Orientation::from_exif(decoded.orientation_exif).unwrap_or(Orientation::NoTransforms);
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation,
+        },
+    ))
+}
+
 /// Any other format the `image` crate decodes, with its ICC profile and orientation. `codec` overrides the name
 /// recorded in the source encoding.
 pub fn image_crate(

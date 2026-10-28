@@ -8,7 +8,9 @@ use atlas_color_core::matrix::{Mat3, Rgb, mul, mul_vec};
 use atlas_color_core::primaries::{D65_XY, Primaries, xy_to_xyz};
 use atlas_color_core::transfer::SignalTransfer;
 use atlas_color_core::working::{SignalColor, from_primaries};
-use color_management::{ConversionError, Declaration, FormatDefault, WorkingConversion, resolve};
+use color_management::{
+    ConversionError, Declaration, FormatDefault, WorkingConversion, already_in_working_space, resolve,
+};
 use decoded_image::{AssumedColor, ColorSignal};
 use moxcms::{
     ColorProfile, LutMultidimensionalType, LutStore, LutWarehouse, Matrix3d, ToneReprCurve, Vector3d, Xyzd,
@@ -386,5 +388,15 @@ fn slices_convert_like_single_pixels() -> TestResult {
         single,
         1e-6
     ));
+    Ok(())
+}
+
+#[test]
+fn platform_converted_samples_pass_through_unchanged() -> TestResult {
+    let resolved = already_in_working_space(ColorSignal::NamedSrgb);
+    assert_eq!(resolved.signal(), ColorSignal::NamedSrgb);
+    for signal in [[0.2, 0.5, 0.9], [4.0, -0.1, 1.0]] {
+        assert!(close3(resolved.conversion().to_working(signal)?, signal, 1e-15));
+    }
     Ok(())
 }
