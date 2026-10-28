@@ -27,7 +27,7 @@ TOOL = ROOT / "tools" / "v2-codec-candidates"
 OUT = ROOT / "artifacts" / "v2" / "codec-candidates"
 PRODUCT_JXL = "0.12.5"
 LATEST_CACHED_JXL = "0.12.6"
-WEIGHTS = ["none", "avif-rust", "dav1d", "jxl-oxide"]
+WEIGHTS = ["none", "avif-rust", "avif-rust-next", "dav1d", "jxl-oxide"]
 
 
 def gates_module():

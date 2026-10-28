@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
-use color_management::{Declaration, FormatDefault, Row, SampleKind, resolve};
+use color_management::{Declaration, Row, SampleKind, resolve};
 
 /// A container the candidates decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +16,8 @@ pub enum Container {
 
 /// Candidates per container. `imageio` exists on macOS only.
 pub const CANDIDATES: &[(&str, Container)] = &[
-    ("avif-rust", Container::Avif),
+    ("avif-rust-0.0.6", Container::Avif),
+    ("avif-rust-0.1.2", Container::Avif),
     ("dav1d", Container::Avif),
     ("dav1d+avif-rust", Container::Avif),
     ("imageio", Container::Avif),
@@ -84,7 +85,8 @@ enum Samples<'a> {
 /// Returns the decoder's message, or `"panicked"` when it panicked.
 pub fn decode(candidate: &str, container: Container, bytes: &[u8]) -> Result<Decoded, String> {
     catch_unwind(AssertUnwindSafe(|| match (candidate, container) {
-        ("avif-rust", Container::Avif) => avif_rust(bytes),
+        ("avif-rust-0.0.6", Container::Avif) => avif_rust_0_0_6(bytes),
+        ("avif-rust-0.1.2", Container::Avif) => avif_rust_0_1_2(bytes),
         ("dav1d", Container::Avif) => dav1d(bytes),
         ("dav1d+avif-rust", Container::Avif) => dav1d_avif_rust_container(bytes),
         ("jxl-oxide", Container::JpegXl) => jxl_oxide(bytes),
@@ -105,46 +107,97 @@ fn cicp(primaries: u16, transfer: u16, matrix: u16, full_range: bool) -> Declara
     }
 }
 
-/// `avif-rust` 0.0.6, the V1 decoder, through its 16-bit path.
-fn avif_rust(bytes: &[u8]) -> Result<Decoded, String> {
-    let start = Instant::now();
-    let frame = avif_rust::decode_frame_bytes(bytes).map_err(|e| e.to_string())?;
-    let image = frame.to_rgba16().map_err(|e| e.to_string())?;
-    let codec_ms = milliseconds(start);
-    // `to_rgba16` converts an ICC-tagged image to sRGB itself; nclx is left to the colour conversion.
-    let (declaration, signal) = match frame.color_information.as_ref() {
-        Some(info) if info.icc_profile().is_some() => {
-            (Declaration::NamedSrgb, "icc → sRGB by avif-rust".to_owned())
-        }
-        Some(info) => info.nclx().map_or(
-            (Declaration::Absent(FormatDefault::Srgb), "none".to_owned()),
-            |n| {
+/// `avif-rust`'s own AV1 decoder, read through its raw YUV planes with the same conversion and container colour as
+/// the libdav1d adapter. Its RGBA API is left out: it tone-maps PQ and HLG to SDR and converts ICC-tagged images to
+/// clipped sRGB, so no version of it can feed the HDR working space.
+macro_rules! avif_rust_planes {
+    ($name:ident, $krate:ident) => {
+        fn $name(bytes: &[u8]) -> Result<Decoded, String> {
+            let start = Instant::now();
+            let frame = $krate::decode_frame_bytes(bytes).map_err(|e| e.to_string())?;
+            let config = &frame.color_config;
+            let colour = frame.color_information.as_ref();
+            let nclx = colour.and_then($krate::ColorInformation::nclx);
+            let icc = colour.and_then($krate::ColorInformation::icc_profile);
+            let bitstream = config.color_description.map_or([2, 2, 2], |d| {
+                [
+                    d.color_primaries,
+                    d.transfer_characteristics,
+                    d.matrix_coefficients,
+                ]
+            });
+            let (matrix, full) = nclx.map_or(
                 (
-                    cicp(
-                        n.color_primaries,
-                        n.transfer_characteristics,
-                        n.matrix_coefficients,
+                    bitstream[2],
+                    matches!(config.color_range, $krate::av1::ColorRange::Full),
+                ),
+                |n| {
+                    (
+                        u8::try_from(n.matrix_coefficients).unwrap_or(2),
                         n.full_range_flag,
-                    ),
-                    format!(
-                        "nclx {}/{}/{}",
-                        n.color_primaries, n.transfer_characteristics, n.matrix_coefficients
-                    ),
-                )
-            },
-        ),
-        None => (Declaration::Absent(FormatDefault::Srgb), "none".to_owned()),
+                    )
+                },
+            );
+            let buffers = &frame.buffers;
+            let yuv = Yuv {
+                width: buffers.width,
+                height: buffers.height,
+                bits: config.bit_depth,
+                shift: (
+                    usize::from(config.subsampling_x),
+                    usize::from(config.subsampling_y),
+                ),
+                monochrome: config.monochrome,
+                matrix,
+                full,
+            };
+            let rgb16 = yuv_to_rgb16(yuv, |plane, x, y| {
+                let plane = &buffers.planes[plane];
+                f32::from(plane.samples[y * plane.layout.width + x])
+            });
+            let codec_ms = milliseconds(start);
+            let nclx = nclx.map(|n| {
+                [
+                    n.color_primaries,
+                    n.transfer_characteristics,
+                    n.matrix_coefficients,
+                ]
+            });
+            let (declaration, signal) = container_colour(icc, nclx, bitstream);
+            let rgb = to_working(declaration, Samples::U16(&rgb16), buffers.width, 3)?;
+            Ok(Decoded {
+                width: u32::try_from(buffers.width).map_err(|e| e.to_string())?,
+                height: u32::try_from(buffers.height).map_err(|e| e.to_string())?,
+                rgb,
+                source_bits: config.bit_depth,
+                signal,
+                codec_ms,
+            })
+        }
     };
-    let (width, height) = (image.width, image.height);
-    let rgb = to_working(declaration, Samples::U16(&image.rgba), width, 4)?;
-    Ok(Decoded {
-        width: u32::try_from(width).map_err(|e| e.to_string())?,
-        height: u32::try_from(height).map_err(|e| e.to_string())?,
-        rgb,
-        source_bits: frame.bit_depth,
-        signal,
-        codec_ms,
-    })
+}
+
+avif_rust_planes!(avif_rust_0_0_6, avif_rust);
+avif_rust_planes!(avif_rust_0_1_2, avif_rust_next);
+
+/// The colour of an AVIF item: its ICC profile, else its nclx property, else the AV1 sequence header. The samples
+/// are already RGB, so the matrix is identity.
+fn container_colour(
+    icc: Option<&[u8]>,
+    nclx: Option<[u16; 3]>,
+    bitstream: [u8; 3],
+) -> (Declaration<'_>, String) {
+    match (icc, nclx) {
+        (Some(profile), _) => (Declaration::Icc(profile), "container icc".to_owned()),
+        (None, Some([primaries, transfer, matrix])) => (
+            cicp(primaries, transfer, 0, true),
+            format!("nclx {primaries}/{transfer}/{matrix}"),
+        ),
+        (None, None) => (
+            cicp(u16::from(bitstream[0]), u16::from(bitstream[1]), 0, true),
+            format!("bitstream {}/{}", bitstream[0], bitstream[1]),
+        ),
+    }
 }
 
 /// Kr and Kb of a YCbCr matrix (H.273 table 4); identity (GBR) is handled apart. Unspecified reads as BT.601.
@@ -158,8 +211,73 @@ const fn luma_weights(matrix: u8) -> (f32, f32) {
     }
 }
 
-/// One AV1 picture decoded by libdav1d and converted to full-range RGB16 (nearest chroma sample), as a product
-/// integration would have to write it.
+/// The layout and signalling of a YUV picture, for [`yuv_to_rgb16`].
+#[derive(Clone, Copy)]
+struct Yuv {
+    width: usize,
+    height: usize,
+    bits: u8,
+    /// Horizontal and vertical chroma subsampling shifts.
+    shift: (usize, usize),
+    monochrome: bool,
+    matrix: u8,
+    full: bool,
+}
+
+/// Converts a YUV picture to full-range RGB16 with the nearest chroma sample, as a product integration would have
+/// to write it. `sample(plane, x, y)` reads plane 0 (Y), 1 (Cb) or 2 (Cr) in that plane's own coordinates.
+fn yuv_to_rgb16(yuv: Yuv, sample: impl Fn(usize, usize, usize) -> f32) -> Vec<u16> {
+    let Yuv {
+        width,
+        height,
+        bits,
+        shift: (sx, sy),
+        monochrome,
+        matrix,
+        full,
+    } = yuv;
+    let max = f32::from(u16::try_from((1_u32 << bits) - 1).unwrap_or(u16::MAX));
+    let scale = f32::from(u16::try_from(1_u32 << bits.saturating_sub(8)).unwrap_or(1));
+    let (kr, kb) = luma_weights(matrix);
+    let kg = 1.0 - kr - kb;
+    let mut rgb16 = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        for x in 0..width {
+            let luma = sample(0, x, y);
+            let (cb, cr) = if monochrome {
+                (0.0, 0.0)
+            } else {
+                (sample(1, x >> sx, y >> sy), sample(2, x >> sx, y >> sy))
+            };
+            let (luma, cb, cr) = if full {
+                (luma / max, cb / max - 0.5, cr / max - 0.5)
+            } else {
+                (
+                    (luma - 16.0 * scale) / (219.0 * scale),
+                    (cb - 128.0 * scale) / (224.0 * scale),
+                    (cr - 128.0 * scale) / (224.0 * scale),
+                )
+            };
+            let rgb = if matrix == 0 {
+                // Identity: the planes hold G, B and R.
+                [cr + 0.5, luma, cb + 0.5]
+            } else {
+                let r = 2.0f32.mul_add(cr * (1.0 - kr), luma);
+                let b = 2.0f32.mul_add(cb * (1.0 - kb), luma);
+                [r, (luma - kr * r - kb * b) / kg, b]
+            };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped to [0, 65535]"
+            )]
+            rgb16.extend(rgb.map(|v| (v.clamp(0.0, 1.0) * 65_535.0).round() as u16));
+        }
+    }
+    rgb16
+}
+
+/// One AV1 picture decoded by libdav1d and converted to full-range RGB16 by [`yuv_to_rgb16`].
 struct Picture {
     width: usize,
     height: usize,
@@ -225,48 +343,21 @@ fn dav1d_picture(payload: Vec<u8>, nclx: Option<(u8, bool)>) -> Result<Picture, 
             f32::from(data[y * stride + x])
         }
     };
-    let max = f32::from(u16::try_from((1_u32 << bits) - 1).unwrap_or(u16::MAX));
-    let scale = f32::from(u16::try_from(1_u32 << (bits - 8)).unwrap_or(1));
-    let (kr, kb) = luma_weights(matrix);
-    let kg = 1.0 - kr - kb;
-    let mut rgb16 = Vec::with_capacity(width * height * 3);
-    for y in 0..height {
-        for x in 0..width {
-            let luma = sample(0, x, y);
-            let (cb, cr) = if monochrome {
-                (0.0, 0.0)
-            } else {
-                (sample(1, x >> sx, y >> sy), sample(2, x >> sx, y >> sy))
-            };
-            let (luma, cb, cr) = if full {
-                (luma / max, cb / max - 0.5, cr / max - 0.5)
-            } else {
-                (
-                    (luma - 16.0 * scale) / (219.0 * scale),
-                    (cb - 128.0 * scale) / (224.0 * scale),
-                    (cr - 128.0 * scale) / (224.0 * scale),
-                )
-            };
-            let rgb = if matrix == 0 {
-                // Identity: the planes hold G, B and R.
-                [cr + 0.5, luma, cb + 0.5]
-            } else {
-                let r = 2.0f32.mul_add(cr * (1.0 - kr), luma);
-                let b = 2.0f32.mul_add(cb * (1.0 - kb), luma);
-                [r, (luma - kr * r - kb * b) / kg, b]
-            };
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped to [0, 65535]"
-            )]
-            rgb16.extend(rgb.map(|v| (v.clamp(0.0, 1.0) * 65_535.0).round() as u16));
-        }
-    }
+    let bits = u8::try_from(bits).unwrap_or(0);
+    let yuv = Yuv {
+        width,
+        height,
+        bits,
+        shift: (sx, sy),
+        monochrome,
+        matrix,
+        full,
+    };
+    let rgb16 = yuv_to_rgb16(yuv, sample);
     Ok(Picture {
         width,
         height,
-        bits: u8::try_from(bits).unwrap_or(0),
+        bits,
         rgb16,
         bitstream,
         full_range: full,
@@ -347,20 +438,14 @@ fn dav1d_avif_rust_container(bytes: &[u8]) -> Result<Decoded, String> {
         )
     };
     let codec_ms = milliseconds(start);
-    let (declaration, signal) = match (icc, nclx) {
-        (Some(profile), _) => (Declaration::Icc(profile), "container icc".to_owned()),
-        (None, Some(n)) => (
-            cicp(n.color_primaries, n.transfer_characteristics, 0, true),
-            format!(
-                "nclx {}/{}/{}",
-                n.color_primaries, n.transfer_characteristics, n.matrix_coefficients
-            ),
-        ),
-        (None, None) => (
-            cicp(u16::from(bitstream[0]), u16::from(bitstream[1]), 0, true),
-            format!("bitstream {}/{}", bitstream[0], bitstream[1]),
-        ),
-    };
+    let nclx = nclx.map(|n| {
+        [
+            n.color_primaries,
+            n.transfer_characteristics,
+            n.matrix_coefficients,
+        ]
+    });
+    let (declaration, signal) = container_colour(icc, nclx, bitstream);
     let rgb = to_working(declaration, Samples::U16(&rgb16), width, 3)?;
     Ok(Decoded {
         width: u32::try_from(width).map_err(|e| e.to_string())?,
