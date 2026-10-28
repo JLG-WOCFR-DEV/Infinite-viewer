@@ -38,6 +38,11 @@ only into temporary directories and never publish source bytes under `artifacts/
   using a raw J2K codestream, six resolution levels and a 12:1 target ratio. SHA-256:
   `8817c71c49d763cae25cef7bf5ae5d4bbc6eaabad2e1a3a33222785305d46fc8`.
 
+- `openjpeg-lossless-rgb16-64x4.jp2.b64` was generated locally with OpenJPEG 2.5.4 (`opj_compress -n 3`, lossless
+  5/3) from a synthetic 64 × 4 16-bit RGB ramp: red `20000 + 5x + 1000y`, green `40000 − 3x`, blue `1000y + x`.
+  Re-encoding gives identical bytes. SHA-256: `59b1ab34ad0259b15cd4033181205a09672247b91eecabdf985825cca3440f80`.
+  Purpose: the v2 full-precision path, whose steps are finer than 8 bits can hold.
+
 They prove both the JP2 container and raw codestream paths, lossless alpha preservation, lossy RGB decoding and
 reduced-resolution preview generation. Neither fixture contains a native source path or personal metadata.
 

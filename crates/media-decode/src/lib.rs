@@ -5,9 +5,10 @@
 //! `color-management`; nothing goes through 8 bits. The V1 media worker keeps its own 8-bit path: this crate adds
 //! the v2 path beside it and changes none of the V1 output.
 //!
-//! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), and the other formats the `image`
-//! crate decodes (TIFF, JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL
-//! wait for decisions D10 and D11; HEIF goes through `ImageIO` in its own lot.
+//! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), JPEG 2000 (up to 16 bits per
+//! component, with its `colr` box), and the other formats the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP,
+//! ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL wait for decisions D10 and D11; HEIF goes
+//! through `ImageIO` in its own lot.
 
 mod raster;
 mod readers;
@@ -54,6 +55,8 @@ impl Limits {
 pub enum Format {
     Png,
     OpenExr,
+    /// A JP2 container or a raw codestream.
+    Jpeg2000,
     /// Another format of the `image` crate.
     Image(ImageFormat),
 }
@@ -85,6 +88,8 @@ pub enum DecodeError {
     #[error("image: {0}")]
     Image(String),
     #[error(transparent)]
+    Jpeg2000(#[from] atlas_jpeg2000_codec::Jpeg2000CodecError),
+    #[error(transparent)]
     Conversion(#[from] ConversionError),
     #[error(transparent)]
     Contract(#[from] ContractError),
@@ -98,6 +103,9 @@ pub enum DecodeError {
 pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
     if bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n") {
         return Err(DecodeError::Deferred(Deferred::JpegXl));
+    }
+    if bytes.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n") || bytes.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
+        return Ok(Format::Jpeg2000);
     }
     match image::guess_format(bytes).map_err(|_| DecodeError::UnsupportedFormat)? {
         ImageFormat::Png => Ok(Format::Png),
@@ -129,6 +137,7 @@ pub fn decode_working(bytes: &[u8], limits: Limits) -> Result<DecodedImage, Deco
     let (raster, source) = match detect(bytes)? {
         Format::Png => readers::png(bytes, limits)?,
         Format::OpenExr => readers::exr(bytes, limits)?,
+        Format::Jpeg2000 => readers::jpeg2000(bytes, limits)?,
         Format::Image(format) => readers::image_crate(bytes, format, limits)?,
     };
     raster::finish(&raster, source)

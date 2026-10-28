@@ -8,7 +8,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use hayro_jpeg2000::{DecodeSettings, Image};
+use hayro_jpeg2000::{ColorSpace, DecodeSettings, DecoderContext, Image};
 use image::DynamicImage;
 use thiserror::Error;
 
@@ -56,6 +56,32 @@ pub struct DecodedJpeg2000Preview {
     pub rgba: Vec<u8>,
 }
 
+/// The colour a JPEG 2000 image declares in its JP2 `colr` box. A raw codestream has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Jpeg2000Colour {
+    /// Enumerated sRGB, or sYCC already converted to RGB by the decoder.
+    Srgb,
+    /// Enumerated greyscale.
+    Gray,
+    /// A restricted or any ICC profile.
+    Icc(Vec<u8>),
+    /// No usable declaration: a raw codestream or an unknown enumeration.
+    Unspecified,
+}
+
+/// Full-resolution samples at their own precision, for the v2 working-space path.
+#[derive(Debug, PartialEq)]
+pub struct DecodedJpeg2000Samples {
+    pub metadata: Jpeg2000Metadata,
+    pub width: u32,
+    pub height: u32,
+    /// 1 (gray), 2 (gray and alpha), 3 (RGB) or 4 (RGBA), interleaved.
+    pub channels: u8,
+    /// Each component divided by its maximum code value, so in [0, 1] whatever its bit depth.
+    pub samples: Vec<f32>,
+    pub colour: Jpeg2000Colour,
+}
+
 /// Redacted failure at the JPEG 2000 boundary.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum Jpeg2000CodecError {
@@ -77,6 +103,8 @@ pub enum Jpeg2000CodecError {
     DecoderPanicked,
     #[error("JPEG 2000 decoded buffer is inconsistent with its dimensions")]
     InvalidDecodedBuffer,
+    #[error("JPEG 2000 component layout is unsupported for full-precision decoding")]
+    UnsupportedComponents,
 }
 
 /// Inspects a JP2 container or raw J2K/J2C codestream without decoding its samples.
@@ -136,6 +164,66 @@ pub fn decode_jpeg2000_image(
         return Err(Jpeg2000CodecError::InvalidDecodedBuffer);
     }
     rgba_result(metadata, &decoded)
+}
+
+/// Decodes a JP2/J2K image at full resolution, keeping each component's precision (up to 16 bits) instead of
+/// converting to RGBA8. The V1 entry points are unchanged.
+///
+/// # Errors
+///
+/// Returns the errors of [`decode_jpeg2000_image`], and [`Jpeg2000CodecError::UnsupportedComponents`] for CMYK,
+/// subsampled components or a channel count other than 1 to 4.
+pub fn decode_jpeg2000_samples(
+    bytes: &[u8],
+    max_pixels: u64,
+) -> Result<DecodedJpeg2000Samples, Jpeg2000CodecError> {
+    let metadata = inspect_jpeg2000(bytes, max_pixels)?;
+    catch_unwind(AssertUnwindSafe(|| {
+        let image =
+            Image::new(bytes, &DecodeSettings::default()).map_err(|_| Jpeg2000CodecError::DecodeFailed)?;
+        let colour = match image.color_space() {
+            ColorSpace::Gray => Jpeg2000Colour::Gray,
+            ColorSpace::RGB => Jpeg2000Colour::Srgb,
+            ColorSpace::Icc { profile, .. } => Jpeg2000Colour::Icc(profile.clone()),
+            ColorSpace::Unknown { .. } => Jpeg2000Colour::Unspecified,
+            ColorSpace::CMYK => return Err(Jpeg2000CodecError::UnsupportedComponents),
+        };
+        let mut context = DecoderContext::default();
+        let decoded = image
+            .decode(&mut context)
+            .map_err(|_| Jpeg2000CodecError::DecodeFailed)?;
+        let components = decoded.components();
+        let pixels = usize::try_from(u64::from(metadata.width) * u64::from(metadata.height))
+            .map_err(|_| Jpeg2000CodecError::InvalidDecodedBuffer)?;
+        let channels =
+            u8::try_from(components.len()).map_err(|_| Jpeg2000CodecError::UnsupportedComponents)?;
+        if !(1..=4).contains(&channels)
+            || components.iter().any(|component| {
+                component.samples().len() != pixels || !(1..=16).contains(&component.bit_depth())
+            })
+        {
+            return Err(Jpeg2000CodecError::UnsupportedComponents);
+        }
+        let scales: Vec<f32> = components
+            .iter()
+            .map(|component| 1.0 / f32::from(u16::MAX >> (16 - component.bit_depth())))
+            .collect();
+        let mut samples = Vec::with_capacity(pixels * components.len());
+        for index in 0..pixels {
+            for (component, scale) in components.iter().zip(&scales) {
+                samples.push(component.samples()[index] * scale);
+            }
+        }
+        Ok(DecodedJpeg2000Samples {
+            metadata,
+            width: metadata.width,
+            height: metadata.height,
+            channels,
+            samples,
+            colour,
+        })
+    }))
+    .map_err(|_| Jpeg2000CodecError::DecoderPanicked)?
 }
 
 fn decode_samples(
@@ -232,14 +320,17 @@ mod tests {
     use base64::Engine as _;
 
     use super::{
-        Jpeg2000CodecError, Jpeg2000Format, MAX_JPEG2000_PREVIEW_EDGE, MAX_JPEG2000_SOURCE_BYTES,
-        decode_jpeg2000_image, decode_jpeg2000_preview, fit_within_edge, inspect_jpeg2000,
+        Jpeg2000CodecError, Jpeg2000Colour, Jpeg2000Format, MAX_JPEG2000_PREVIEW_EDGE,
+        MAX_JPEG2000_SOURCE_BYTES, decode_jpeg2000_image, decode_jpeg2000_preview, decode_jpeg2000_samples,
+        fit_within_edge, inspect_jpeg2000,
     };
 
     const JP2_FIXTURE_BASE64: &str =
         include_str!("../../../tests/fixtures/openjpeg-lossless-rgba-32x32.jp2.b64");
     const J2K_FIXTURE_BASE64: &str =
         include_str!("../../../tests/fixtures/openjpeg-lossy-rgb-512x384.j2k.b64");
+    const JP2_16_BIT_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/openjpeg-lossless-rgb16-64x4.jp2.b64");
     const JP2_SOURCE_PNG: &[u8] = include_bytes!("../../../apps/desktop/src-tauri/icons/32x32.png");
 
     fn decode_fixture(encoded: &str) -> Result<Vec<u8>, base64::DecodeError> {
@@ -326,6 +417,51 @@ mod tests {
             decode_jpeg2000_image(b"not a codestream", u64::MAX),
             Err(Jpeg2000CodecError::InvalidContainer)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn full_precision_samples_keep_sixteen_bits() -> Result<(), Box<dyn std::error::Error>> {
+        let jp2 = decode_fixture(JP2_16_BIT_FIXTURE_BASE64)?;
+        let decoded = decode_jpeg2000_samples(&jp2, u64::MAX)?;
+        assert_eq!((decoded.width, decoded.height, decoded.channels), (64, 4, 3));
+        assert_eq!(decoded.metadata.bit_depth, 16);
+        assert_eq!(decoded.colour, Jpeg2000Colour::Srgb);
+        // The generator's ramp, recovered exactly from the lossless codestream.
+        for (index, pixel) in decoded.samples.chunks_exact(3).enumerate() {
+            let (x, y) = (u32::try_from(index % 64)?, u32::try_from(index / 64)?);
+            let expected = [20_000 + x * 5 + y * 1_000, 40_000 - x * 3, 1_000 * y + x];
+            for (sample, code) in pixel.iter().zip(expected) {
+                let restored = (sample * f32::from(u16::MAX)).round();
+                assert!(
+                    (restored - f32::from(u16::try_from(code)?)).abs() < 0.5,
+                    "pixel {x},{y}"
+                );
+            }
+        }
+        // 8 bits would merge the red ramp's 5-code steps; 16 bits keep all 64 levels of the first row.
+        let reds: std::collections::BTreeSet<u32> = decoded
+            .samples
+            .chunks_exact(3)
+            .take(64)
+            .map(|p| p[0].to_bits())
+            .collect();
+        assert_eq!(reds.len(), 64);
+
+        let alpha = decode_jpeg2000_samples(&decode_fixture(JP2_FIXTURE_BASE64)?, 1_024)?;
+        assert_eq!(alpha.channels, 4);
+        let source = image::load_from_memory(JP2_SOURCE_PNG)?.to_rgba8().into_raw();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the samples are in [0, 1], so the rounded code fits in u8"
+        )]
+        let as_bytes: Vec<u8> = alpha.samples.iter().map(|v| (v * 255.0).round() as u8).collect();
+        assert_eq!(as_bytes, source, "8-bit sources round-trip exactly");
+        assert_eq!(
+            decode_jpeg2000_samples(b"not a codestream", u64::MAX),
+            Err(Jpeg2000CodecError::InvalidContainer)
+        );
         Ok(())
     }
 }

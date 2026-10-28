@@ -3,6 +3,7 @@
 
 use std::io::Cursor;
 
+use atlas_jpeg2000_codec::Jpeg2000Colour;
 use color_management::{Declaration, FormatDefault, resolve};
 use decoded_image::SourceEncoding;
 use exr::meta::attribute::SampleType as ExrSampleType;
@@ -135,6 +136,39 @@ pub fn exr(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
     let resolved = resolve(declaration);
     let bits = if all_half { 16 } else { 32 };
     let encoding = SourceEncoding::new("openexr", bits, true, resolved.signal(), None)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation: Orientation::NoTransforms,
+        },
+    ))
+}
+
+/// JPEG 2000 at full resolution and full precision, with its `colr` box.
+pub fn jpeg2000(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let decoded = atlas_jpeg2000_codec::decode_jpeg2000_samples(bytes, limits.max_pixels)?;
+    let raster = Raster::new(
+        decoded.width,
+        decoded.height,
+        usize::from(decoded.channels),
+        Samples::F32(decoded.samples),
+    )?;
+    // Enumerated greyscale is sRGB-encoded grey in JP2 (ISO/IEC 15444-1 I.5.3.3), replicated to RGB.
+    let declaration = match &decoded.colour {
+        Jpeg2000Colour::Srgb | Jpeg2000Colour::Gray => Declaration::NamedSrgb,
+        Jpeg2000Colour::Icc(profile) => Declaration::Icc(profile),
+        Jpeg2000Colour::Unspecified => Declaration::Absent(FormatDefault::Srgb),
+    };
+    let resolved = resolve(declaration);
+    let encoding = SourceEncoding::new(
+        "jpeg2000",
+        decoded.metadata.bit_depth,
+        false,
+        resolved.signal(),
+        None,
+    )?;
     Ok((
         raster,
         Source {

@@ -351,3 +351,48 @@ fn limits_and_unsupported_formats_are_refused() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn sixteen_bit_jpeg2000_keeps_its_precision() -> TestResult {
+    use base64::Engine as _;
+    let encoded = include_str!("../../../tests/fixtures/openjpeg-lossless-rgb16-64x4.jp2.b64");
+    let bytes =
+        base64::engine::general_purpose::STANDARD.decode(encoded.split_whitespace().collect::<String>())?;
+    assert_eq!(detect(&bytes)?, Format::Jpeg2000);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!((image.width(), image.height()), (64, 4));
+    assert_eq!(image.source().codec(), "jpeg2000");
+    assert_eq!(image.source().bits_per_sample(), 16);
+    assert_eq!(*image.source().signal(), ColorSignal::NamedSrgb);
+    let to_working = conversion(Primaries::Srgb, Primaries::Rec2020);
+    for (x, y) in [(0, 0), (31, 2), (63, 3)] {
+        let codes = [20_000 + x * 5 + y * 1_000, 40_000 - x * 3, 1_000 * y + x];
+        let linear = codes.map(|code| srgb_eotf(f64::from(code) / f64::from(u16::MAX)));
+        assert!(
+            close3(pixel(&image, x, y)?, mul_vec(&to_working, linear), 1e-3),
+            "{x},{y}"
+        );
+    }
+    // Every pixel of the 16-bit ramp lands where f16 rounding of the exact value puts it: nothing is lost to an
+    // intermediate 8-bit step.
+    let expected = |x: u32, y: u32| {
+        let codes = [20_000 + x * 5 + y * 1_000, 40_000 - x * 3, 1_000 * y + x];
+        mul_vec(
+            &to_working,
+            codes.map(|code| srgb_eotf(f64::from(code) / f64::from(u16::MAX))),
+        )
+    };
+    for y in 0..4 {
+        for x in 0..64 {
+            let decoded = pixel(&image, x, y)?;
+            for (channel, exact) in decoded.iter().zip(expected(x, y)) {
+                let rounded = f16::from_f64(exact).to_f32();
+                assert!(
+                    (channel - rounded).abs() <= rounded.abs() * 2e-3,
+                    "{x},{y}: {channel} vs {rounded}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 atlas-color-core = { path = "../color-core" }
+atlas-jpeg2000-codec.workspace = true
 exr = "1.74.2"
 half.workspace = true
 image.workspace = true
@@ -25,4 +26,5 @@ png = "0.18.1"
 thiserror.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 moxcms = "0.8.1"

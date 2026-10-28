@@ -5126,11 +5126,13 @@ name = "infinite-viewer-media-decode"
 version = "0.0.1"
 dependencies = [
  "atlas-color-core",
+ "base64 0.22.1",
  "exr",
  "half",
  "image",
  "infinite-viewer-color-management",
  "infinite-viewer-decoded-image",
+ "infinite-viewer-jpeg2000-codec",
  "moxcms",
  "png 0.18.1",
  "thiserror 2.0.20",
