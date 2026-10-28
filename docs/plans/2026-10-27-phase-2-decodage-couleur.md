@@ -244,15 +244,41 @@ pas touché ; P2.4 le branchera sur ce crate.
 - **Corrigé :** une photo SDR convertie par son profil ICC dépassait 1,0 d'un cheveu (1,0006) et passait pour du
   HDR. Un pic à moins d'un pas f16 du blanc reste SDR ; un test de régression couvre le cas.
 
-**Mesuré en passant, à traiter avant P2.4 :** un JPEG de 12,5 MP prend 2,7 à 3,9 s sur le chemin v2 en release.
-La conversion pixel par pixel en f64 en est la cause. Il faut des tables par canal pour les sources entières, une
-conversion matricielle en f32 et un traitement par bandes en parallèle, avant que le worker n'utilise ce chemin.
+#### Vitesse de conversion, faite le 28 octobre 2026
+
+La conversion pixel par pixel en f64 coûtait environ une seconde par image de 24 MP. Les corrections :
+
+- **`WorkingConversion::prepare` :** la conversion reçoit chaque rangée dans son type d'échantillon natif ;
+- **sources entières :** une table par canal (256 ou 65 536 entrées, calculées avec la référence f64), puis la
+  matrice en f32 ;
+- **sources flottantes :** la courbe est évaluée par échantillon, et sautée quand elle est linéaire ;
+- **HLG :** il garde la référence f64 par pixel, car son OOTF dépend de la luminance ;
+- **profils à LUT :** un appel `moxcms` par rangée ;
+- **parallélisme :** `media-decode` convertit des bandes de rangées en parallèle (`std::thread::scope`, jusqu'à 16
+  fils, un seul sous 256 000 pixels).
+
+Des tests maintiennent le chemin préparé à moins de 2·10⁻⁶ relatif de la référence. Ils couvrent chaque
+conversion, chaque type d'échantillon et chaque disposition de canaux.
+
+Mesure de bout en bout (`python3 scripts/v2-decode-conformance.py --bench`) : `decode_working`, 24 MP, 7
+échantillons par cas, build release, Mac mini M4 à 10 cœurs. La machine était chargée par d'autres projets, avec une
+moyenne de charge de 10,7 avant et de 29 après ; le gain est donc plutôt sous-estimé.
+
+| Source 24 MP                | Avant (`c533fcc`), p50 / p95 / max | Après (`cdb0158`), p50 / p95 / max | Gain p50 |
+| --------------------------- | ---------------------------------- | ---------------------------------- | -------- |
+| PNG 8 bits, chunk sRGB      | 1081 / 1146 / 1163 ms              | 212 / 274 / 283 ms                 | × 5,1    |
+| PNG 16 bits, ICC Display P3 | 937 / 971 / 977 ms                 | 130 / 156 / 159 ms                 | × 7,2    |
+| PNG 16 bits, PQ par cICP    | 1821 / 2293 / 2365 ms              | 144 / 162 / 163 ms                 | × 12,7   |
+| TIFF flottant, sans profil  | 419 / 447 / 451 ms                 | 74 / 115 / 117 ms                  | × 5,6    |
+| JPEG 8 bits, sans profil    | 1045 / 1223 / 1227 ms              | 195 / 222 / 224 ms                 | × 5,3    |
+
+Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les rapports bruts sont sous
+`artifacts/v2/bench/` (`decode-before.json`, `decode-after.json`). P2.6 y ajoutera le 100 MP et la mémoire de pointe.
 
 **Reste pour P2.2 :**
 
 - AVIF (D10) et JPEG XL (D11) ;
 - les correctifs de robustesse ci-dessus ;
-- la vitesse de conversion, ci-dessus ;
 - la mesure du temps de décodage à 24 et 100 MP, en P2.6.
 
 ### P2.3 Gain maps — 3 j
