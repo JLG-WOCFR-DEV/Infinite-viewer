@@ -1,6 +1,6 @@
 # Phase 2 : décodage et couleur HDR
 
-Date : 27 octobre 2026. Brouillon à relire ; seul P2.0 est fait. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
+Date : 27 octobre 2026. Brouillon à relire ; P2.0 et P2.1 sont faits. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
 et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). L'ordre est « macOS d'abord ».
 
 ## 1. Objectif et sortie
@@ -119,6 +119,41 @@ demandée. Les octets de l'aperçu ne changent pas. Les tests de régression son
 5. Tests ΔE2000 sur les fixtures de P2.0, et parité avec le spike de fidélité.
 
 **Fin :** `color-core` sait passer de chaque signal déclaré vers l'espace de travail, et ses tests passent.
+
+#### Fait le 28 octobre 2026
+
+Le calcul est dans `color-core`, sans dépendance nouvelle. La lecture des profils est dans un nouveau crate v2,
+`color-management`, qui seul dépend de `moxcms`.
+
+- **`color-core` :**
+  - `adaptation` : Bradford et RGB vers XYZ pour des chromaticités quelconques ;
+  - `tone_curve` : courbes ICC `curv` et `para`, types 0 à 4, prolongées hors de [0, 1] ;
+  - `working` : `SignalColor` (CICP, sRGB nommé, chromaticités) et `MatrixShaper` (profils RGB et gris).
+
+  Tout est en f64 et sans écrêtage. Les fonctions du V1 ne changent pas.
+
+- **`color-management` :** `resolve(Declaration)` renvoie la conversion et le `ColorSignal`. Il ne refuse rien :
+  une déclaration inutilisable donne sRGB, noté `AssumedColor`. L'ordre de priorité d'un profil ICC suit ICC.1 :
+  - son tag `cicp` d'abord, ce qui couvre les profils PQ et HLG ;
+  - ses tables `A2B`, converties par `moxcms` en f32 vers Rec.2020 linéaire ;
+  - ses tags matrix-shaper ou gris.
+
+  « Non spécifié » (code 2) vaut sRGB pour cette composante seulement.
+
+- **Contrat `decoded-image` :** `ColorSignal` gagne deux variantes, `NamedSrgb` (chunk PNG `sRGB`, EXIF) et
+  `Chromaticities` (`OpenEXR`). L'ajout est seulement additif.
+- **Harnais :** la ligne `v2-color` convertit les échantillons pleine précision à partir des déclarations du
+  fichier, sans ce que sait le générateur. Elle remplit le critère 3 sur les 8 fixtures :
+  - ΔE2000 au plus 0,026, venant des colorants ICC en s15Fixed16 ;
+  - erreur de luminance au plus 10⁻⁴ ;
+  - tous les niveaux du dégradé conservés.
+
+  Un test le garantit. Le spike de fidélité mesurait ΔE ≤ 0,69 après quantification ; ces conversions sont plus
+  précises, et la quantification f16 arrive avec P2.2.
+
+- **Limite connue :** `moxcms` 0.8.1 précalcule la chaîne `A2B` sur une grille de 33 points. Sur un profil à
+  LUT, l'écart va jusqu'à ΔE2000 0,66 près du noir : c'est sous le critère, mais pas exact. Si le corpus réel
+  montre des profils à LUT, un évaluateur `A2B` propre à `color-core` réglerait cela.
 
 ### P2.2 Étage de sortie f16 des codecs — 6 j
 

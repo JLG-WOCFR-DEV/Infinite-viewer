@@ -59,6 +59,38 @@ pub enum AssumedColor {
     UnusableIcc,
 }
 
+/// Red, green, blue and white xy chromaticities as the file stores them, such as an `OpenEXR` `chromaticities`
+/// attribute. They are kept as f32 bit patterns so the signal stays `Eq` and `Hash`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Chromaticities {
+    bits: [[u32; 2]; 4],
+}
+
+impl Chromaticities {
+    /// Keeps `xy` (red, green, blue, white).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContractError::NotFinite`] for a non-finite coordinate, and [`ContractError::NotPositive`] for a
+    /// y that is not positive.
+    pub fn new(xy: [[f32; 2]; 4]) -> Result<Self, ContractError> {
+        for [x, y] in xy {
+            finite("chromaticity x", f64::from(x))?;
+            positive_finite("chromaticity y", f64::from(y))?;
+        }
+        // Adding 0.0 turns -0.0 into 0.0, so equal values have one bit pattern.
+        Ok(Self {
+            bits: xy.map(|pair| pair.map(|v| (v + 0.0).to_bits())),
+        })
+    }
+
+    /// Red, green, blue and white xy.
+    #[must_use]
+    pub fn xy(&self) -> [[f32; 2]; 4] {
+        self.bits.map(|pair| pair.map(f32::from_bits))
+    }
+}
+
 /// How colour was signalled in the source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorSignal {
@@ -71,6 +103,10 @@ pub enum ColorSignal {
     },
     /// An embedded ICC profile.
     Icc(IccSummary),
+    /// The file names sRGB without carrying a profile: a PNG `sRGB` chunk, EXIF colour space 1.
+    NamedSrgb,
+    /// Primaries given as chromaticities, for linear samples: an `OpenEXR` `chromaticities` attribute.
+    Chromaticities(Chromaticities),
     /// Nothing usable was signalled; the decoder applied a default.
     Assumed(AssumedColor),
 }
@@ -81,7 +117,7 @@ impl ColorSignal {
     pub const fn cicp_primaries(&self) -> Option<Primaries> {
         match self {
             Self::Cicp { primaries, .. } => Primaries::from_cicp(*primaries),
-            Self::Icc(_) | Self::Assumed(_) => None,
+            Self::Icc(_) | Self::NamedSrgb | Self::Chromaticities(_) | Self::Assumed(_) => None,
         }
     }
 
@@ -90,7 +126,7 @@ impl ColorSignal {
     pub const fn cicp_transfer(&self) -> Option<SignalTransfer> {
         match self {
             Self::Cicp { transfer, .. } => SignalTransfer::from_cicp(*transfer),
-            Self::Icc(_) | Self::Assumed(_) => None,
+            Self::Icc(_) | Self::NamedSrgb | Self::Chromaticities(_) | Self::Assumed(_) => None,
         }
     }
 }

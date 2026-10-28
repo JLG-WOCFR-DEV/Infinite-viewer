@@ -15,6 +15,7 @@ members = [
   "crates/cache-store",
   "crates/capture-core",
   "crates/color-core",
+  "crates/color-management",
   "crates/catalog-store",
   "crates/decoded-image",
   "crates/delivery-core",
@@ -62,7 +63,7 @@ members = [
 # providers, secret storage and the three labs stay members and are proved by the `quality`/`full`
 # local profiles, which name them explicitly, and by `npm run cargo:check:deferred`. The v2 members
 # (`apps/viewer-gpui`, `crates/ui-kit`, `crates/viewport-surface`, `crates/decoded-image`,
-# `crates/v2-conformance`, ADR 0035) are not default members either: V1 commands never compile GPUI. Use the `cargo v2-*` aliases.
+# `crates/color-management`, `crates/v2-conformance`, ADR 0035) are not default members either: V1 commands never compile GPUI. Use the `cargo v2-*` aliases.
 default-members = [
   "apps/desktop/src-tauri",
   "crates/accessibility-bridge",

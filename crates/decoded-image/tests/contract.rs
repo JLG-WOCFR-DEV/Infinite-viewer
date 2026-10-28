@@ -6,8 +6,8 @@ use atlas_color_core::primaries::Primaries;
 use atlas_color_core::transfer::SignalTransfer;
 use atlas_color_core::{ColorDescription, ColorPrimaries, DynamicRange, TransferFunction};
 use decoded_image::{
-    AssumedColor, ColorSignal, ContractError, DecodedImage, GainMap, GainMapChannel, GainMapMetadata,
-    IccSummary, REFERENCE_WHITE_NITS, SourceEncoding, f16,
+    AssumedColor, Chromaticities, ColorSignal, ContractError, DecodedImage, GainMap, GainMapChannel,
+    GainMapMetadata, IccSummary, REFERENCE_WHITE_NITS, SourceEncoding, f16,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -194,6 +194,37 @@ fn cicp_signal_maps_through_color_core() -> TestResult {
     assert_eq!(unsupported.cicp_transfer(), None);
     let assumed = ColorSignal::Assumed(AssumedColor::LinearRec709Default);
     assert_eq!(assumed.cicp_primaries(), None);
+    Ok(())
+}
+
+#[test]
+fn chromaticities_keep_the_stored_values_and_refuse_invalid_ones() -> TestResult {
+    let p3 = [[0.68, 0.32], [0.265, 0.69], [0.15, 0.06], [0.3127, 0.329]];
+    let signal = ColorSignal::Chromaticities(Chromaticities::new(p3)?);
+    let ColorSignal::Chromaticities(stored) = signal else {
+        return Err("not chromaticities".into());
+    };
+    assert_eq!(stored.xy(), p3);
+    assert_eq!(signal.cicp_primaries(), None);
+    assert_eq!(ColorSignal::NamedSrgb.cicp_transfer(), None);
+    // -0.0 and 0.0 are one value.
+    let mut zero = p3;
+    zero[2][0] = 0.0;
+    let mut negative_zero = p3;
+    negative_zero[2][0] = -0.0;
+    assert_eq!(Chromaticities::new(zero)?, Chromaticities::new(negative_zero)?);
+    let mut flat = p3;
+    flat[1][1] = 0.0;
+    assert!(matches!(
+        Chromaticities::new(flat),
+        Err(ContractError::NotPositive { .. })
+    ));
+    let mut nan = p3;
+    nan[0][0] = f32::NAN;
+    assert!(matches!(
+        Chromaticities::new(nan),
+        Err(ContractError::NotFinite { .. })
+    ));
     Ok(())
 }
 

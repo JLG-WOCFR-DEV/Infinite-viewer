@@ -6,9 +6,9 @@ test-doc = "test --all-features --doc"
 bench-smoke = "run -p atlas-bench --release -- --profile smoke --gate"
 bench-ci = "run -p atlas-bench --release -- --profile ci --gate"
 # v2 members (ADR 0035), outside default-members. Run them through `portly temp`.
-v2-check = "check --all-targets --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-v2-conformance"
-v2-clippy = "clippy --all-targets --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-v2-conformance -- -D warnings"
-v2-test = "test --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-v2-conformance"
+v2-check = "check --all-targets --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-color-management -p infinite-viewer-v2-conformance"
+v2-clippy = "clippy --all-targets --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-color-management -p infinite-viewer-v2-conformance -- -D warnings"
+v2-test = "test --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-color-management -p infinite-viewer-v2-conformance"
 v2-build = "build --release -p infinite-viewer-gpui"
 
 [env]

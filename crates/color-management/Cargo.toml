@@ -1,0 +1,21 @@
+[package]
+name = "infinite-viewer-color-management"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 colour management: declared source colour (CICP, ICC, named sRGB, chromaticities) to the working space (phase 2, P2.1)."
+
+[lib]
+name = "color_management"
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-color-core = { path = "../color-core" }
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+moxcms = "0.8.1"
+thiserror.workspace = true

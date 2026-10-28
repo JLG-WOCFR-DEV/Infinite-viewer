@@ -15,7 +15,7 @@ mod error;
 mod gain_map;
 mod image;
 
-pub use encoding::{AssumedColor, ColorSignal, IccSummary, SourceEncoding};
+pub use encoding::{AssumedColor, Chromaticities, ColorSignal, IccSummary, SourceEncoding};
 pub use error::ContractError;
 pub use gain_map::{GainMap, GainMapChannel, GainMapMetadata};
 pub use half::f16;

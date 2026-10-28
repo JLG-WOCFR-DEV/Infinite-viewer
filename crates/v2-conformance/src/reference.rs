@@ -7,7 +7,7 @@
 use std::io::Cursor;
 
 use atlas_color_core::matrix::{Rgb, mul_vec};
-use exr::prelude::{ReadChannels, ReadLayers, read};
+use exr::prelude::{ReadChannels, ReadLayers};
 use moxcms::ColorProfile;
 use serde::Serialize;
 use tiff::decoder::{Decoder as TiffDecoder, DecodingResult};
@@ -28,17 +28,36 @@ pub struct Declared {
     pub exr_chromaticities: Option<[[f32; 2]; 4]>,
 }
 
-/// Stored samples as f64 signals, and the declarations found.
+/// What the reader found in a fixture's bytes.
+#[derive(Debug, Clone)]
+pub struct SourceRead {
+    /// Stored samples as f64 signals.
+    pub signals: Vec<Rgb>,
+    pub declared: Declared,
+    /// The embedded ICC profile, when there is one.
+    pub icc_profile: Option<Vec<u8>>,
+}
+
+/// Reads a fixture's samples and declarations.
 ///
 /// # Errors
 ///
 /// Returns an error when the bytes cannot be decoded or hold an unexpected sample layout.
-pub fn read_signals(fixture: &Fixture) -> Result<(Vec<Rgb>, Declared), FixtureError> {
+pub fn read(fixture: &Fixture) -> Result<SourceRead, FixtureError> {
     match fixture.container {
         Container::Png => read_png(&fixture.bytes),
         Container::Tiff => read_tiff(&fixture.bytes),
         Container::Exr => read_exr(&fixture.bytes),
     }
+}
+
+/// Stored samples as f64 signals, and the declarations found.
+///
+/// # Errors
+///
+/// Same as [`read`].
+pub fn read_signals(fixture: &Fixture) -> Result<(Vec<Rgb>, Declared), FixtureError> {
+    read(fixture).map(|read| (read.signals, read.declared))
 }
 
 /// The fixture decoded to the working space at full precision.
@@ -70,7 +89,7 @@ fn parse_icc(bytes: &[u8]) -> Result<usize, FixtureError> {
     Ok(bytes.len())
 }
 
-fn read_png(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
+fn read_png(bytes: &[u8]) -> Result<SourceRead, FixtureError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::IDENTITY);
     let mut reader = decoder.read_info()?;
@@ -89,10 +108,11 @@ fn read_png(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
             u8::from(c.is_video_full_range_image),
         ]
     });
+    let icc_profile = info.icc_profile.as_deref().map(<[u8]>::to_vec);
     let declared = Declared {
         srgb_chunk: info.srgb.is_some(),
         cicp,
-        icc_bytes: info.icc_profile.as_deref().map(parse_icc).transpose()?,
+        icc_bytes: icc_profile.as_deref().map(parse_icc).transpose()?,
         exr_chromaticities: None,
     };
     let signals = match frame.bit_depth {
@@ -104,10 +124,14 @@ fn read_png(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
         ),
         other => return Err(FixtureError::Unsupported(format!("PNG bit depth {other:?}"))),
     };
-    Ok((signals, declared))
+    Ok(SourceRead {
+        signals,
+        declared,
+        icc_profile,
+    })
 }
 
-fn read_tiff(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
+fn read_tiff(bytes: &[u8]) -> Result<SourceRead, FixtureError> {
     let mut decoder = TiffDecoder::new(Cursor::new(bytes))?;
     let icc: Vec<u8> = decoder.get_tag_u8_vec(Tag::IccProfile)?;
     let declared = Declared {
@@ -121,11 +145,15 @@ fn read_tiff(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
         DecodingResult::F32(values) => triples(values.into_iter().map(f64::from)),
         _ => return Err(FixtureError::Unsupported("TIFF sample type".to_owned())),
     };
-    Ok((signals, declared))
+    Ok(SourceRead {
+        signals,
+        declared,
+        icc_profile: Some(icc),
+    })
 }
 
-fn read_exr(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
-    let image = read()
+fn read_exr(bytes: &[u8]) -> Result<SourceRead, FixtureError> {
+    let image = exr::prelude::read()
         .no_deep_data()
         .largest_resolution_level()
         .rgb_channels(
@@ -149,5 +177,9 @@ fn read_exr(bytes: &[u8]) -> Result<(Vec<Rgb>, Declared), FixtureError> {
         exr_chromaticities,
         ..Declared::default()
     };
-    Ok((image.layer_data.channel_data.pixels.1, declared))
+    Ok(SourceRead {
+        signals: image.layer_data.channel_data.pixels.1,
+        declared,
+        icc_profile: None,
+    })
 }

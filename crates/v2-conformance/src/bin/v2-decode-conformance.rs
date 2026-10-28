@@ -35,10 +35,15 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Passes = BTreeMap<&'static str, (usize, usize)>;
 
 const REPORT_SCHEMA: &str = "infinite-viewer/v2/decode-conformance@1";
-const DECODERS: [(&str, &str); 2] = [
+const DECODERS: [(&str, &str); 3] = [
     (
         "reference",
         "Full-precision read of the fixture samples with the generator's own knowledge; must be exact.",
+    ),
+    (
+        "v2-color",
+        "P2.1 colour management: the full-precision samples converted from the file's own declarations (cICP, \
+         ICC, sRGB chunk, OpenEXR chromaticities) by color-management. Codecs come with P2.2.",
     ),
     (
         "v1-8bit",
@@ -196,9 +201,15 @@ fn fixture_reports() -> Result<(Vec<Value>, Passes)> {
             start,
         );
         let start = Instant::now();
+        let v2_color = fixture_result(
+            &fixture,
+            v2_conformance::color_managed::decode(&fixture).map_err(|e| e.to_string()),
+            start,
+        );
+        let start = Instant::now();
         let v1 = v1_decode(&path).map(|image| rgba8_to_working(&image));
         let v1 = fixture_result(&fixture, v1.map_err(|e| sanitise(&e, &[directory.path()])), start);
-        let results = json!({ "reference": reference, "v1-8bit": v1 });
+        let results = json!({ "reference": reference, "v2-color": v2_color, "v1-8bit": v1 });
         for (decoder, _) in DECODERS {
             let measure = &results[decoder]["measure"];
             let meets_criteria = measure["passesDeltaE2000"] == json!(true)

@@ -3,11 +3,14 @@ use thiserror::Error;
 
 // f64 reference colour math for the v2 working space (ADR 0035): linear Rec.2020, 1.0 = 203 cd/m². Ported from
 // the phase 0 fidelity spike. The V1 types and functions below are unchanged.
+pub mod adaptation;
 pub mod eetf;
 pub mod lab;
 pub mod matrix;
 pub mod primaries;
+pub mod tone_curve;
 pub mod transfer;
+pub mod working;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

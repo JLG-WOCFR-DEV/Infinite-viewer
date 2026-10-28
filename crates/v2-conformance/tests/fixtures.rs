@@ -4,6 +4,8 @@ use std::error::Error;
 
 use atlas_color_core::matrix::{Rgb, mul_vec};
 use atlas_color_core::primaries::Primaries;
+use decoded_image::ColorSignal;
+use v2_conformance::color_managed;
 use v2_conformance::reference::{self, Declared};
 use v2_conformance::{
     Container, Declaration, Fixture, FixtureError, IccProfile, SampleType, SourcePrimaries, WorkingImage,
@@ -84,6 +86,60 @@ fn the_reference_read_measures_no_error() -> TestResult {
         assert_eq!(result.gradient_levels, fixture.gradient_levels, "{}", fixture.id);
         assert!(result.passes_delta_e2000 && result.keeps_gradient_levels);
     }
+    Ok(())
+}
+
+#[test]
+fn color_management_meets_criterion_three_on_every_fixture() -> TestResult {
+    for fixture in fixtures::all()? {
+        let result = measure(&fixture, &color_managed::decode(&fixture)?)?;
+        // ICC colorants are s15Fixed16 and the profiles adapt through ICC's rounded D50, hence not exactly zero.
+        assert!(
+            result.max_delta_e2000 < 0.05,
+            "{}: ΔE {}",
+            fixture.id,
+            result.max_delta_e2000
+        );
+        assert!(
+            result.max_luminance_error.unwrap_or(0.0) < 1e-3,
+            "{}: {:?}",
+            fixture.id,
+            result.max_luminance_error
+        );
+        assert_eq!(result.gradient_levels, fixture.gradient_levels, "{}", fixture.id);
+        assert!(result.passes_delta_e2000 && result.passes_luminance != Some(false));
+    }
+    Ok(())
+}
+
+#[test]
+fn color_management_reads_each_declaration_kind() -> TestResult {
+    let signal = |id: &str| -> Result<ColorSignal, Box<dyn Error>> {
+        Ok(color_managed::resolved(&fixture(id)?)?.1.signal())
+    };
+    assert_eq!(signal("png16-srgb")?, ColorSignal::NamedSrgb);
+    assert!(matches!(
+        signal("png16-rec2020-pq-cicp")?,
+        ColorSignal::Cicp {
+            primaries: 9,
+            transfer: 16,
+            ..
+        }
+    ));
+    for id in [
+        "png16-display-p3-icc",
+        "tiff16-prophoto-icc",
+        "tiff32f-linear-srgb-icc",
+    ] {
+        let ColorSignal::Icc(summary) = signal(id)? else {
+            return Err(format!("{id} is not read as ICC").into());
+        };
+        assert!(summary.matrix_shaper(), "{id}");
+    }
+    assert!(matches!(
+        signal("exr16f-display-p3")?,
+        ColorSignal::Chromaticities(_)
+    ));
     Ok(())
 }
 

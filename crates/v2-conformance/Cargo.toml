@@ -20,6 +20,7 @@ workspace = true
 
 [dependencies]
 atlas-color-core = { path = "../color-core" }
+infinite-viewer-color-management = { path = "../color-management" }
 atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
 atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
 exr = "1.74.2"
@@ -32,3 +33,6 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tiff = "0.11.3"
+
+[dev-dependencies]
+infinite-viewer-decoded-image = { path = "../decoded-image" }
