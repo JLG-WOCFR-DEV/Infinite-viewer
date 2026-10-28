@@ -12,7 +12,9 @@ use decoded_image::{AssumedColor, ColorSignal, DecodedImage, f16};
 use exr::prelude::{Encoding, Image, Layer, LayerAttributes, SpecificChannels, Vec2, WritableImage};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageEncoder, ImageFormat, Rgba32FImage};
-use media_decode::{DecodeError, Deferred, Format, Limits, decode_working, detect, orient};
+use media_decode::{
+    DecodeError, Deferred, Format, Limits, decode_working, decode_working_named, detect, detect_named, orient,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -458,5 +460,77 @@ fn sixteen_bit_psd_keeps_its_precision_and_its_profile() -> TestResult {
         [1.0, 0.0, 0.0],
     );
     assert!(close3(pixel(&image, 0, 0)?, expected, 2e-3));
+    Ok(())
+}
+
+fn fixture(encoded: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    use base64::Engine as _;
+    Ok(base64::engine::general_purpose::STANDARD.decode(encoded.split_whitespace().collect::<String>())?)
+}
+
+/// The working value of an 8-bit sRGB pixel: what an 8-bit source holds, with no precision added.
+fn srgb8_working(rgb: [u8; 3]) -> Rgb {
+    mul_vec(
+        &conversion(Primaries::Srgb, Primaries::Rec2020),
+        rgb.map(|v| srgb_eotf(f64::from(v) / 255.0)),
+    )
+}
+
+#[test]
+fn raw_files_decode_their_largest_embedded_jpeg_like_v1() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/dng-embedded-preview-32x32.dng.b64"
+    ))?;
+    assert_eq!(
+        detect_named(&bytes, Some("DNG"))?,
+        Format::Raw(atlas_raw_preview_codec::RawFormat::Dng)
+    );
+    let image = decode_working_named(&bytes, Some("dng"), Limits::default())?;
+    assert_eq!(image.source().codec(), "raw-preview");
+    assert_eq!(image.source().bits_per_sample(), 8);
+    let v1 = atlas_raw_preview_codec::decode_raw_preview(
+        &bytes,
+        atlas_raw_preview_codec::RawFormat::Dng,
+        32,
+        u64::MAX,
+    )?;
+    assert_eq!((image.width(), image.height()), (v1.width, v1.height));
+    // The same 8-bit samples as the V1 preview, widened to the working space.
+    for (index, rgba) in v1.rgba.chunks_exact(4).enumerate() {
+        let (x, y) = (u32::try_from(index)? % v1.width, u32::try_from(index)? / v1.width);
+        assert!(
+            close3(
+                pixel(&image, x, y)?,
+                srgb8_working([rgba[0], rgba[1], rgba[2]]),
+                2e-3
+            ),
+            "{x},{y}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn svg_renders_at_its_intrinsic_size_in_srgb() -> TestResult {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="5"><rect width="5" height="5" fill="#ff0000"/></svg>"##;
+    assert_eq!(detect(svg)?, Format::Svg);
+    let image = decode_working(svg, Limits::default())?;
+    assert_eq!((image.width(), image.height()), (10, 5));
+    assert_eq!(image.source().codec(), "svg");
+    assert_eq!(
+        *image.source().signal(),
+        ColorSignal::Assumed(AssumedColor::SrgbDefault)
+    );
+    assert!(close3(pixel(&image, 2, 2)?, srgb8_working([255, 0, 0]), 2e-3));
+    assert!(
+        pixel(&image, 8, 2)?[3].abs() < 1e-3,
+        "transparent outside the rectangle"
+    );
+
+    let svgz = fixture(include_str!("../../../tests/fixtures/svgz-red-40x20.svgz.b64"))?;
+    assert_eq!(detect_named(&svgz, Some("svgz"))?, Format::Svgz);
+    let image = decode_working_named(&svgz, Some("svgz"), Limits::default())?;
+    assert_eq!((image.width(), image.height()), (40, 20));
+    assert_eq!(image.source().codec(), "svgz");
     Ok(())
 }

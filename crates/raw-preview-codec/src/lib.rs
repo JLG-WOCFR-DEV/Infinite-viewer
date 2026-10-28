@@ -179,6 +179,25 @@ pub fn extract_raw_embedded_preview(
     decode_selected_jpeg(bytes, selected, largest, max_edge)
 }
 
+/// The largest embedded JPEG preview, from its start of image to the end of the source.
+///
+/// For decoders that read the JPEG themselves: the v2 working-space path keeps its ICC profile and decodes it
+/// without the RGBA8 step.
+///
+/// # Errors
+///
+/// Returns the errors of [`inspect_raw_preview`].
+pub fn largest_embedded_jpeg(
+    bytes: &[u8],
+    format: RawFormat,
+    max_pixels: u64,
+) -> Result<(RawPreviewMetadata, &[u8]), RawPreviewError> {
+    validate_source(bytes, format)?;
+    let candidates = collect_jpeg_candidates(bytes, max_pixels.min(MAX_RAW_PREVIEW_PIXELS))?;
+    let largest = largest_jpeg(&candidates).ok_or(RawPreviewError::EmbeddedPreviewMissing)?;
+    Ok((jpeg_metadata(bytes, largest)?, &bytes[largest.offset..]))
+}
+
 fn validate_source(bytes: &[u8], format: RawFormat) -> Result<(), RawPreviewError> {
     validate_source_len(bytes.len())?;
     let matches_container = match format {
@@ -392,7 +411,7 @@ mod tests {
 
     use super::{
         MAX_RAW_SOURCE_BYTES, RawFormat, RawPreviewError, decode_raw_preview, extract_raw_embedded_preview,
-        inspect_raw_preview, validate_source_len,
+        inspect_raw_preview, largest_embedded_jpeg, validate_source_len,
     };
 
     fn jpeg(width: u32, height: u32, color: Rgb<u8>) -> Result<Vec<u8>, image::ImageError> {
@@ -439,6 +458,20 @@ mod tests {
         );
         assert_eq!(
             extract_raw_embedded_preview(&bytes, RawFormat::Dng, 10, 10_000),
+            Err(RawPreviewError::EmbeddedPreviewMissing)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_largest_embedded_jpeg_is_handed_over_undecoded() -> Result<(), Box<dyn std::error::Error>> {
+        let large = jpeg(40, 20, Rgb([255, 0, 0]))?;
+        let bytes = synthetic_dng(&[jpeg(8, 8, Rgb([0, 255, 0]))?, large.clone()]);
+        let (metadata, embedded) = largest_embedded_jpeg(&bytes, RawFormat::Dng, 10_000)?;
+        assert_eq!((metadata.width, metadata.height), (40, 20));
+        assert!(embedded.starts_with(&large));
+        assert_eq!(
+            largest_embedded_jpeg(b"II*\0\x08\0\0\0no preview", RawFormat::Dng, 10_000),
             Err(RawPreviewError::EmbeddedPreviewMissing)
         );
         Ok(())

@@ -362,7 +362,8 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
             Ok(bytes) if json!(sha256(&bytes)) != entry["sha256"] => row["status"] = json!("hash-mismatch"),
             Ok(bytes) => {
                 let start = Instant::now();
-                let v2 = media_decode::decode_working(&bytes, Limits::default());
+                let extension = Path::new(file).extension().and_then(|e| e.to_str());
+                let v2 = media_decode::decode_working_named(&bytes, extension, Limits::default());
                 let v2_ms = milliseconds(start);
                 row["v2"] = match v2 {
                     Ok(image) => {

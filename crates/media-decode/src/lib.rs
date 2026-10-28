@@ -6,13 +6,16 @@
 //! the v2 path beside it and changes none of the V1 output.
 //!
 //! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), JPEG 2000 (up to 16 bits per
-//! component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC profile), and the other formats the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP,
+//! component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC profile), the
+//! largest JPEG embedded in a RAW file and SVG at its intrinsic size (both 8-bit sources, widened without
+//! inventing precision), and the other formats the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP,
 //! ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL wait for decisions D10 and D11; HEIF goes
 //! through `ImageIO` in its own lot.
 
 mod raster;
 mod readers;
 
+use atlas_raw_preview_codec::RawFormat;
 use color_management::ConversionError;
 use decoded_image::{ContractError, DecodedImage};
 use image::ImageFormat;
@@ -59,6 +62,11 @@ pub enum Format {
     Jpeg2000,
     /// A PSD or PSB document's flattened composite.
     Psd,
+    /// A camera RAW file's largest embedded JPEG preview; the family comes from the file extension.
+    Raw(RawFormat),
+    Svg,
+    /// Gzip-compressed SVG.
+    Svgz,
     /// Another format of the `image` crate.
     Image(ImageFormat),
 }
@@ -94,12 +102,37 @@ pub enum DecodeError {
     #[error(transparent)]
     Psd(#[from] atlas_psd_codec::PsdCodecError),
     #[error(transparent)]
+    Raw(#[from] atlas_raw_preview_codec::RawPreviewError),
+    #[error("SVG: {0}")]
+    Svg(String),
+    #[error(transparent)]
     Conversion(#[from] ConversionError),
     #[error(transparent)]
     Contract(#[from] ContractError),
 }
 
-/// Recognises a container from its leading bytes.
+/// Recognises a container from its file extension, then its leading bytes, as the V1 worker does: RAW families
+/// share the TIFF signature, so only the extension tells them apart.
+///
+/// # Errors
+///
+/// Same as [`detect`].
+pub fn detect_named(bytes: &[u8], extension: Option<&str>) -> Result<Format, DecodeError> {
+    let extension = extension.map(str::to_ascii_lowercase);
+    let named = |name: &str| extension.as_deref() == Some(name);
+    if let Some(format) = extension.as_deref().and_then(RawFormat::from_extension) {
+        return Ok(Format::Raw(format));
+    }
+    if named("svgz") || (named("svg") && atlas_svg_codec::looks_like_svgz(bytes)) {
+        return Ok(Format::Svgz);
+    }
+    if named("svg") {
+        return Ok(Format::Svg);
+    }
+    detect(bytes)
+}
+
+/// Recognises a container from its leading bytes alone. SVGZ (plain gzip) and RAW files need [`detect_named`].
 ///
 /// # Errors
 ///
@@ -113,6 +146,9 @@ pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
     }
     if bytes.starts_with(b"8BPS") {
         return Ok(Format::Psd);
+    }
+    if atlas_svg_codec::looks_like_svg(bytes) {
+        return Ok(Format::Svg);
     }
     match image::guess_format(bytes).map_err(|_| DecodeError::UnsupportedFormat)? {
         ImageFormat::Png => Ok(Format::Png),
@@ -141,12 +177,28 @@ pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
 /// Returns a [`DecodeError`] for an unsupported or deferred format, a source over `limits`, a codec failure, or a
 /// result that breaks the decoding contract.
 pub fn decode_working(bytes: &[u8], limits: Limits) -> Result<DecodedImage, DecodeError> {
-    let (raster, source) = match detect(bytes)? {
+    decode_working_named(bytes, None, limits)
+}
+
+/// [`decode_working`] for a file whose extension is known, which RAW files need.
+///
+/// # Errors
+///
+/// Same as [`decode_working`].
+pub fn decode_working_named(
+    bytes: &[u8],
+    extension: Option<&str>,
+    limits: Limits,
+) -> Result<DecodedImage, DecodeError> {
+    let (raster, source) = match detect_named(bytes, extension)? {
         Format::Png => readers::png(bytes, limits)?,
         Format::OpenExr => readers::exr(bytes, limits)?,
         Format::Jpeg2000 => readers::jpeg2000(bytes, limits)?,
         Format::Psd => readers::psd(bytes, limits)?,
-        Format::Image(format) => readers::image_crate(bytes, format, limits)?,
+        Format::Raw(format) => readers::raw(bytes, format, limits)?,
+        Format::Svg => readers::svg(bytes, false, limits)?,
+        Format::Svgz => readers::svg(bytes, true, limits)?,
+        Format::Image(format) => readers::image_crate(bytes, format, None, limits)?,
     };
     raster::finish(&raster, source)
 }

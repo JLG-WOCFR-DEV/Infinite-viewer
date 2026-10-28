@@ -4,6 +4,7 @@
 use std::io::Cursor;
 
 use atlas_jpeg2000_codec::Jpeg2000Colour;
+use atlas_raw_preview_codec::RawFormat;
 use color_management::{Declaration, FormatDefault, resolve};
 use decoded_image::SourceEncoding;
 use exr::meta::attribute::SampleType as ExrSampleType;
@@ -200,10 +201,54 @@ pub fn psd(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
     ))
 }
 
-/// Any other format the `image` crate decodes, with its ICC profile and orientation.
+/// The largest JPEG embedded in a RAW file, through the JPEG path: its own ICC profile and EXIF orientation.
+pub fn raw(bytes: &[u8], format: RawFormat, limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let (_, jpeg) = atlas_raw_preview_codec::largest_embedded_jpeg(bytes, format, limits.max_pixels)?;
+    image_crate(jpeg, ImageFormat::Jpeg, Some("raw-preview"), limits)
+}
+
+/// SVG rendered at its intrinsic size by `resvg`, an 8-bit sRGB raster by nature.
+pub fn svg(bytes: &[u8], compressed: bool, limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    let svg_error = |e: atlas_svg_codec::SvgDecodeError| DecodeError::Svg(e.to_string());
+    let metadata = if compressed {
+        atlas_svg_codec::inspect_svgz(bytes, limits.max_pixels)
+    } else {
+        atlas_svg_codec::inspect_svg(bytes, limits.max_pixels)
+    }
+    .map_err(svg_error)?;
+    limits.check(metadata.width, metadata.height)?;
+    let edge =
+        u16::try_from(metadata.width.max(metadata.height)).map_err(|_| DecodeError::TooManyPixels {
+            width: metadata.width,
+            height: metadata.height,
+        })?;
+    let rendered = if compressed {
+        atlas_svg_codec::render_svgz_preview(bytes, edge, limits.max_pixels)
+    } else {
+        atlas_svg_codec::render_svg_preview(bytes, edge, limits.max_pixels)
+    }
+    .map_err(svg_error)?;
+    let raster = Raster::new(rendered.width, rendered.height, 4, Samples::U8(rendered.rgba))?;
+    // SVG colours are sRGB by specification; nothing in the file says otherwise.
+    let resolved = resolve(Declaration::Absent(FormatDefault::Srgb));
+    let codec = if compressed { "svgz" } else { "svg" };
+    let encoding = SourceEncoding::new(codec, 8, false, resolved.signal(), None)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation: Orientation::NoTransforms,
+        },
+    ))
+}
+
+/// Any other format the `image` crate decodes, with its ICC profile and orientation. `codec` overrides the name
+/// recorded in the source encoding.
 pub fn image_crate(
     bytes: &[u8],
     format: ImageFormat,
+    codec: Option<&'static str>,
     limits: Limits,
 ) -> Result<(Raster, Source), DecodeError> {
     let image_error = |e: image::ImageError| DecodeError::Image(e.to_string());
@@ -236,7 +281,13 @@ pub fn image_crate(
         None => Declaration::Absent(FormatDefault::Srgb),
     };
     let resolved = resolve(declaration);
-    let encoding = SourceEncoding::new(codec_name(format), bits, float, resolved.signal(), None)?;
+    let encoding = SourceEncoding::new(
+        codec.unwrap_or_else(|| codec_name(format)),
+        bits,
+        float,
+        resolved.signal(),
+        None,
+    )?;
     Ok((
         raster,
         Source {

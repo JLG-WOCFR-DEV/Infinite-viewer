@@ -18,6 +18,8 @@ workspace = true
 atlas-color-core = { path = "../color-core" }
 atlas-jpeg2000-codec.workspace = true
 atlas-psd-codec.workspace = true
+atlas-raw-preview-codec.workspace = true
+atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec" }
 exr = "1.74.2"
 half.workspace = true
 image.workspace = true
