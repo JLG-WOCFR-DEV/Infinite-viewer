@@ -172,10 +172,11 @@ fn chromaticities_convert_linear_samples() -> TestResult {
 
     // Regression: XYZ-encoded primaries put blue at (0, 0); they resolve instead of falling back.
     let xyz = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0 / 3.0, 1.0 / 3.0]];
-    assert!(matches!(
-        resolve(Declaration::Chromaticities(xyz)).signal(),
-        ColorSignal::Chromaticities(_)
-    ));
+    let resolved = resolve(Declaration::Chromaticities(xyz));
+    assert!(matches!(resolved.signal(), ColorSignal::Chromaticities(_)));
+    // OpenEXR colorimetry is absolute: the scene's D65 white, stored as XYZ, is working white, not adapted from E.
+    let white = resolved.conversion().to_working(xy_to_xyz(D65_XY))?;
+    assert!(close3(white, [1.0; 3], 1e-6), "{white:?}");
 
     let mut flat = p3;
     flat[3][1] = 0.0;

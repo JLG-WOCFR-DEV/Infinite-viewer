@@ -7,7 +7,8 @@ use atlas_color_core::primaries::{D65_XY, Primaries, conversion, xy_to_xyz};
 use atlas_color_core::tone_curve::{ParametricCurve, ToneCurve};
 use atlas_color_core::transfer::{SignalTransfer, srgb_eotf};
 use atlas_color_core::working::{
-    MatrixShaper, SignalColor, from_chromaticities, from_icc_pcs, from_primaries,
+    MatrixShaper, SignalColor, from_chromaticities, from_chromaticities_absolute, from_icc_pcs,
+    from_primaries,
 };
 
 type TestResult = Result<(), String>;
@@ -129,6 +130,25 @@ fn xyz_encoded_primaries_with_a_zero_y_are_accepted() -> TestResult {
     assert!(close_matrix(&to_working, &expected, 1e-12));
     // White E maps to working white.
     assert!(close3(mul_vec(&to_working, [1.0; 3]), [1.0; 3], 1e-12));
+    Ok(())
+}
+
+#[test]
+fn absolute_chromaticities_keep_the_scene_white() -> TestResult {
+    // OpenEXR semantics: XYZ-encoded data under a nominal white E is the absolute XYZ of the scene, so D65 white
+    // stays working white and no adaptation tints it.
+    let third = 1.0 / 3.0;
+    let xyz = from_chromaticities_absolute([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [third, third]])
+        .ok_or("refused")?;
+    assert!(close_matrix(&xyz, &Primaries::Rec2020.xyz_to_rgb(), 1e-12));
+    assert!(close3(mul_vec(&xyz, xy_to_xyz(D65_XY)), [1.0; 3], 1e-12));
+    for primaries in ALL_PRIMARIES {
+        let absolute = from_chromaticities_absolute(primaries.chromaticities()).ok_or("refused")?;
+        assert!(
+            close_matrix(&absolute, &from_primaries(primaries), 1e-12),
+            "{primaries:?}"
+        );
+    }
     Ok(())
 }
 

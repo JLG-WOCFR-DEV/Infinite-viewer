@@ -48,6 +48,19 @@ pub fn from_chromaticities(chromaticities: [[f64; 2]; 4]) -> Option<Mat3> {
     Some(mul(&WORKING_PRIMARIES.xyz_to_rgb(), &mul(&adapt, &to_xyz)))
 }
 
+/// Linear RGB with these chromaticities → working space, without chromatic adaptation.
+///
+/// The colorimetry is absolute, so a white other than D65 keeps its tint. This is how `OpenEXR` defines its
+/// `chromaticities` (scene-referred XYZ, `Imf::RGBtoXYZ`), and its test images depend on it: `XYZ.exr` stores the
+/// absolute XYZ of the scene in `Rec709.exr`, under a nominal equal-energy white.
+///
+/// Returns `None` for chromaticities [`rgb_to_xyz_for`] refuses.
+#[must_use]
+pub fn from_chromaticities_absolute(chromaticities: [[f64; 2]; 4]) -> Option<Mat3> {
+    let to_xyz = rgb_to_xyz_for(chromaticities)?;
+    Some(mul(&WORKING_PRIMARIES.xyz_to_rgb(), &to_xyz))
+}
+
 /// CIE XYZ in the ICC connection space (D50) → working space.
 #[must_use]
 pub fn from_icc_pcs() -> Mat3 {

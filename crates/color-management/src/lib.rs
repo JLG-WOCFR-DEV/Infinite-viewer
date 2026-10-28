@@ -22,7 +22,7 @@ use std::sync::Arc;
 use atlas_color_core::matrix::Rgb;
 use atlas_color_core::primaries::Primaries;
 use atlas_color_core::transfer::SignalTransfer;
-use atlas_color_core::working::{MatrixShaper, SignalColor, from_chromaticities};
+use atlas_color_core::working::{MatrixShaper, SignalColor, from_chromaticities_absolute};
 use decoded_image::{AssumedColor, Chromaticities, ColorSignal, IccSummary};
 use thiserror::Error;
 
@@ -213,7 +213,7 @@ pub fn resolve(declaration: Declaration<'_>) -> Resolved {
         },
         Declaration::Chromaticities(xy) => {
             let chromaticities = Chromaticities::new(xy).ok();
-            let matrix = from_chromaticities(xy.map(|pair| pair.map(f64::from)));
+            let matrix = from_chromaticities_absolute(xy.map(|pair| pair.map(f64::from)));
             match (chromaticities, matrix) {
                 (Some(chromaticities), Some(matrix)) => Resolved {
                     conversion: WorkingConversion::Signal(SignalColor::with_matrix(
