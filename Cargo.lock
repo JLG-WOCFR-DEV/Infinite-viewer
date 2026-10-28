@@ -5321,6 +5321,7 @@ dependencies = [
  "atlas-color-core",
  "exr",
  "half",
+ "image",
  "infinite-viewer-color-management",
  "infinite-viewer-decoded-image",
  "infinite-viewer-media-decode",

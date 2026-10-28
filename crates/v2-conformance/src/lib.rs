@@ -12,6 +12,7 @@
 //! The `v2-decode-conformance` binary runs the decoders over the fixtures and the real corpus
 //! (`tests/v2-corpus/manifest.json`) and prints a JSON report. No photo and no local path enters this crate.
 
+pub mod bench;
 mod chart;
 pub mod color_managed;
 mod colour;

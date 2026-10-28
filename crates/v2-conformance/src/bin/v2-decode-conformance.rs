@@ -37,6 +37,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Passes = BTreeMap<&'static str, (usize, usize)>;
 
 const REPORT_SCHEMA: &str = "infinite-viewer/v2/decode-conformance@1";
+const BENCH_SCHEMA: &str = "infinite-viewer/v2/decode-bench@1";
 const DECODERS: [(&str, &str); 4] = [
     (
         "reference",
@@ -100,8 +101,28 @@ fn run(args: &[String]) -> Result<()> {
             writeln!(stdout)?;
             Ok(())
         }
+        Some("bench") => {
+            let (mut samples, mut width, mut height) = (7_usize, 6_000_u32, 4_000_u32);
+            let mut rest = args[1..].iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag.as_str() {
+                    "--samples" => samples = value.parse()?,
+                    "--width" => width = value.parse()?,
+                    "--height" => height = value.parse()?,
+                    other => return Err(format!("unknown argument {other}").into()),
+                }
+            }
+            let report = bench(samples, width, height)?;
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer_pretty(&mut stdout, &report)?;
+            writeln!(stdout)?;
+            Ok(())
+        }
         _ => Err(
-            "usage: v2-decode-conformance run [--manifest <path>] [--corpus <root>] | fixtures <dir>".into(),
+            "usage: v2-decode-conformance run [--manifest <path>] [--corpus <root>] | fixtures <dir> | \
+                  bench [--samples <n>] [--width <px>] [--height <px>]"
+                .into(),
         ),
     }
 }
@@ -127,6 +148,40 @@ fn write_fixtures(directory: &Path) -> Result<()> {
         serde_json::to_string_pretty(&document)? + "\n",
     )?;
     Ok(())
+}
+
+/// Times `decode_working` on each benchmark source; the first decode of each source warms up and is not counted.
+fn bench(samples: usize, width: u32, height: u32) -> Result<Value> {
+    let start = Instant::now();
+    let mut cases = Vec::new();
+    for source in v2_conformance::bench::sources(width, height)? {
+        media_decode::decode_working(&source.bytes, Limits::default())?;
+        let case_start = Instant::now();
+        let mut timings = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            let decode_start = Instant::now();
+            let image = media_decode::decode_working(&source.bytes, Limits::default())?;
+            timings.push(milliseconds(decode_start));
+            std::hint::black_box(image);
+        }
+        cases.push(json!({
+            "id": source.id,
+            "description": source.description,
+            "width": source.width,
+            "height": source.height,
+            "megapixels": f64::from(source.width) * f64::from(source.height) / 1e6,
+            "sourceBytes": source.bytes.len(),
+            "samplesMs": timings,
+            "durationS": case_start.elapsed().as_secs_f64(),
+        }));
+    }
+    Ok(json!({
+        "schema": BENCH_SCHEMA,
+        "measures": "media_decode::decode_working, end to end (container decode, colour conversion, f16 output)",
+        "threads": std::thread::available_parallelism().map_or(1, usize::from),
+        "cases": cases,
+        "durationS": start.elapsed().as_secs_f64(),
+    }))
 }
 
 fn milliseconds(start: Instant) -> f64 {

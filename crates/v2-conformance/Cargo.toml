@@ -27,6 +27,7 @@ atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../
 atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
 exr = "1.74.2"
 half.workspace = true
+image.workspace = true
 moxcms = "0.8.1"
 png = "0.18.1"
 serde.workspace = true
