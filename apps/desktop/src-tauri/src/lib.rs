@@ -7,6 +7,8 @@ mod board_note_commands;
 mod board_publication;
 #[path = "board-session-producer.rs"]
 mod board_session_producer;
+#[path = "board-session-refresh.rs"]
+mod board_session_refresh;
 #[path = "board-session-status-observer.rs"]
 mod board_session_status_observer;
 #[path = "board-session-tracking.rs"]
@@ -23,6 +25,8 @@ mod photo_edit;
 mod trash_history_commands;
 #[path = "viewport-session-automatic.rs"]
 mod viewport_session_automatic;
+#[path = "viewport-session-refresh.rs"]
+mod viewport_session_refresh;
 #[path = "viewport-session-status.rs"]
 mod viewport_session_status;
 #[cfg(feature = "e2e")]
@@ -230,6 +234,7 @@ macro_rules! desktop_invoke_handler {
             viewport_session_checkpoint::viewport_board_checkpoint_status,
             viewport_session_action::viewport_board_session_action,
             viewport_session_status::viewport_board_session_status,
+            viewport_session_refresh::viewport_board_session_refresh,
             board_publication::viewport_board_camera_publication,
             viewport_board::viewport_board_leave,
             viewport_board_fit::viewport_board_fit,

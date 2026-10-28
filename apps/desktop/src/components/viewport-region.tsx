@@ -79,6 +79,7 @@ interface ViewportRegionProps {
   readonly onBoardSceneError?: () => void;
   readonly onBoardGestureCommit?: (result: import('@infinite-viewer/contracts').BoardGestureResult) => void;
   readonly onBoardGestureBusy?: () => void;
+  readonly onBoardGestureBegin?: () => () => void;
   readonly onBoardGestureError?: (
     retry: (() => Promise<void>) | null,
     cancel: () => Promise<void>,
@@ -493,6 +494,7 @@ export function ViewportRegion({
   onBoardSceneError,
   onBoardGestureCommit,
   onBoardGestureBusy,
+  onBoardGestureBegin,
   onBoardGestureError,
   catalogContext,
   sourceQueryContext = null,
@@ -593,6 +595,7 @@ export function ViewportRegion({
     boardContext,
     onBoardGestureCommit,
     onBoardGestureBusy,
+    onBoardGestureBegin,
     onBoardGestureError,
     enabled: nativeReady && totalAssets > 0,
     cropEditing: cropPreview !== null,

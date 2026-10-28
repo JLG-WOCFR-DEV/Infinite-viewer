@@ -14,6 +14,7 @@ import { installBoardDocumentE2EAdapter } from './services/board-document-servic
 import { installBoardSelectionE2EAdapter } from './services/viewport-service';
 import { installBoardSizeE2EAdapter } from './services/board-size-service';
 import { installBoardGestureFixture } from './board-gesture-e2e-adapter';
+import { createBoardSessionFixture } from './board-session-e2e-adapter';
 interface FixtureSnapshot {
   count: number;
   name: string;
@@ -37,6 +38,11 @@ export function installBoardDocumentFixture() {
   const receipts = new Map<string, BoardOperationResult>();
   let fail = false;
   const selections = new Map<string, number>();
+  const session = createBoardSessionFixture(
+    () => rows,
+    (id) => selections.get(id) ?? 0,
+    (id, count) => selections.set(id, count),
+  );
   const gesture = installBoardGestureFixture(
     () => rows,
     (id, count) => selections.set(id, count),
@@ -270,6 +276,9 @@ export function installBoardDocumentFixture() {
     },
   });
   return {
+    setSessionStatus: session.setStatus,
+    getSessionRequests: session.readRequests,
+    finishSession: session.finish,
     setCheckpointOutcome: (outcome: 'resume' | 'revision' | null) => {
       checkpointOutcome = outcome;
       checkpointId = crypto.randomUUID();

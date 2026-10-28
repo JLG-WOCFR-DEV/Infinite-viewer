@@ -16,6 +16,7 @@ function fixture() {
     context: { boardId: id, revision: 2 },
     onCommit: vi.fn<(result: BoardGestureResult) => void>(),
     onBusy: vi.fn<() => void>(),
+    onBegin: vi.fn<() => ReturnType<typeof vi.fn<() => void>>>(() => vi.fn<() => void>()),
     onError:
       vi.fn<(retry: (() => Promise<void>) | null, cancel: () => Promise<void>, cause?: unknown) => void>(),
   };
@@ -120,6 +121,8 @@ it('does not accept a new Begin or allocate another identity while End belongs t
   f.runner.enqueue({ type: 'begin', x: 20, y: 20, pan: false });
   f.runner.enqueue({ type: 'end' });
   await vi.waitFor(() => expect(f.callbacks.onError).toHaveBeenCalledOnce());
+  const release = f.callbacks.onBegin.mock.results[0]!.value;
+  expect(release).not.toHaveBeenCalled();
   f.runner.enqueue({ type: 'begin', x: 100, y: 100, pan: false });
   expect(f.io.scope).toHaveBeenCalledOnce();
   expect(f.callbacks.onError).toHaveBeenCalledOnce();
@@ -127,6 +130,7 @@ it('does not accept a new Begin or allocate another identity while End belongs t
   await f.callbacks.onError.mock.calls[0]![0]?.();
   expect(f.io.apply.mock.calls.at(-1)![0].interactionId).toBe(id);
   expect(f.callbacks.onCommit).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(
@@ -181,6 +185,30 @@ it('never starts a stale gesture after disposal during scope loading', async () 
   await Promise.resolve();
   expect(f.io.apply).not.toHaveBeenCalled();
   expect(f.callbacks.onCommit).not.toHaveBeenCalled();
+  expect(f.callbacks.onBegin.mock.results[0]!.value).toHaveBeenCalledOnce();
+});
+
+it('releases a scope failure and never releases an uncertain End on disposal', async () => {
+  const scopeFailure = fixture();
+  scopeFailure.io.scope.mockRejectedValue(new Error('scope unavailable'));
+  scopeFailure.runner.enqueue({ type: 'begin', x: 10, y: 10, pan: false });
+  await vi.waitFor(() => expect(scopeFailure.callbacks.onError).toHaveBeenCalledOnce());
+  expect(scopeFailure.callbacks.onBegin.mock.results[0]!.value).toHaveBeenCalledOnce();
+  const f = fixture();
+  f.io.apply.mockImplementation(async (payload) => {
+    if (payload.action.type === 'end') throw new Error('lost End reply');
+    return success;
+  });
+  f.runner.enqueue({ type: 'begin', x: 10, y: 10, pan: false });
+  f.runner.enqueue({ type: 'end' });
+  await vi.waitFor(() => expect(f.callbacks.onError).toHaveBeenCalledOnce());
+  const release = f.callbacks.onBegin.mock.results[0]!.value;
+  f.runner.dispose();
+  expect(release).not.toHaveBeenCalled();
+  f.io.apply.mockResolvedValue(success);
+  await f.callbacks.onError.mock.calls[0]![0]?.();
+  expect(release).toHaveBeenCalledOnce();
+  expect(f.callbacks.onCommit).toHaveBeenCalledBefore(release);
 });
 it('retries the identical semantic end after a lost reply and does not replay pointer motion', async () => {
   const f = fixture();

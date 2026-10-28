@@ -1,6 +1,16 @@
 # État de livraison V1
 
-Mis à jour le 18 octobre 2026. **La V1 n'est pas qualifiée pour distribution.**
+> **V1 gelée depuis le 24 octobre 2026.** Aucun nouveau lot V1 Tauri ne démarre. Seuls continuent les correctifs
+> dans les crates Rust que la v2 réutilisera, chacun avec sa régression. L'app Tauri reste la référence fonctionnelle
+> jusqu'à la parité de la phase 5 de la v2. La décision et le sort des lots S0 et L1–L9 sont dans
+> `docs/plans/2026-10-24-phase-1-fondations.md`, section 1, sur la branche `claude/phase1-plan`.
+>
+> Le lot S0 (session native, UI de statut et récupération) est **parqué** sur cette branche par le commit qui pose ce
+> bandeau, sans fusion (décision D3). Il est rangé tel quel : compilation Rust, tests Rust, Clippy, binaire et
+> parcours Tauri n'ont pas été rejoués. La logique de session sera reprise en phase 6 de la v2. Le contenu ci-dessous
+> décrit l'état au 20 octobre et n'est plus mis à jour.
+
+Mis à jour le 20 octobre 2026. **La V1 n'est pas qualifiée pour distribution.**
 Périmètre confirmé : **Photo, Grille et Moodboards** ; première livraison macOS Apple Silicon,
 DMG signé et notarisé, projet sous licence [MIT](../LICENSE). Windows vient ensuite sur une machine réelle.
 
@@ -32,6 +42,21 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **UI du statut et récupération, travail non committé du 19–20 octobre** : service Effect strict,
+  réponses ordonnées, invalidation terminale, reprise/récupération et compteur resynchronisé sous
+  identité d’installation. Les gestes et sélections en cours sont protégés ; une projection à
+  révision égale ne recrée pas la scène. La revue Astra a été suivie de corrections et régressions.
+  [État détaillé et preuves](../artifacts/v1-finalisation/session-ui-2026-10-18/checkpoint.json) :
+  123 contrats et 973 tests frontend lors de la suite complète, puis 70 tests ciblés sur les dernières
+  corrections. Les 113 assertions navigateur passent ; le vérificateur global reste rouge car un
+  document d’audit a changé en parallèle, avec empreintes du code produit inchangées.
+  Typage, oxlint, oxfmt et rustfmt passent. React Doctor conserve quatre avertissements de complexité
+  déjà présents, sans nouvelle erreur. Les échecs intermittents antérieurs restent ouverts.
+  **Compilation Rust bloquée avant les tests** : le blocage se reproduit hors application avec une
+  simple dérivation Serde, y compris sans cache incrémental. Cause non établie ; aucune désactivation
+  de sécurité ni suppression de cache. Tests application, Clippy, benchmark optimisé et nouveau
+  binaire restent à produire. Le parcours Tauri par le bouton Récupérer est préparé, non exécuté.
+  La politique automatique reste `None`, la reprise globale et Sources/None restent ouverts.
 - **Statut sémantique natif, sources `4828f60`** : lecture et événements partagent une séquence
   décimale vérifiée. Le journal est rapproché de l’installation courante sous host → registre ;
   une capture confirmée ne masque pas une vue modifiée depuis. L’erreur d’origine reste distincte
@@ -46,7 +71,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   décrivent le coût scalaire et les lots de notifications ; charge hôte partagée, aucun budget qualifié
   ou relevé. Le signal automatique seul passe de p95 0,044709 à 0,055417 ms par lot de 4 096 appels ;
   hausse descriptive conservée, sans cause établie. Les rapports antérieurs restent dans la [comparaison](../artifacts/v1-finalisation/session-status-2026-10-18/benchmark-analysis.json).
-  **UI non raccordée et livraison des événements Tauri non qualifiée ; aucun binaire applicatif reconstruit.**
+  **À ce commit, UI non raccordée et livraison des événements Tauri non qualifiée ; aucun binaire applicatif reconstruit.**
   Restent l’ordre des réponses frontend, l’invalidation des lectures en vol, la resynchronisation
   sélection/métadonnées à révision égale et les parcours natifs. La politique automatique reste `None`,
   et les régressions de performance, le rouge Photo, Sources/None et la restauration restent ouverts.

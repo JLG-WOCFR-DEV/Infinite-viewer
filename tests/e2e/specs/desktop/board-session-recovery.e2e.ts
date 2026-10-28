@@ -123,7 +123,19 @@ describe('native standalone session recovery', () => {
         const repeated = await core.invoke('viewport_board_session_action', {
           request: { kind: 'retry', target: results[0]?.target },
         });
+        const identity = { boardId, installationId: results[0]?.target.installationId };
+        const refreshed = await core.invoke('viewport_board_session_refresh', { identity });
+        let staleRefresh: unknown = null;
+        try {
+          await core.invoke('viewport_board_session_refresh', {
+            identity: { ...identity, installationId: crypto.randomUUID() },
+          });
+        } catch (error) {
+          staleRefresh = error;
+        }
         return {
+          refreshed,
+          staleRefresh,
           results,
           publication,
           repeated,
@@ -143,6 +155,9 @@ describe('native standalone session recovery', () => {
       expect(Reflect.get(saved.status ?? {}, 'rejected')).toBe(null);
       expect(Reflect.get(saved.selection ?? {}, 'selectedCount')).toBe(1);
       expect(Reflect.get(saved.selection ?? {}, 'activeNodeId')).toBe(initial.remaining);
+      expect(Reflect.get(saved.refreshed ?? {}, 'selection')).toEqual(saved.selection);
+      expect(Reflect.get(Reflect.get(saved.refreshed ?? {}, 'status') ?? {}, 'state')).toBe('saved');
+      expect(saved.staleRefresh).toBe('stale');
       expect(Reflect.get(saved.pause ?? {}, 'timedOut')).toBe(false);
     } finally {
       await browser.tauri.execute(async ({ core }, boardId) => {

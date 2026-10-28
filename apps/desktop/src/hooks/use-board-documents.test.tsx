@@ -116,3 +116,34 @@ it('does not report an obsolete initial read failure after a valid live publicat
   await act(async () => initial.reject(new Error('late failure')));
   expect(current.workspace.getSnapshot()).toMatchObject({ active: { revision: 3 }, error: null });
 });
+
+it('keeps scene and input context identity stable through an equal-revision session projection', async () => {
+  await act(async () => root.render(createElement(Surface)));
+  await act(async () => current.workspace.open(id));
+  const context = current.context;
+  const installation = { boardId: id, installationId: 'd0000000-0000-4000-8000-000000000002' };
+  current.workspace.setSessionInstallation(installation);
+  const commit = current.workspace.prepareSessionRefresh(installation)!;
+  await act(async () => {
+    expect(
+      commit({
+        identity: installation,
+        status: {
+          sequence: '1',
+          current: { ...installation, modified: false },
+          state: 'saved',
+          attempt: { phase: 'idle', target: null },
+          failure: null,
+          action: null,
+        },
+        document: { ...doc },
+        selection: { boardId: id, revision: 2, selectedCount: 1, activeNodeId: null },
+      }),
+    ).toBe(true);
+  });
+  expect(current.snapshot.selection?.selectedCount).toBe(1);
+  expect(current.context).toBe(context);
+  await act(async () => listener(notice(3)));
+  expect(current.context).not.toBe(context);
+  expect(current.context).toEqual({ boardId: id, revision: 3 });
+});

@@ -72,6 +72,7 @@ interface ViewportInputOptions {
   readonly boardContext?: ViewportBoardContext | null;
   readonly onBoardGestureCommit?: ((result: BoardGestureResult) => void) | undefined;
   readonly onBoardGestureBusy?: (() => void) | undefined;
+  readonly onBoardGestureBegin?: (() => () => void) | undefined;
   readonly onBoardGestureError?:
     | ((retry: (() => Promise<void>) | null, cancel: () => Promise<void>, cause?: unknown) => void)
     | undefined;
@@ -121,6 +122,7 @@ export function useViewportInput({
   boardContext = null,
   onBoardGestureCommit,
   onBoardGestureBusy,
+  onBoardGestureBegin,
   onBoardGestureError,
   enabled = true,
   cropEditing = false,
@@ -165,6 +167,7 @@ export function useViewportInput({
           context: boardContext,
           onCommit: (result) => onBoardGestureCommit?.(result),
           onBusy: () => onBoardGestureBusy?.(),
+          onBegin: () => onBoardGestureBegin?.(),
           onError: (retry, cancel, cause) => onBoardGestureError?.(retry, cancel, cause),
         })
       : null;
@@ -441,6 +444,7 @@ export function useViewportInput({
     boardContext,
     onBoardGestureCommit,
     onBoardGestureBusy,
+    onBoardGestureBegin,
     onBoardGestureError,
     colorPicking,
     cropEditing,

@@ -113,6 +113,9 @@ interface CanvasHistoryE2EHooks {
 }
 
 interface InfiniteViewerE2EBridge {
+  readonly setBoardSessionStatus: (status: unknown) => void;
+  readonly getBoardSessionRequests: () => unknown[];
+  readonly finishBoardSession: (status: unknown, count: number, lostReply?: boolean) => void;
   readonly setBoardGestureAnswer: (count: number | null) => void;
   readonly getBoardGestureRequests: () => unknown;
   readonly getBoardLastRequest: () => unknown;
@@ -208,6 +211,9 @@ declare global {
 
 export function installE2EBridge(): void {
   const {
+    setSessionStatus: setBoardSessionStatus,
+    getSessionRequests: getBoardSessionRequests,
+    finishSession: finishBoardSession,
     setDocuments: setBoardDocuments,
     setCheckpointOutcome: setBoardCheckpointOutcome,
     readCheckpointRequests: getBoardCheckpointRequests,
@@ -854,6 +860,9 @@ export function installE2EBridge(): void {
     },
   });
   window.infiniteViewerE2E = {
+    setBoardSessionStatus,
+    getBoardSessionRequests,
+    finishBoardSession,
     ...installApplicationCloseFixture(),
     setBoardDocuments,
     setBoardCheckpointOutcome,

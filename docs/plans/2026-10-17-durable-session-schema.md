@@ -146,3 +146,9 @@ pendant un Retry/Recover et une panne terminale de l’observateur invalide les 
 [Contrat et preuves](2026-10-17-board-lifecycle-review.md#23-statut-sémantique-natif--18-octobre).
 UI ordonnée, resynchronisation de sélection à révision égale, qualification Tauri et restauration
 restent à faire ; la politique automatique demeure `None`.
+
+Le raccordement UI du 19–20 octobre est préparé dans l’arbre de travail, avec projection native
+en lecture seule sous identité d’installation et sans changement de schéma/hash. La revue Astra,
+les tests frontend et le navigateur couvrent l’ordre des réponses et la sélection à révision égale.
+La compilation Rust est bloquée dans un diagnostic minimal indépendant ; tests natifs, mesures
+optimisées et qualification Tauri restent ouverts. [État détaillé](2026-10-17-board-lifecycle-review.md#24-ui-ordonnée-et-projection-de-récupération--1920-octobre-qualification-incomplète).

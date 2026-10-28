@@ -10,7 +10,10 @@ import type {
   ViewportBoardSelectionResult,
   ViewportBoardSelectionPayload,
   ViewportBoardContext,
+  BoardSessionIdentity,
+  BoardSessionRefresh,
 } from '@infinite-viewer/contracts';
+import { sameSessionInstallation } from '@infinite-viewer/contracts';
 import {
   applyBoardDocument,
   listBoardDocuments,
@@ -70,6 +73,10 @@ export class BoardDocumentWorkspace {
   private pendingGestureCancel: (() => Promise<void>) | null = null;
   private pendingGestureCheckpoint: string | null = null;
   private selectionIntent = 0;
+  private sessionRefreshOrder = 0;
+  private pendingSelections = 0;
+  private gestureGuards = new Set<symbol>();
+  private sessionInstallation: BoardSessionIdentity | null = null;
   private selectionRead: string | null = null;
   private known = new Map<string, { document: BoardDocumentStatus; version: number }>();
   private observedVersion = 0;
@@ -88,6 +95,61 @@ export class BoardDocumentWorkspace {
     },
   ) {}
   getSnapshot = () => this.state;
+  beginGesture = () => {
+    const guard = Symbol('board-gesture');
+    this.gestureGuards.add(guard);
+    this.selectionIntent += 1;
+    return () => {
+      if (this.gestureGuards.delete(guard)) this.selectionIntent += 1;
+    };
+  };
+  setSessionInstallation = (identity: BoardSessionIdentity | null) => {
+    if (!sameSessionInstallation(this.sessionInstallation, identity)) {
+      this.sessionInstallation = identity;
+      this.selectionIntent += 1;
+    }
+  };
+  prepareSessionRefresh = (identity: BoardSessionIdentity) => {
+    if (
+      !sameSessionInstallation(this.sessionInstallation, identity) ||
+      this.state.active?.boardId.toLowerCase() !== identity.boardId.toLowerCase() ||
+      this.state.busy ||
+      this.state.closing ||
+      this.pendingSelections > 0 ||
+      this.gestureGuards.size > 0 ||
+      this.pending ||
+      this.pendingGestureRetry
+    )
+      return null;
+    const intent = this.selectionIntent;
+    const order = ++this.sessionRefreshOrder;
+    return (reply: BoardSessionRefresh): boolean => {
+      if (
+        order !== this.sessionRefreshOrder ||
+        intent !== this.selectionIntent ||
+        this.pendingSelections > 0 ||
+        this.gestureGuards.size > 0 ||
+        this.pending ||
+        this.pendingGestureRetry ||
+        !sameSessionInstallation(this.sessionInstallation, identity) ||
+        !sameSessionInstallation(reply.identity, identity) ||
+        this.state.busy ||
+        this.state.closing ||
+        reply.document.deleted ||
+        reply.document.boardId.toLowerCase() !== identity.boardId.toLowerCase() ||
+        reply.selection.boardId.toLowerCase() !== identity.boardId.toLowerCase() ||
+        reply.selection.revision !== reply.document.revision ||
+        this.state.active?.boardId.toLowerCase() !== identity.boardId.toLowerCase() ||
+        this.state.active.revision > reply.document.revision ||
+        (this.known.get(identity.boardId.toLowerCase())?.document.revision ?? -1) > reply.document.revision
+      )
+        return false;
+      const document = this.observe(reply.document);
+      this.selectionIntent += 1;
+      this.update({ active: document, documents: this.remember(document), selection: reply.selection });
+      return true;
+    };
+  };
   setNativeClose = (id: string | null) => {
     this.nativeClose = id;
     if (this.state.closing !== (id !== null)) this.update({ closing: id !== null });
@@ -204,8 +266,10 @@ export class BoardDocumentWorkspace {
       doc &&
       doc.boardId.toLowerCase() === selection.boardId.toLowerCase() &&
       doc.revision === selection.revision
-    )
+    ) {
+      this.selectionIntent += 1;
       this.update({ selection });
+    }
   };
   readSelection = async (context: ViewportBoardContext) => {
     const key = `${context.boardId}:${context.revision}`;
@@ -217,7 +281,15 @@ export class BoardDocumentWorkspace {
         boardContext: context,
         action: { type: 'read' },
       });
-      if (intent === this.selectionIntent) this.acceptSelection(selection);
+      const active = this.state.active;
+      if (
+        intent === this.selectionIntent &&
+        active?.boardId.toLowerCase() === selection.boardId.toLowerCase() &&
+        active.revision === selection.revision
+      ) {
+        // A passive scene read does not supersede an authoritative recovery projection.
+        this.update({ selection });
+      }
     } catch {
       /* Selection commands report user-facing errors; a superseded scene read is harmless. */
     } finally {
@@ -228,6 +300,7 @@ export class BoardDocumentWorkspace {
     const doc = this.state.active;
     if (!doc || this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return;
     const intent = ++this.selectionIntent;
+    this.pendingSelections += 1;
     try {
       const selection = await (this.io.selection ?? selectViewportBoard)({
         boardContext: { boardId: doc.boardId, revision: doc.revision },
@@ -237,6 +310,8 @@ export class BoardDocumentWorkspace {
     } catch {
       if (intent === this.selectionIntent)
         this.update({ error: 'La sélection du moodboard n’a pas pu être actualisée. Réessayez.' });
+    } finally {
+      this.pendingSelections -= 1;
     }
   };
   resizeSelection = async (direction: BoardSizePayload['direction']) => {
@@ -275,7 +350,10 @@ export class BoardDocumentWorkspace {
     };
     await retry();
   };
-  gestureBusy = () => this.update({ busy: true, error: null });
+  gestureBusy = () => {
+    this.selectionIntent += 1;
+    this.update({ busy: true, error: null });
+  };
   gestureResult = (result: BoardGestureResult) => {
     this.pendingGestureRetry = null;
     this.pendingGestureCancel = null;
@@ -396,6 +474,7 @@ export class BoardDocumentWorkspace {
     if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return;
     if (this.draftProtection && !(await this.confirmDraftDeparture())) return;
     if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return;
+    this.selectionIntent += 1;
     this.update({ busy: true, error: null });
     const previous = this.state.active;
     const leaving = previous && previous.boardId.toLowerCase() !== boardId.toLowerCase();

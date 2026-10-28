@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { BoardDocumentWorkspace } from '../board-document-workspace';
 import { boardDocumentsAvailable } from '../services/board-document-service';
 import {
@@ -8,6 +8,13 @@ import {
 export function useBoardDocuments() {
   const [workspace] = useState(() => new BoardDocumentWorkspace());
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
+  const boardId = snapshot.active?.boardId;
+  const revision = snapshot.active?.revision;
+  // Metadata and same-revision selection refreshes must not recreate a scene or its input runner.
+  const context = useMemo(
+    () => (boardId !== undefined && revision !== undefined ? { boardId, revision } : null),
+    [boardId, revision],
+  );
   const available = boardDocumentsAvailable();
   useEffect(() => {
     if (available) void workspace.refresh();
@@ -41,5 +48,10 @@ export function useBoardDocuments() {
       stop?.();
     };
   }, [workspace, available]);
-  return { workspace, snapshot: snapshot.closing ? { ...snapshot, busy: true } : snapshot, available };
+  return {
+    workspace,
+    snapshot: snapshot.closing ? { ...snapshot, busy: true } : snapshot,
+    context,
+    available,
+  };
 }

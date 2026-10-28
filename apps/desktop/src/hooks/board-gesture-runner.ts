@@ -7,6 +7,7 @@ import type {
 import { applyBoardGesture, readBoardGestureContext } from '../services/board-gesture-service';
 interface Callbacks {
   readonly context: ViewportBoardContext;
+  readonly onBegin?: () => (() => void) | undefined;
   readonly onCommit: (result: BoardGestureResult) => void;
   readonly onBusy: () => void;
   readonly onError: (
@@ -35,6 +36,12 @@ export function createBoardGestureRunner(
   let current: Omit<BoardGesturePayload, 'action'> | null = null;
   let queued: Array<BoardGestureAction> = [];
   let sequence = 0;
+  let releaseGuard: (() => void) | undefined;
+  const releaseGesture = () => {
+    const release = releaseGuard;
+    releaseGuard = undefined;
+    release?.();
+  };
   const cancelCurrent = async () => {
     const session = current;
     if (session) {
@@ -42,12 +49,19 @@ export function createBoardGestureRunner(
       if (current === session) {
         current = null;
         semanticEndOwned = false;
+        releaseGesture();
       }
-    }
+    } else releaseGesture();
   };
   // End belongs to the workspace until resolution, even if its pointer effect is replaced.
   const cleanupCurrent = () =>
-    semanticEndOwned ? Promise.resolve() : cancelCurrent().catch(() => undefined);
+    semanticEndOwned
+      ? Promise.resolve()
+      : cancelCurrent().catch(() => {
+          // An abandoned non-End transport has no retained retry owner. Invalidate and release
+          // its projection guard after cleanup, even when the cancellation reply is lost.
+          releaseGesture();
+        });
   const pump = async () => {
     if (running || disposed) return;
     running = true;
@@ -56,6 +70,8 @@ export function createBoardGestureRunner(
         const action = queued.shift()!;
         try {
           if (action.type === 'begin') {
+            releaseGesture();
+            releaseGuard = callbacks.onBegin?.();
             const request = ++sequence;
             const context = await io.scope(callbacks.context);
             if (disposed || request !== sequence) return;
@@ -76,9 +92,16 @@ export function createBoardGestureRunner(
           if (action.type === 'end') {
             current = null;
             semanticEndOwned = false;
-            callbacks.onCommit(result);
+            try {
+              callbacks.onCommit(result);
+            } finally {
+              releaseGesture();
+            }
           }
-          if (action.type === 'cancel') current = null;
+          if (action.type === 'cancel') {
+            current = null;
+            releaseGesture();
+          }
         } catch (cause) {
           queued = [];
           if (!disposed || action.type === 'end') {
@@ -91,7 +114,11 @@ export function createBoardGestureRunner(
                       const result = await io.apply({ ...session, action: { type: 'end' } });
                       current = null;
                       semanticEndOwned = false;
-                      callbacks.onCommit(result);
+                      try {
+                        callbacks.onCommit(result);
+                      } finally {
+                        releaseGesture();
+                      }
                     } catch (retryCause) {
                       callbacks.onError(retry, cancelCurrent, retryCause);
                     }

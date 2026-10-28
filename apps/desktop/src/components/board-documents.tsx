@@ -2,8 +2,8 @@ import { Button } from '@base-ui/react/button';
 import { Input } from '@base-ui/react/input';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { PanelsTopLeft, Plus, RefreshCw, Undo2, Redo2, ArrowLeft, Scan, Minus } from 'lucide-react';
-import { useState, useRef, useEffect, useEffectEvent, type FormEvent } from 'react';
+import { PanelsTopLeft, Plus, RefreshCw, Undo2, Redo2, ArrowLeft, Scan, Minus, Focus } from 'lucide-react';
+import { useState, useRef, useEffect, useEffectEvent, type FormEvent, type ReactNode } from 'react';
 import { boardShortcut } from '../board-shortcuts-model';
 import { eventBlocksEditableShortcut } from '../keyboard-shortcuts';
 import type { BoardDocumentWorkspace, BoardWorkspaceSnapshot } from '../board-document-workspace';
@@ -18,6 +18,7 @@ const styles = stylex.create({
   actions: { display: 'flex', alignItems: 'center', gap: 4 },
   sizeControls: {
     display: 'flex',
+    flexShrink: 0,
     alignItems: 'center',
     gap: 4,
     margin: 0,
@@ -30,6 +31,7 @@ const styles = stylex.create({
   row: { display: 'flex', gap: 4, minWidth: 0 },
   name: { flex: 1, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   button: {
+    flexShrink: 0,
     minHeight: 32,
     border: 0,
     borderRadius: viewerTokens.radiusSmall,
@@ -307,7 +309,11 @@ function BoardNameEditor({ editing, initialName, workspace, busy, saving, onDone
     </form>
   );
 }
-export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 'snapshot'>) {
+export function BoardToolbar({
+  workspace,
+  snapshot,
+  session,
+}: Pick<Props, 'workspace' | 'snapshot'> & { readonly session?: ReactNode }) {
   const doc = snapshot.active;
   const returnFocus = useRef<HTMLButtonElement>(null);
   const noteTextNotice = useNoteTextNotice(doc?.boardId, doc?.revision);
@@ -365,13 +371,16 @@ export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 
       >
         <ArrowLeft size={16} aria-hidden="true" />
       </Button>
-      <span {...stylex.props(styles.title)}>{doc.name}</span>
+      <span data-testid="board-title" {...stylex.props(styles.title)}>
+        {doc.name}
+      </span>
       <span data-testid="board-node-count" {...stylex.props(styles.count)}>
         {doc.nodeCount} éléments
         {snapshot.selection?.selectedCount
           ? ` · ${snapshot.selection.selectedCount} ${snapshot.selection.selectedCount === 1 ? 'sélectionné' : 'sélectionnés'}`
           : ''}
       </span>
+      {session}
       {noteTextNotice !== 'clear' ? (
         <output data-testid="board-note-text-notice" {...stylex.props(styles.count)}>
           {noteTextNotice === 'reduced'
@@ -433,11 +442,13 @@ export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 
       </Button>
       <Button
         data-testid="board-fit-selection"
+        aria-label="Cadrer la sélection"
+        title="Cadrer la sélection"
         {...stylex.props(styles.button)}
         disabled={busy || !snapshot.selection?.selectedCount}
         onClick={() => fit(true)}
       >
-        Cadrer la sélection
+        <Focus size={16} aria-hidden="true" />
       </Button>
       {fitError ? (
         <span role="alert" {...stylex.props(styles.error)}>

@@ -1,4 +1,6 @@
 import { Schema } from 'effect';
+import { BoardDocumentStatusSchema } from './board-document';
+import { ViewportBoardSelectionResultSchema } from './viewport';
 
 const Id = Schema.UUID.pipe(Schema.filter((id) => id !== '00000000-0000-0000-0000-000000000000'));
 export const SessionSequenceSchema = Schema.String.pipe(
@@ -100,8 +102,35 @@ export type BoardSessionAction = typeof BoardSessionActionSchema.Type;
 export type BoardSessionConfirmation = typeof BoardSessionConfirmationSchema.Type;
 export type BoardSessionActionFailure = typeof BoardSessionActionFailureSchema.Type;
 export type BoardSessionStatus = typeof BoardSessionStatusSchema.Type;
+export const BoardSessionIdentitySchema = Schema.Struct({ boardId: Id, installationId: Id });
+export type BoardSessionIdentity = typeof BoardSessionIdentitySchema.Type;
+export function sameSessionInstallation(
+  a: BoardSessionIdentity | null,
+  b: BoardSessionIdentity | null,
+): boolean {
+  return a === null || b === null
+    ? a === b
+    : sameId(a.boardId, b.boardId) && sameId(a.installationId, b.installationId);
+}
+export const BoardSessionRefreshSchema = Schema.Struct({
+  identity: BoardSessionIdentitySchema,
+  status: BoardSessionStatusSchema,
+  document: BoardDocumentStatusSchema,
+  selection: ViewportBoardSelectionResultSchema,
+}).pipe(
+  Schema.filter(
+    ({ identity, status, document, selection }) =>
+      sameSessionInstallation(identity, status.current) &&
+      sameId(identity.boardId, document.boardId) &&
+      sameId(identity.boardId, selection.boardId) &&
+      !document.deleted &&
+      document.revision === selection.revision,
+  ),
+);
+export type BoardSessionRefresh = typeof BoardSessionRefreshSchema.Type;
 export const BOARD_SESSION_EVENT = 'viewport://board-session-status';
 export const BOARD_SESSION_COMMANDS = {
   read: 'viewport_board_session_status',
   action: 'viewport_board_session_action',
+  refresh: 'viewport_board_session_refresh',
 } as const;

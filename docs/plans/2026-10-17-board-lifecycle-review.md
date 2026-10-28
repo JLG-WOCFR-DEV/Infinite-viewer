@@ -1223,3 +1223,58 @@ service Effect strict, workspace de statut indépendant des erreurs de contenu, 
 actions et resynchronisation de sélection/métadonnées sous identité d’installation même à révision
 inchangée. Puis reconstruction et qualification native avec disponibilité Mac fraîche. La politique
 automatique `None`, Sources/None, restauration intégrée, rouge Photo et régressions restent ouverts.
+
+## 24. UI ordonnée et projection de récupération : 19–20 octobre, qualification incomplète
+
+Le lot de travail est encore non committé, sur la base produit `4828f60` et documentation `77028bd`.
+Le [contrat](../../artifacts/v1-finalisation/session-ui-2026-10-18/contract.md) raccorde le statut natif
+à un service Effect strict et à un workspace séparé des erreurs de contenu. Subscribe précède Read,
+les séquences sont comparées en BigInt et null reste terminal, même après reconnexion ou réponse
+tardive. La confirmation d’une action ne suffit jamais à afficher Saved : une nouvelle observation
+autoritaire et une projection de sélection suivent aussi les réponses perdues.
+
+`viewport_board_session_refresh` lit les métadonnées, l’historique et le compte du document dans un
+snapshot catalogue. Le host libéré pendant l’I/O est ensuite revérifié avec installation, scope,
+révision et stamp capturé avant de retourner sélection en cache et statut séquencé. Cette commande
+ne prend pas de Departure, n’installe aucune sélection et ne modifie pas le format durable.
+
+La [revue Astra](../../artifacts/v1-finalisation/session-ui-2026-10-18/astra-review.md) a fait corriger
+l’abonnement échoué qui pouvait laisser réapparaître Saved, la projection qui invalidait une sélection
+en cours, les gestes non protégés dès Begin et la recréation de scène à révision égale. Un garde
+idempotent reste possédé jusqu’à la publication de End ou la fin du nettoyage ; End incertain le
+conserve après dispose. Les projections sautées restent signalées par Actualiser jusqu’à application
+effective. La dernière relecture ne signale plus de défaut concret ; c’est une revue statique.
+
+Le navigateur a ensuite révélé un défaut distinct : l’identité envoyée au schéma strict contenait
+le champ `modified` du statut courant. La projection construit maintenant exactement boardId et
+installationId ; une régression vérifie ces deux champs. Les quatre nouveaux parcours couvrent
+récupération, réponse perdue, invalidation terminale et affichage compact clair/sombre. Le contrôle
+de cadrage utilise une icône avec libellé accessible afin de préserver titre, compteur et actions à
+800 pixels. Les [captures](../../artifacts/v1-finalisation/session-ui-2026-10-18/identity-browser/visuals/)
+ont été inspectées.
+
+Les [preuves](../../artifacts/v1-finalisation/session-ui-2026-10-18/checkpoint.json) distinguent la suite
+complète (123 contrats et 973 tests frontend), les dernières régressions ciblées (70 tests), et les
+113 assertions navigateur sans échec. Le vérificateur de cette dernière campagne reste rouge pour
+une modification parallèle du seul document `docs/audit-2026-10-19.md` ; les empreintes produit
+étaient identiques. Le [constat de provenance](../../artifacts/v1-finalisation/session-ui-2026-10-18/identity-browser/provenance-followup.json)
+conserve cette différence sans remplacer le rapport d’origine. Typage, oxlint, oxfmt et rustfmt
+passent. React Doctor retrouve quatre avertissements de complexité déjà présents ; aucun score
+nouveau ni suppression de règle. Les délais de navigation à froid, le timeout du test de sélection
+50k et le rouge Photo antérieur restent ouverts malgré les campagnes suivantes réussies.
+
+La compilation application a attendu un verrou externe, puis s’est immobilisée sans diagnostic.
+Une relance sans cache incrémental s’immobilise également avant les tests. Le
+[diagnostic minimal](../../artifacts/v1-finalisation/session-ui-2026-10-18/compiler-probe.json) compile
+une structure simple en 274 ms ; la même structure avec `serde::Serialize` dépasse 45 secondes.
+La cause reste inconnue. Les campagnes possédées ont été arrêtées, sans toucher aux autres processus,
+aux caches ni aux réglages de sécurité. L’échantillonnage a expiré pendant la résolution des symboles ;
+spindump exigeait root et n’a pas été exécuté avec ce privilège.
+
+Les trois nouvelles régressions Rust ne sont donc pas déclarées réussies ; check sans défauts et
+Clippy du lot restent à exécuter. Le benchmark optimisé de projection 1k/100k est préparé mais n’a
+aucune mesure. Aucun budget ni écart historique n’est fermé. Aucun binaire applicatif nouveau,
+parcours Tauri ni sonde graphique n’a été exécuté. Le scénario IPC de récupération est étendu et un
+scénario UI natif utilise le vrai bouton, l’événement Saving et le compteur normalisé ; ils attendent
+une compilation puis une disponibilité Mac fraîche. Politique automatique `None`, restauration
+intégrée, Sources/None, performances et qualification de distribution restent ouverts.

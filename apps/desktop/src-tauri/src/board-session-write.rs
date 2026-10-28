@@ -394,6 +394,10 @@ impl Drop for Guard {
 #[cfg(test)]
 #[path = "board-session-write-bench.rs"]
 mod bench;
+
+#[cfg(test)]
+#[path = "board-session-refresh-bench.rs"]
+mod refresh_bench;
 #[cfg(test)]
 #[path = "board-session-write-tests.rs"]
 mod tests;

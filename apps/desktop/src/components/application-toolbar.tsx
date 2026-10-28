@@ -1,4 +1,5 @@
 import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
+import type { ReactNode } from 'react';
 import { IconButton } from '@infinite-viewer/ui';
 import * as stylex from '@stylexjs/stylex';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
@@ -25,6 +26,7 @@ import { ViewerOptionsMenu } from './viewer-options-menu';
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 
 interface ApplicationToolbarProps {
+  readonly sessionNotice?: ReactNode;
   readonly visible: boolean;
   readonly layoutMode: LayoutMode;
   readonly interfaceMode: InterfaceMode;
@@ -120,6 +122,7 @@ const styles = stylex.create({
 });
 
 export function ApplicationToolbar({
+  sessionNotice,
   visible,
   layoutMode,
   interfaceMode,
@@ -232,6 +235,7 @@ export function ApplicationToolbar({
       ) : null}
 
       <div {...stylex.props(styles.toolbarEnd)}>
+        {sessionNotice}
         {interfaceMode === 'gallery' ? (
           <IconButton
             data-testid="command-palette-trigger"

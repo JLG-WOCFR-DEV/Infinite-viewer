@@ -223,6 +223,9 @@ describe('native Photo commands inspired by Zeiger', () => {
   });
   it('plays APNG natively, selects a frame, saves color and exports the displayed copy', async function () {
     this.timeout(180_000);
+    await $('[data-testid="atlas-app"]').waitForDisplayed();
+    await activateDesktopE2EApp();
+    await showBalancedChrome();
     const directory = await mkdtemp(join(tmpdir(), 'infinite-viewer-animation-e2e-'));
     const source = join(directory, 'animated.png');
     const copy = join(directory, 'export.png');
@@ -290,10 +293,12 @@ describe('native Photo commands inspired by Zeiger', () => {
         };
       });
       await scrollControl('photo-edit-exposure');
+      await $('[data-testid="photo-edit-exposure"]').waitForDisplayed();
       await $('[data-testid="photo-edit-exposure"]').waitForEnabled();
       await changeRange('photo-edit-exposure', 4000);
       await changeRange('photo-edit-saturation', 0);
       await scrollControl('photo-edit-save');
+      await $('[data-testid="photo-edit-save"]').waitForDisplayed();
       await $('[data-testid="photo-edit-save"]').click({ x: 0, y: 0 });
       await expect($('[data-testid="photo-edit-status"]')).toHaveText('Réglages enregistrés');
       const saved = await browser.tauri.execute(

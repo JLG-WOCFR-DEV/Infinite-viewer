@@ -619,11 +619,45 @@ def selected_preview(connection: sqlite3.Connection, asset_id: bytes) -> str | N
     return None if row is None else row[0]
 
 
+
+def assert_v28_structure(connection: sqlite3.Connection) -> None:
+    assert connection.execute("SELECT singleton, generation FROM viewer_session_clock").fetchall() == [(1, 0)]
+    assert connection.execute("SELECT COUNT(*) FROM viewer_session").fetchone() == (0,)
+    assert connection.execute("PRAGMA foreign_key_list(viewer_session)").fetchall() == []
+    strict = {row[1]: row[5] for row in connection.execute("PRAGMA table_list")}
+    assert strict["viewer_session_clock"] == strict["viewer_session"] == 1
+    connection.execute("SAVEPOINT validate_viewer_session")
+    try:
+        invalid = [
+            ("INSERT INTO viewer_session_clock VALUES(2, 0)", ()),
+            ("UPDATE viewer_session_clock SET generation=-1 WHERE singleton=1", ()),
+        ]
+        valid = [1, 1, 1, '{"kind":"none"}', bytes(32), None, bytes(32)]
+        insert = "INSERT INTO viewer_session VALUES(?, ?, ?, ?, ?, ?, ?)"
+        for index, value in [(0, 2), (1, 0), (2, 0), (3, "é" * 2_097_153), (4, bytes(31)), (5, -1), (6, bytes(31))]:
+            row = valid.copy()
+            row[index] = value
+            invalid.append((insert, tuple(row)))
+        for statement, parameters in invalid:
+            try:
+                connection.execute(statement, parameters)
+            except sqlite3.IntegrityError:
+                pass
+            else:
+                raise AssertionError("Viewer session schema accepted an invalid singleton or bounded field")
+        connection.execute(insert, valid)
+        assert connection.execute("SELECT generation, destination FROM viewer_session").fetchone() == (1, '{"kind":"none"}')
+    finally:
+        connection.execute("ROLLBACK TO validate_viewer_session")
+        connection.execute("RELEASE validate_viewer_session")
+    assert connection.execute("SELECT COUNT(*) FROM viewer_session").fetchone() == (0,)
+
+
 def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 26, latest_version
+    assert latest_version == 28, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
     assert_v11_structure(connection)
@@ -637,6 +671,7 @@ def main() -> None:
     assert_v23_structure(connection)
     assert_v25_structure(connection)
     assert_v26_structure(connection)
+    assert_v28_structure(connection)
     for name in ["board_spatial_documents", "board_spatial_entries", "board_spatial_index"]:
         assert connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() == (1,)
     assert connection.execute("SELECT rtreecheck('board_spatial_index')").fetchone() == ("ok",)
@@ -880,7 +915,7 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 26, latest_version
+    assert latest_version == 28, latest_version
     operation_id = uuid.uuid4().bytes
     connection.execute(
         """INSERT INTO rename_operations(

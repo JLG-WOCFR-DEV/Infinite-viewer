@@ -1,4 +1,6 @@
 import { useApplicationClose } from './hooks/use-application-close';
+import { useBoardSession } from './hooks/use-board-session';
+import { BoardSessionStatus } from './components/board-session-status';
 import { ApplicationCloseDialog } from './components/application-close-dialog';
 import { BoardDocuments, BoardToolbar } from './components/board-documents';
 import { useBoardDocuments } from './hooks/use-board-documents';
@@ -142,13 +144,11 @@ function readInitialScanPage(scanRootId: string) {
 export function App() {
   const baseStores = useApplicationStoreBindings();
   const boards = useBoardDocuments();
+  const boardSession = useBoardSession(boards.workspace);
   const applicationClose = useApplicationClose(boards.workspace);
   const boardDocument = boards.snapshot.active;
   const boardActive = boardDocument !== null;
-  const boardContext = useMemo(
-    () => (boardDocument ? { boardId: boardDocument.boardId, revision: boardDocument.revision } : null),
-    [boardDocument],
-  );
+  const boardContext = boards.context;
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const query = useSourceQueryWorkspace({
     layoutMode: baseStores.layoutMode,
@@ -278,8 +278,8 @@ export function App() {
     [browseSort, collections.activeCollectionId, folderPrefix],
   );
   const rootBrowse = useBrowseClassificationFilter({
-    rootId: stores.rootId,
-    libraryStatus: stores.libraryStatus,
+    rootId: viewerActive ? null : stores.rootId,
+    libraryStatus: viewerActive ? 'idle' : stores.libraryStatus,
     catalogRevision: stores.catalogRevision,
     readPage: readScopedBrowsePage,
   });
@@ -1167,7 +1167,7 @@ export function App() {
       themeStyle={stores.themeStyle}
       fontFamily={stores.fontFamily}
       fontScale={stores.fontScale}
-      toolbarVisible={boardActive || (stores.toolbarVisible && !photoImmersive)}
+      toolbarVisible={boardActive || boardSession.attention || (stores.toolbarVisible && !photoImmersive)}
       statusBarVisible={stores.statusBarVisible && !photoImmersive && !boardActive}
       diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
       focusSession={stores.focusSession}
@@ -1176,11 +1176,16 @@ export function App() {
       photoBackground={stores.photoBackground}
     >
       {boardActive ? (
-        <BoardToolbar workspace={boards.workspace} snapshot={boards.snapshot} />
+        <BoardToolbar
+          workspace={boards.workspace}
+          snapshot={boards.snapshot}
+          session={<BoardSessionStatus session={boardSession} />}
+        />
       ) : (
         <ApplicationToolbar
+          sessionNotice={boardSession.attention ? <BoardSessionStatus session={boardSession} /> : null}
           onOpenTrashHistory={openTrashHistory}
-          visible={stores.toolbarVisible && !photoImmersive}
+          visible={boardSession.attention || (stores.toolbarVisible && !photoImmersive)}
           layoutMode={stores.layoutMode}
           interfaceMode={stores.interfaceMode}
           theme={stores.theme}
@@ -1304,6 +1309,7 @@ export function App() {
             onBoardSelect={boards.workspace.select}
             onBoardGestureCommit={boards.workspace.gestureResult}
             onBoardGestureBusy={boards.workspace.gestureBusy}
+            onBoardGestureBegin={boards.workspace.beginGesture}
             onBoardGestureError={boards.workspace.gestureError}
             catalogContext={boardActive ? null : catalogContext}
             sourceQueryContext={!boardActive && queryActive ? query.snapshot.context : null}
