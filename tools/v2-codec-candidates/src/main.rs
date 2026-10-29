@@ -4,11 +4,13 @@
 //! v2-codec-candidates inputs <dir> [--megapixels 24,100]   encodes the inputs with sips, ffmpeg and cjxl
 //! v2-codec-candidates run <dir> [--corpus <root>] [--samples <n>] [--jxl-label <version>] [--only <candidate>]
 //! v2-codec-candidates decode <candidate> <avif|jxl> <file> [--fixture <id>] [--reference <file>]
+//! v2-codec-candidates agree <candidate> <reference-candidate> <avif|jxl> <file>
 //! ```
 //!
 //! `run` decodes every input with every applicable candidate, each decode in a child process (`decode`) under a
 //! timeout, so a crash or a hang counts as a refusal and the peak memory is the child's own. Synthetic charts are
 //! measured against exit criterion 3; corpus files with a reference are compared with it in the working space.
+//! `agree` compares two candidates' decodes of one file, for corpus files without a reference.
 
 mod candidates;
 mod inputs;
@@ -64,11 +66,7 @@ fn run(args: &[String]) -> Result<()> {
                 [candidate, container, file, ..] => (candidate.as_str(), container.as_str(), file.as_str()),
                 _ => return Err("decode needs a candidate, a container and a file".into()),
             };
-            let container = match container {
-                "avif" => Container::Avif,
-                "jxl" => Container::JpegXl,
-                other => return Err(format!("unknown container {other}").into()),
-            };
+            let container = container_named(container)?;
             let report = decode_once(
                 candidate,
                 container,
@@ -93,7 +91,37 @@ fn run(args: &[String]) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
-        _ => Err("usage: v2-codec-candidates inputs <dir> | run <dir> [--corpus <root>] | decode …".into()),
+        Some("agree") => {
+            let [_, candidate, reference, container, file, ..] = args else {
+                return Err("agree needs two candidates, a container and a file".into());
+            };
+            let container = container_named(container)?;
+            let bytes = std::fs::read(file)?;
+            let decode = |name: &str| {
+                candidates::decode(name, container, &bytes).map(|d| working(d.width, d.height, &d.rgb))
+            };
+            let report = match (decode(candidate), decode(reference)) {
+                (Ok(a), Ok(b)) => {
+                    let opaque = vec![1.0; a.pixels.len()];
+                    let mut report = compare(&a, &b, &opaque);
+                    let max_abs = a
+                        .pixels
+                        .iter()
+                        .zip(&b.pixels)
+                        .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| (a - b).abs()))
+                        .fold(0.0_f64, f64::max);
+                    report["maxAbsDifference"] = json!(max_abs);
+                    report
+                }
+                (Err(error), _) | (_, Err(error)) => json!({ "status": "error", "error": error }),
+            };
+            println!("{report}");
+            Ok(())
+        }
+        _ => Err(
+            "usage: v2-codec-candidates inputs <dir> | run <dir> [--corpus <root>] | decode … | agree …"
+                .into(),
+        ),
     }
 }
 
@@ -115,6 +143,14 @@ fn peak_rss() -> Option<u64> {
     } else {
         rss * 1024
     })
+}
+
+fn container_named(name: &str) -> Result<Container> {
+    match name {
+        "avif" => Ok(Container::Avif),
+        "jxl" => Ok(Container::JpegXl),
+        other => Err(format!("unknown container {other}").into()),
+    }
 }
 
 fn working(width: u32, height: u32, rgb: &[f32]) -> WorkingImage {
