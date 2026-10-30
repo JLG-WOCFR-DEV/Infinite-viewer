@@ -317,10 +317,53 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
 - **Refus restant d'`avif-rust` :** l'AV1 en plusieurs tuiles des grands AVIF « caméra » n'a pas pu être reproduit
   sur une petite fixture ; le harnais de D10 le couvre avec les fichiers de 24 et 100 MP.
 
+#### Correctifs de robustesse, faits le 30 octobre 2026
+
+- **TIFF de 10, 12, 14, 24 et 32 bits :** le crate `image` refuse les quatre premières profondeurs. Il lit aussi
+  les échantillons entiers de 32 bits comme des flottants non normalisés : la v2 saturait, à 65 504 du fichier
+  16 bits au pire. Un lecteur `packed_tiff` les prend en charge : étiquettes par `tiff` 0.11.3, bandes ou tuiles
+  décompressées (sans compression, PackBits, LZW, Deflate), échantillons lus comme libtiff les range (flux de bits
+  poids fort d'abord, ou octets dans l'ordre du fichier pour 24 bits). Le prédicteur horizontal reste refusé à ces
+  profondeurs, comme dans libtiff, et les entiers de 64 bits aussi. Le contrat de `decoded-image` accepte
+  maintenant une source entière jusqu'à 32 bits (16 auparavant).
+- **TIFF, vérification :** l'image de test de libtiff, du domaine public, à chaque profondeur, dont deux
+  réécritures de `tiffcp` (petit-boutiste, en tuiles LZW et en PackBits). Chacune égale le fichier 16 bits à un
+  code près de la précision de ses données.
+- **`OpenEXR`, canaux choisis par leur nom :** un R, G ou B manquant vaut 0 ; un canal seul ou la luminance Y
+  seule donnent du gris, comme dans `ImageIO` et `OpenImageIO`. `WideFloatRange` (un canal G seul) se décode
+  donc.
+- **Bug trouvé en passant :** la couleur `OpenEXR` est prémultipliée par l'alpha, et le lecteur ne la divisait
+  pas. C'est corrigé, avec un test de régression.
+- **`OpenEXR` en luminance et chrominance (Y, RY, BY) :** `exr` 1.74 refuse la chrominance sous-échantillonnée dès
+  la validation de l'en-tête. Sur macOS, ces fichiers passent par `ImageIO`, qui les lit avec `OpenEXR`.
+  - La nouvelle fonction `decode_apple_float_samples` de `platform-image-codec` rend ses échantillons flottants
+    avant toute conversion de couleur. Les `chromaticities` sont lues dans l'en-tête par le lecteur.
+  - Le chemin habituel, dessiné par `ColorSync`, s'écarte de 13,6 % sur `XYZ.exr` : `ImageIO` l'étiquette XYZ D50
+    et adapte le blanc E. Le nouveau chemin évite cette adaptation.
+  - **Vérification :** sur deux mires générées avec `OpenEXR` 3.5.2 (Rec.709, et XYZ blanc E avec alpha), le
+    décodage égale celui de `RgbaInputFile`. Sur le corpus, `Rec709_YC` et `XYZ_YC` sont à 1,17 et 1,18 ΔE
+    moyen de `Rec709.exr` à pleine résolution, et jusqu'à 62 sur les contours. Cet écart est la perte du
+    sous-échantillonnage.
+  - **Hors macOS,** ces fichiers restent refusés.
+- **`p0_06.j2k` reste refusé :** il utilise une région d'intérêt (marqueur RGN, décalage de 11 dans l'en-tête
+  principal et de 9 dans celui de la tuile, sur la composante 0). hayro 0.4.1 n'implémente pas les régions
+  d'intérêt :
+  - il refuse un RGN dans l'en-tête d'une tuile ;
+  - il ignore un RGN dans l'en-tête principal, et décoderait alors faux sans erreur.
+
+  Aucun autre fichier du corpus n'a de RGN. Le correctif relève de hayro, en amont.
+
+- **Harnais (`p2-2-robustness`, sur `87e2ee0`) :** la v2 décode 61 images du corpus sur 68 (54 avant), contre 54
+  pour le V1. Restent `p0_06.j2k` et les six références PFM et PGX, qui ne sont pas des formats du produit.
+- **Rapport de base régénéré :** le rapport local `baseline-v1-8bit.json` a été écrasé par erreur le 30 octobre,
+  par une exécution sans le corpus. Il a été régénéré sur `87e2ee0`, avec le corpus. Ses chiffres V1 sont ceux du
+  tableau ci-dessus, inchangés ; seule la provenance `7203cb0` est perdue.
+
 **Reste pour P2.2 :**
 
-- les correctifs de robustesse ci-dessus ;
 - l'embarquement de libdav1d dans le bundle ;
+- les signalements en amont (régions d'intérêt de hayro, défauts de `jxl-oxide`, AV1 en tuiles d'`avif-rust`),
+  à envoyer avec accord ;
 - la mesure du temps de décodage à 24 et 100 MP, en P2.6.
 
 ### P2.3 Gain maps — 3 j
