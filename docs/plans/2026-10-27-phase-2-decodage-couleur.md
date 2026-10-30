@@ -159,14 +159,14 @@ Le calcul est dans `color-core`, sans dépendance nouvelle. La lecture des profi
 
 Pour chaque wrapper, une fonction `decode_working` renvoie une `DecodedImage`, à côté de la sortie 8 bits du V1.
 
-| Famille                                                    | Travail                                                                                                     |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Crate `image` (PNG, TIFF, EXR, HDR, JPEG, WebP, GIF, BMP…) | Lecture en 16 bits ou en flottant quand le format le permet, puis P2.1. `chromaticities` EXR lues           |
-| AVIF                                                       | PQ, HLG, 10 et 12 bits, sous-échantillonnage 4:2:0. Choix du décodeur : D10                                 |
-| JPEG XL                                                    | Sortie flottante de `jxl-oxide`, PQ, HLG, `intensity_target`. Montée de version et robustesse à 24 MP : D11 |
-| JPEG 2000                                                  | Chemin `components()` de hayro, 16 bits                                                                     |
-| HEIC, HEIF (macOS)                                         | ImageIO en flottant à plage étendue, profil conservé                                                        |
-| PSD, aperçus RAW, SVG                                      | Sortie f16 depuis leur source (8 ou 16 bits), sans gain de précision inventé                                |
+| Famille                                                    | Travail                                                                                                                               |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Crate `image` (PNG, TIFF, EXR, HDR, JPEG, WebP, GIF, BMP…) | Lecture en 16 bits ou en flottant quand le format le permet, puis P2.1. `chromaticities` EXR lues                                     |
+| AVIF                                                       | PQ, HLG, 10 et 12 bits, sous-échantillonnage 4:2:0. Décodeur : libdav1d avec le conteneur d'`avif-rust` 0.1.2, ImageIO en repli (D10) |
+| JPEG XL                                                    | Sortie flottante de `jxl-oxide` 0.12.6 avec `rayon` (D11), PQ, HLG, `intensity_target`                                                |
+| JPEG 2000                                                  | Chemin `components()` de hayro, 16 bits                                                                                               |
+| HEIC, HEIF (macOS)                                         | ImageIO en flottant à plage étendue, profil conservé                                                                                  |
+| PSD, aperçus RAW, SVG                                      | Sortie f16 depuis leur source (8 ou 16 bits), sans gain de précision inventé                                                          |
 
 - Chaque wrapper gagne un test avec une fixture de plus de 8 bits (`AGENTS.md`), et un test de non-régression V1 :
   mêmes octets 8 bits qu'avant.
@@ -203,8 +203,8 @@ pas touché ; P2.4 le branchera sur ce crate.
 - **Harnais :** la ligne `v2-decode` remplit le critère 3 sur les 8 fixtures, avec un ΔE2000 d'au plus 0,045 et
   une erreur de luminance d'au plus 4·10⁻⁴. Sur le corpus, la v2 décode 37 images sur 68, contre 54 pour le V1.
   Elle refuse encore :
-  - 10 AVIF, en attente de D10 ;
-  - 6 JPEG XL, en attente de D11 ;
+  - 10 AVIF, en attente du wrapper libdav1d (D10) ;
+  - 6 JPEG XL, en attente du wrapper `jxl-oxide` (D11) ;
   - 6 références PFM et PGX ;
   - les TIFF en 10, 12, 14 et 24 bits ;
   - les EXR sous-échantillonnés et à canal unique ;
@@ -351,14 +351,14 @@ P2.0 ──▶ P2.1 ──▶ P2.2 ──▶ P2.3 ──┐
 
 ## 6. Décisions
 
-| #   | Décision                                     | Bloque                                                                                                                                                                      | Proposition                                                                                                                                                                                                          |
-| --- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D7  | Corpus de fichiers réels                     | **Décidée le 27 octobre 2026** : R1 = 2 ou 3 HEIC que tu copies dans un dossier dédié ; R2 à R6 = jeux de conformance publics, proposés un par un avant tout téléchargement | R1 : 2 ou 3 HEIC que tu copies dans un dossier dédié ; R2 à R6 : jeux de conformance publics, après ton accord, source par source                                                                                    |
-| D10 | Décodeur AVIF                                | P2.2                                                                                                                                                                        | Mesuré les 28 et 29 octobre 2026 ([dossier](2026-10-28-d10-d11-mesures.md)) : libdav1d avec le conteneur d'`avif-rust` 0.1.2, ImageIO en repli ; `avif-rust` 0.1.2 décode comme libdav1d mais refuse l'AV1 en tuiles |
-| D11 | Montée de `jxl-oxide`                        | P2.2                                                                                                                                                                        | Mesuré le 28 octobre 2026 ([dossier](2026-10-28-d10-d11-mesures.md)) : 0.12.6, la dernière publiée, sans écart avec 0.12.5 ; activer `rayon` (× 2 à 2,9)                                                             |
-| D12 | Reprise du lot L2                            | P2.4                                                                                                                                                                        | Reprendre la conception de la partie crate, sans fusionner la branche Codex ; la branche reste parquée (D3)                                                                                                          |
-| D13 | Arête maximale et budget disque du cache f16 | P2.5                                                                                                                                                                        | 2048 px et 2 Gio par défaut, à mesurer sur le corpus                                                                                                                                                                 |
-| D14 | Budget de taille du binaire avec les codecs  | P2.6                                                                                                                                                                        | Décision sur les rapports bruts de P2.6                                                                                                                                                                              |
+| #   | Décision                                     | Bloque                                                                                                                                                                      | Proposition                                                                                                                                            |
+| --- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D7  | Corpus de fichiers réels                     | **Décidée le 27 octobre 2026** : R1 = 2 ou 3 HEIC que tu copies dans un dossier dédié ; R2 à R6 = jeux de conformance publics, proposés un par un avant tout téléchargement | R1 : 2 ou 3 HEIC que tu copies dans un dossier dédié ; R2 à R6 : jeux de conformance publics, après ton accord, source par source                      |
+| D10 | Décodeur AVIF                                | P2.2                                                                                                                                                                        | **Décidée le 30 octobre 2026** : libdav1d avec le conteneur d'`avif-rust` 0.1.2, ImageIO en repli sur macOS ([dossier](2026-10-28-d10-d11-mesures.md)) |
+| D11 | Montée de `jxl-oxide`                        | P2.2                                                                                                                                                                        | **Décidée le 30 octobre 2026** : 0.12.6, la dernière publiée, avec `rayon` activé ([dossier](2026-10-28-d10-d11-mesures.md))                           |
+| D12 | Reprise du lot L2                            | P2.4                                                                                                                                                                        | Reprendre la conception de la partie crate, sans fusionner la branche Codex ; la branche reste parquée (D3)                                            |
+| D13 | Arête maximale et budget disque du cache f16 | P2.5                                                                                                                                                                        | 2048 px et 2 Gio par défaut, à mesurer sur le corpus                                                                                                   |
+| D14 | Budget de taille du binaire avec les codecs  | P2.6                                                                                                                                                                        | Décision sur les rapports bruts de P2.6                                                                                                                |
 
 ## 7. Risques
 

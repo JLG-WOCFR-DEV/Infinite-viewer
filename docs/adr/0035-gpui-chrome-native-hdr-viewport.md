@@ -109,6 +109,9 @@ comes from wgpu and is re-read when the window changes display.
 - Every codec wrapper must change its output stage: `to_rgba8()` disappears, and each wrapper gets a test with a
   fixture deeper than 8 bits. `avif-rust` 0.0.6 and `jxl-oxide` 0.12 fail on valid 24 MP files. That is a V1
   defect too, fixed during the freeze.
+- Decided on 2026-10-30 (D10, D11): v2 decodes AV1 with libdav1d, a C library that ships inside the app (static or
+  as a signed dylib), with `avif-rust`'s container parser and ImageIO as the macOS fallback. `jxl-oxide` moves to
+  0.12.6 with its `rayon` pool. The measurements are in `docs/plans/2026-10-28-d10-d11-mesures.md`.
 - f16 doubles decoded and GPU memory. Only visible detail tiles are f16; thumbnails stay block-compressed.
 - The catalogue schema is unchanged, so V1 catalogues open in v2.
 
