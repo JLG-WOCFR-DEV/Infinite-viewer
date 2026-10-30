@@ -23,6 +23,8 @@ pub const CANDIDATES: &[(&str, Container)] = &[
     ("imageio", Container::Avif),
     ("jxl-oxide", Container::JpegXl),
     ("imageio", Container::JpegXl),
+    ("media-decode", Container::Avif),
+    ("media-decode", Container::JpegXl),
 ];
 
 /// A decoded image in the working space.
@@ -90,6 +92,7 @@ pub fn decode(candidate: &str, container: Container, bytes: &[u8]) -> Result<Dec
         ("dav1d", Container::Avif) => dav1d(bytes),
         ("dav1d+avif-rust", Container::Avif) => dav1d_avif_rust_container(bytes),
         ("jxl-oxide", Container::JpegXl) => jxl_oxide(bytes),
+        ("media-decode", _) => media_decode_v2(bytes),
         #[cfg(target_os = "macos")]
         ("imageio", _) => imageio(bytes),
         _ => Err(format!("no candidate {candidate} for {container:?}")),
@@ -501,7 +504,27 @@ fn jxl_oxide(bytes: &[u8]) -> Result<Decoded, String> {
     })
 }
 
-/// `ImageIO` through ColorSync into extended linear Rec.2020, as P2.2 decodes HEIF.
+/// The product's wrappers (decisions D10 and D11) through `media_decode::decode_working`.
+fn media_decode_v2(bytes: &[u8]) -> Result<Decoded, String> {
+    let start = Instant::now();
+    let image =
+        media_decode::decode_working(bytes, media_decode::Limits::default()).map_err(|e| e.to_string())?;
+    let rgb = image
+        .pixels()
+        .chunks_exact(4)
+        .flat_map(|pixel| pixel[..3].iter().map(|value| value.to_f32()))
+        .collect();
+    Ok(Decoded {
+        width: image.width(),
+        height: image.height(),
+        rgb,
+        source_bits: image.source().bits_per_sample(),
+        signal: format!("{:?}", image.source().signal()),
+        codec_ms: milliseconds(start),
+    })
+}
+
+/// `ImageIO` through `ColorSync` into extended linear Rec.2020, as P2.2 decodes HEIF.
 #[cfg(target_os = "macos")]
 fn imageio(bytes: &[u8]) -> Result<Decoded, String> {
     let start = Instant::now();

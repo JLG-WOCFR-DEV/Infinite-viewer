@@ -732,6 +732,8 @@ name = "infinite-viewer-media-decode"
 version = "0.0.1"
 dependencies = [
  "atlas-color-core",
+ "avif-rust 0.1.2",
+ "dav1d",
  "exr",
  "half",
  "image",
@@ -742,6 +744,7 @@ dependencies = [
  "infinite-viewer-psd-codec",
  "infinite-viewer-raw-preview-codec",
  "infinite-viewer-svg-codec",
+ "jxl-oxide",
  "png",
  "thiserror",
 ]

@@ -278,10 +278,49 @@ moyenne de charge de 10,7 avant et de 29 après ; le gain est donc plutôt sous-
 Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les rapports bruts sont sous
 `artifacts/v2/bench/` (`decode-before.json`, `decode-after.json`). P2.6 y ajoutera le 100 MP et la mémoire de pointe.
 
+#### AVIF et JPEG XL, faits le 30 octobre 2026
+
+- **AVIF (D10) :** `avif-rust` 0.1.2 lit le conteneur (`parse_rich_info` : grilles, boîtes `colr` nclx et ICC,
+  alpha, `prem`, `clap`, `irot`, `imir`, `av1C`) ; libdav1d 1.5 décode l'AV1, lié depuis le système par le crate
+  `dav1d` 0.11.1. Une image seule utilise les fils de libdav1d ; les cellules d'une grille se décodent en
+  parallèle. La conversion YUV → RGB 16 bits est la nôtre : chrominance bilinéaire à la position que déclare `av1C`
+  (centrée si inconnue, comme libavif), matrice et plage du nclx avant celles du flux. L'ICC décrit la couleur quand
+  il existe. `clli` donne le pic de contenu.
+- **JPEG XL (D11) :** `jxl-oxide` 0.12.6 avec `rayon`, lu par `Render::stream`, qui applique l'orientation, ajoute
+  l'alpha et compose les couleurs d'accompagnement. L'alpha associé est divisé.
+- **Trois défauts de `jxl-oxide` contournés, chacun avec son test :**
+  - **Gamut écrêté :** l'image XYB passe par du sRGB linéaire, écrêté à [0, 1] avant toute autre primaire. Le bleu
+    Rec.2020 saturé sortait à 0,48 au lieu de 1,0 (libjxl : 1,000). Une image XYB est donc rendue en primaires sRGB,
+    non écrêtée : linéaire en SDR, PQ signé en HDR, décodé par le wrapper.
+  - **HLG sans OOTF inverse :** l'encodage XYB → HLG ne l'applique pas. Le chemin PQ l'évite.
+  - **Profil ICC :** `rendered_icc()` a de faux colorants ; le wrapper prend `original_icc()`.
+- **Échantillons entiers hors plage :** le codage modulaire avec perte laisse des valeurs hors de [0, 1] (la moitié
+  des pixels de `sunset_logo`, jusqu'à 1,41). Une image codée en entiers, hors XYB, est ramenée à sa plage
+  nominale, comme le font la sortie entière de libjxl et ImageIO. C'était l'écart de 8,5 ΔE resté inexpliqué
+  pendant D11.
+- **Fixtures :** six mires AVIF et JPEG XL de plus de 8 bits (PQ 12 bits 4:4:4, HLG 10 bits 4:2:0 en plage
+  limitée, ICC Display P3, JPEG XL sans perte, XYB HLG, modulaire avec perte), encodées localement avec `ffmpeg`,
+  `sips` et `cjxl`. Leur provenance est dans `tests/fixtures/README.md`. La fixture libavif `alpha` + `irot`
+  couvre l'alpha et la rotation.
+- **Harnais :** la v2 décode 54 images du corpus sur 68, autant que le V1 (38 avant). Les 10 AVIF de R3 et les 6
+  JPEG XL de R4 passent. Comparés à leur référence, R4 `spot` est à 0,001 ΔE moyen (34,4 avant) et `sunset_logo`
+  à 0,13, au niveau d'ImageIO. Sur les mires, les JPEG XL sans perte remplissent le critère 3 (ΔE ≤ 0,04,
+  luminance exacte). Les AVIF restent sous 1 ΔE, sauf la mire P3 de `ffmpeg`, dont l'encodeur étiquette mal les
+  primaires ; leur erreur de luminance, de 1,5 à 3,7 %, dépasse le 1 % du critère, mais vient de l'encodage avec
+  perte : tous les décodeurs de D10 ont la même.
+- **Vitesse et mémoire, machine chargée (moyenne de charge 11 à 14) :** à 24 MP, 243 ms pour l'AVIF « caméra »,
+  234 ms pour la grille de `sips`, environ 1,1 s pour le JPEG XL (contre 540, 780 et 2 500 ms pour les prototypes
+  de D10 et D11). La mémoire de pointe monte à 678 Mio pour l'AVIF 24 MP, et 5,5 Gio pour le JPEG XL 100 MP. Le
+  budget est pour P2.6.
+- **Pas de téléchargement :** les crates venaient du cache de Cargo, résolus hors ligne. libdav1d est celui de
+  Homebrew ; l'embarquer dans l'app (construction statique ou dylib signée) reste à faire avant P2.6.
+- **Refus restant d'`avif-rust` :** l'AV1 en plusieurs tuiles des grands AVIF « caméra » n'a pas pu être reproduit
+  sur une petite fixture ; le harnais de D10 le couvre avec les fichiers de 24 et 100 MP.
+
 **Reste pour P2.2 :**
 
-- AVIF (D10) et JPEG XL (D11) ;
 - les correctifs de robustesse ci-dessus ;
+- l'embarquement de libdav1d dans le bundle ;
 - la mesure du temps de décodage à 24 et 100 MP, en P2.6.
 
 ### P2.3 Gain maps — 3 j
