@@ -13,8 +13,11 @@ use exr::prelude::{Encoding, Image, Layer, LayerAttributes, SpecificChannels, Ve
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageEncoder, ImageFormat, Rgba32FImage};
 use media_decode::{
-    DecodeError, Deferred, Format, Limits, decode_working, decode_working_named, detect, detect_named, orient,
+    DecodeError, Format, Limits, decode_working, decode_working_named, detect, detect_named, orient,
 };
+
+#[cfg(not(target_os = "macos"))]
+use media_decode::Deferred;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -346,14 +349,8 @@ fn limits_and_unsupported_formats_are_refused() -> TestResult {
         })
     );
     assert_eq!(detect(b"not an image"), Err(DecodeError::UnsupportedFormat));
-    assert_eq!(
-        detect(&[0xff, 0x0a, 0x00]),
-        Err(DecodeError::Deferred(Deferred::JpegXl))
-    );
-    assert_eq!(
-        detect(b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf"),
-        Err(DecodeError::Deferred(Deferred::Avif))
-    );
+    assert_eq!(detect(&[0xff, 0x0a, 0x00])?, Format::JpegXl);
+    assert_eq!(detect(b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf")?, Format::Avif);
     Ok(())
 }
 
@@ -567,5 +564,157 @@ fn heif_waits_for_its_platform_session_outside_macos() -> TestResult {
         decode_working(&bytes, Limits::default()),
         Err(DecodeError::Deferred(Deferred::Heif))
     );
+    Ok(())
+}
+
+/// A chart patch's centre: patches are 16 × 16, from the P2.0 chart layout.
+fn patch(image: &DecodedImage, index: u32) -> Result<[f32; 4], Box<dyn Error>> {
+    pixel(image, (index % 16) * 16 + 8, (index / 16) * 16 + 8)
+}
+
+fn relative_error(actual: f32, expected: f32) -> f32 {
+    (actual - expected).abs() / expected.abs().max(1.0)
+}
+
+#[test]
+fn twelve_bit_pq_avif_decodes_through_libdav1d() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/ffmpeg-av1-pq-12bit-444-256x48.avif.b64"
+    ))?;
+    assert_eq!(detect(&bytes)?, Format::Avif);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!((image.width(), image.height()), (256, 48));
+    assert_eq!(image.source().codec(), "avif");
+    assert_eq!(image.source().bits_per_sample(), 12);
+    assert!(matches!(
+        image.source().signal(),
+        ColorSignal::Cicp {
+            primaries: 9,
+            transfer: 16,
+            ..
+        }
+    ));
+    // Patch 15 holds 40× reference white. ffmpeg's RGB to 12-bit YCbCr conversion moves it by 3.7 %, the same with
+    // libdav1d, `avif-rust` and ImageIO in the D10 measurement.
+    let peak = patch(&image, 15)?;
+    assert!(relative_error(peak[1], 40.0) < 0.05, "{peak:?}");
+    assert!(image.working().hdr_headroom.ok_or("no headroom")? > 35.0);
+    Ok(())
+}
+
+#[test]
+fn ten_bit_hlg_avif_keeps_saturated_colours_on_the_bt2100_gain() -> TestResult {
+    // Regression for the ImageIO deviation measured for D10: HLG applied per channel lifts saturated blue to 1.55.
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/ffmpeg-av1-hlg-10bit-420-256x48.avif.b64"
+    ))?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!(image.source().bits_per_sample(), 10);
+    let blue = patch(&image, 18)?;
+    assert!(relative_error(blue[2], 1.0) < 0.05, "{blue:?}");
+    assert!(blue[0].abs() < 0.05 && blue[1].abs() < 0.05, "{blue:?}");
+    let peak = patch(&image, 15)?;
+    assert!(relative_error(peak[1], 4.9) < 0.03, "{peak:?}");
+    Ok(())
+}
+
+#[test]
+fn avif_with_an_icc_profile_reads_it_from_the_container() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/sips-av1-display-p3-icc-256x48.avif.b64"
+    ))?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert!(matches!(image.source().signal(), ColorSignal::Icc(_)));
+    assert!(image.source().bits_per_sample() > 8);
+    // Patch 16 is Display P3 red, outside sRGB: [0.754, 0.046, -0.001] in the working space.
+    assert!(close3(patch(&image, 16)?, [0.7538, 0.0457, -0.0012], 0.02));
+    Ok(())
+}
+
+#[test]
+fn avif_alpha_and_irot_come_from_the_container() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/libavif-alpha-irot.avif.b64"
+    ))?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!((image.width(), image.height()), (256, 512));
+    let alphas: Vec<f32> = (0..512)
+        .step_by(8)
+        .flat_map(|y| (0..256).step_by(8).map(move |x| (x, y)))
+        .map(|(x, y)| pixel(&image, x, y).map(|p| p[3]))
+        .collect::<Result<_, _>>()?;
+    assert!(alphas.iter().any(|a| *a < 0.99));
+    assert!(alphas.iter().any(|a| (*a - 1.0).abs() < 1e-3));
+    Ok(())
+}
+
+#[test]
+fn lossless_pq_jpeg_xl_decodes_exactly() -> TestResult {
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/cjxl-lossless-pq-16bit-256x48.jxl.b64"
+    ))?;
+    assert_eq!(detect(&bytes)?, Format::JpegXl);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!((image.width(), image.height()), (256, 48));
+    assert_eq!(image.source().codec(), "jpeg-xl");
+    assert_eq!(image.source().bits_per_sample(), 16);
+    let peak = patch(&image, 15)?;
+    // Lossless 16-bit: only the f16 output rounds.
+    assert!(relative_error(peak[1], 40.0) < 2e-3, "{peak:?}");
+    assert!(image.working().hdr_headroom.ok_or("no headroom")? > 39.0);
+    Ok(())
+}
+
+#[test]
+fn jpeg_xl_with_an_icc_profile_uses_the_original_profile() -> TestResult {
+    // Regression: `rendered_icc()` synthesises wrong colorants for an ICC-tagged, non-XYB image.
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/cjxl-lossless-display-p3-icc-16bit-256x48.jxl.b64"
+    ))?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert!(matches!(image.source().signal(), ColorSignal::Icc(_)));
+    assert!(close3(patch(&image, 16)?, [0.7538, 0.0457, -0.0012], 2e-3));
+    Ok(())
+}
+
+#[test]
+fn lossy_xyb_hlg_jpeg_xl_keeps_saturated_colours_like_libjxl() -> TestResult {
+    // Regression: rendered to HLG, `jxl-oxide` skips the inverse OOTF and saturated blue came out at 0.48. libjxl
+    // (`djxl`) gives 1.000 for this patch. The cause is a clamp to linear sRGB before other primaries.
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/cjxl-xyb-hlg-256x48.jxl.b64"
+    ))?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert!(matches!(
+        image.source().signal(),
+        ColorSignal::Cicp {
+            primaries: 1,
+            transfer: 8,
+            ..
+        }
+    ));
+    let blue = patch(&image, 18)?;
+    assert!(relative_error(blue[2], 1.0) < 0.05, "{blue:?}");
+    let peak = patch(&image, 15)?;
+    assert!(relative_error(peak[1], 4.9) < 0.03, "{peak:?}");
+    Ok(())
+}
+
+#[test]
+fn integer_jpeg_xl_is_clamped_to_its_nominal_range() -> TestResult {
+    // Regression: lossy modular coding leaves samples below 0 and above 1 (libjxl's float output reaches -0.129
+    // here); the conformance file `sunset_logo` was ΔE 8.5 from its reference until they were clamped.
+    let bytes = fixture(include_str!(
+        "../../../tests/fixtures/cjxl-lossy-modular-16bit-256x48.jxl.b64"
+    ))?;
+    let image = decode_working(&bytes, Limits::default())?;
+    assert_eq!(image.source().bits_per_sample(), 16);
+    let (low, high) = image
+        .pixels()
+        .chunks_exact(4)
+        .flat_map(|p| p[..3].iter().map(|v| v.to_f32()))
+        .fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v), high.max(v)));
+    // Unclamped, -0.129 is about -0.015 in linear light; clamped, only the primaries matrix rounds below 0.
+    assert!(low > -1e-3 && high <= 1.0 + 2e-3, "{low} {high}");
     Ok(())
 }

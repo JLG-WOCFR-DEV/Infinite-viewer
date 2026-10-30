@@ -8,10 +8,13 @@
 //! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), JPEG 2000 (up to 16 bits per
 //! component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC profile), the
 //! largest JPEG embedded in a RAW file and SVG at its intrinsic size (both 8-bit sources, widened without
-//! inventing precision), HEIC and HEIF through `ImageIO` in half float on macOS, and the other formats the `image`
-//! crate decodes (TIFF, JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). AVIF and JPEG XL
-//! wait for decisions D10 and D11; HEIF on Windows and Linux comes with those sessions.
+//! inventing precision), HEIC and HEIF through `ImageIO` in half float on macOS, AVIF through libdav1d with the
+//! container parser of `avif-rust` (decision D10), JPEG XL through `jxl-oxide` (decision D11), and the other formats
+//! the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). HEIF on
+//! Windows and Linux comes with those sessions.
 
+mod avif;
+mod jpeg_xl;
 mod raster;
 mod readers;
 
@@ -69,17 +72,17 @@ pub enum Format {
     Svgz,
     /// HEVC-coded HEIF (HEIC), decoded by the platform.
     Heif,
+    /// AV1-coded HEIF: the primary item and its alpha.
+    Avif,
+    /// A JPEG XL codestream or container: its first keyframe.
+    JpegXl,
     /// Another format of the `image` crate.
     Image(ImageFormat),
 }
 
-/// Formats left to later lots or decisions; [`detect`] names them so a caller can fall back.
+/// Formats left to later lots; [`decode_working`] names them so a caller can fall back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deferred {
-    /// Decoder choice: D10.
-    Avif,
-    /// `jxl-oxide` upgrade: D11.
-    JpegXl,
     /// HEIF outside macOS: WIC and libheif come with the Windows and Linux sessions.
     Heif,
 }
@@ -111,6 +114,10 @@ pub enum DecodeError {
     Svg(String),
     #[error("ImageIO: {0}")]
     Platform(String),
+    #[error("AVIF: {0}")]
+    Avif(String),
+    #[error("JPEG XL: {0}")]
+    JpegXl(String),
     #[error(transparent)]
     Conversion(#[from] ConversionError),
     #[error(transparent)]
@@ -142,10 +149,10 @@ pub fn detect_named(bytes: &[u8], extension: Option<&str>) -> Result<Format, Dec
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError::Deferred`] for AVIF and JPEG XL, and [`DecodeError::UnsupportedFormat`] otherwise.
+/// Returns [`DecodeError::UnsupportedFormat`] for bytes no reader recognises.
 pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
     if bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n") {
-        return Err(DecodeError::Deferred(Deferred::JpegXl));
+        return Ok(Format::JpegXl);
     }
     if bytes.starts_with(b"\0\0\0\x0cjP  \r\n\x87\n") || bytes.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
         return Ok(Format::Jpeg2000);
@@ -162,7 +169,7 @@ pub fn detect(bytes: &[u8]) -> Result<Format, DecodeError> {
     match image::guess_format(bytes).map_err(|_| DecodeError::UnsupportedFormat)? {
         ImageFormat::Png => Ok(Format::Png),
         ImageFormat::OpenExr => Ok(Format::OpenExr),
-        ImageFormat::Avif => Err(DecodeError::Deferred(Deferred::Avif)),
+        ImageFormat::Avif => Ok(Format::Avif),
         format @ (ImageFormat::Bmp
         | ImageFormat::Dds
         | ImageFormat::Farbfeld
@@ -228,6 +235,8 @@ pub fn decode_working_named(
         Format::Heif => readers::heif(bytes, limits)?,
         #[cfg(not(target_os = "macos"))]
         Format::Heif => return Err(DecodeError::Deferred(Deferred::Heif)),
+        Format::Avif => avif::avif(bytes, limits)?,
+        Format::JpegXl => jpeg_xl::jpeg_xl(bytes, limits)?,
         Format::Image(format) => readers::image_crate(bytes, format, None, limits)?,
     };
     raster::finish(&raster, source)

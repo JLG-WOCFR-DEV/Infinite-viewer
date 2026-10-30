@@ -20,11 +20,16 @@ atlas-jpeg2000-codec.workspace = true
 atlas-psd-codec.workspace = true
 atlas-raw-preview-codec.workspace = true
 atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec" }
+# Decision D10: the AVIF container parser (its AV1 decoder is not used) and libdav1d, linked from the system.
+avif-rust = "=0.1.2"
+dav1d = "=0.11.1"
 exr = "1.74.2"
 half.workspace = true
 image.workspace = true
 infinite-viewer-color-management = { path = "../color-management" }
 infinite-viewer-decoded-image = { path = "../decoded-image" }
+# Decision D11: 0.12.6 with its rayon pool, which the V1 build leaves out.
+jxl-oxide = { version = "0.12.6", default-features = false, features = [ "rayon" ] }
 png = "0.18.1"
 thiserror.workspace = true
 

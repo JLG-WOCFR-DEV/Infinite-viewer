@@ -29,6 +29,39 @@ only into temporary directories and never publish source bytes under `artifacts/
   The patch values are those of the P2.0 chart; HEVC is lossy, so tests allow a few percent.
 - Contain no personal metadata or source path.
 
+## AVIF charts (`ffmpeg-av1-*-256x48.avif.b64`, `sips-av1-display-p3-icc-256x48.avif.b64`)
+
+- Generated locally from the P2.0 synthetic charts that `v2-decode-conformance fixtures` writes:
+  - `ffmpeg-av1-pq-12bit-444`: `png16-rec2020-pq-cicp` through `ffmpeg` 9.0.2 and libaom, `-crf 0 -still-picture 1
+-pix_fmt yuv444p12le`, BT.2020 primaries and matrix, PQ, full range;
+  - `ffmpeg-av1-hlg-10bit-420`: `png16-rec2020-hlg-cicp`, `-crf 8 -pix_fmt yuv420p10le`, BT.2020, HLG, limited
+    range;
+  - `sips-av1-display-p3-icc`: `png16-display-p3-icc` through macOS 27.0.1 `sips -s format avif`, 10 bits with
+    a Display P3 profile in the container.
+- SHA-256: PQ `188efa06b076aa1e5e37f60a949f7e15ecdf3a225aa95c7c9934b62bbaced58b`, HLG
+  `39ede4e0862649de28ccd6a0f9366bdad3ecae6a61de09419f68465d3e40549c`, Display P3
+  `c2631a631429d66ba285036d55f5104126e198cd7591f40232ab257824005046`.
+- Purpose: the v2 AVIF path (libdav1d, decision D10), deeper than 8 bits, with 4:4:4 and 4:2:0, full and limited
+  range, PQ, HLG and an ICC profile. The patch values are those of the P2.0 chart; the codings are lossy or go
+  through ffmpeg's RGB to YCbCr conversion, so tests allow a few percent.
+- Contain no personal metadata or source path.
+
+## JPEG XL charts (`cjxl-*-256x48.jxl.b64`)
+
+- Generated locally with `cjxl` 0.12.0 (libjxl) from the P2.0 synthetic charts:
+  - `cjxl-lossless-pq-16bit`: `png16-rec2020-pq-cicp`, `-d 0`;
+  - `cjxl-lossless-display-p3-icc-16bit`: `png16-display-p3-icc`, `-d 0`, which keeps the ICC profile;
+  - `cjxl-xyb-hlg`: `png16-rec2020-hlg-cicp`, `-d 0.5` (lossy, XYB);
+  - `cjxl-lossy-modular-16bit`: `png16-srgb`, `-m 1 -d 2` (lossy modular, samples beyond the nominal range).
+- SHA-256: lossless PQ `341c8b91e2c9a6b34cf1fa4a1cbbfdc5c070d0bba4f6bc2cd2926d7a80d5e05c`, lossless Display P3
+  `5d1ab7846ab409cb4d9bb970fb109e89ec829b1f1d3072c1a56f3cfd33c52f0e`, XYB HLG
+  `3c5b13c79c39c7636d414a0081b8155a662bcd6eac8c8cc50a4009638a9ff519`, lossy modular
+  `3d244188427e8e4cbf8977546b5ede77a380a24d5b6c2a33ff7ae4433cc67761`.
+- Purpose: the v2 JPEG XL path (`jxl-oxide` 0.12.6, decision D11), deeper than 8 bits, and regressions for the
+  original ICC profile, saturated Rec.2020 colours in XYB (libjxl's `djxl` gives 1.000 for the HLG blue patch)
+  and the clamp of integer samples.
+- Contain no personal metadata or source path.
+
 ## `dds-dxt1-red-4x4.dds.b64`
 
 - Generated locally from the public DDS header layout documented by Microsoft.
