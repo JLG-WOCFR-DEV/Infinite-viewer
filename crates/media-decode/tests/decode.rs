@@ -718,3 +718,228 @@ fn integer_jpeg_xl_is_clamped_to_its_nominal_range() -> TestResult {
     assert!(low > -1e-3 && high <= 1.0 + 2e-3, "{low} {high}");
     Ok(())
 }
+
+/// Regression: the `image` crate refuses TIFF RGB at 10, 12, 14 and 24 bits. `GraphicsMagick` wrote the `libtiff`
+/// test image at each depth from one source; `tiffcp` rewrote two of them little-endian, tiled with LZW and with
+/// `PackBits`. Each must match the 16-bit file within one code of the data's precision, through the sRGB slope (at
+/// most 2.3) and f16 rounding. The 24-bit file came from an 8-bit build of `GraphicsMagick`, so it holds 8-bit
+/// data.
+#[test]
+fn odd_depth_tiff_matches_the_sixteen_bit_file() -> TestResult {
+    let reference = media_decode::decode_working(
+        &fixture(include_str!(
+            "../../../tests/fixtures/libtiff-flower-rgb-16-73x43.tif.b64"
+        ))?,
+        Limits::default(),
+    )?;
+    let variants = [
+        (
+            10,
+            10,
+            fixture(include_str!(
+                "../../../tests/fixtures/libtiff-flower-rgb-10-73x43.tif.b64"
+            ))?,
+        ),
+        (
+            12,
+            12,
+            fixture(include_str!(
+                "../../../tests/fixtures/tiffcp-flower-rgb-12-lzw-tiled-73x43.tif.b64"
+            ))?,
+        ),
+        (
+            14,
+            14,
+            fixture(include_str!(
+                "../../../tests/fixtures/tiffcp-flower-rgb-14-packbits-73x43.tif.b64"
+            ))?,
+        ),
+        (
+            24,
+            8,
+            fixture(include_str!(
+                "../../../tests/fixtures/libtiff-flower-rgb-24-73x43.tif.b64"
+            ))?,
+        ),
+    ];
+    for (bits, data_bits, bytes) in variants {
+        let image = media_decode::decode_working(&bytes, Limits::default())?;
+        assert_eq!((image.width(), image.height()), (73, 43));
+        assert_eq!(image.source().codec(), "tiff");
+        assert_eq!(image.source().bits_per_sample(), bits);
+        let worst = image
+            .pixels()
+            .iter()
+            .zip(reference.pixels())
+            .map(|(a, b)| (a.to_f32() - b.to_f32()).abs())
+            .fold(0.0_f32, f32::max);
+        let code = 1.0 / f32::from(u16::try_from((1_u32 << data_bits) - 1)?);
+        assert!(worst <= code.mul_add(2.3, 5e-4), "{bits} bits: {worst}");
+    }
+    Ok(())
+}
+
+/// An `OpenEXR` file of `width` × 1 pixels with arbitrary float channels.
+fn exr_channels(
+    width: usize,
+    channels: &[(&str, Vec<f32>)],
+    chromaticities: Option<[[f32; 2]; 4]>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    use exr::prelude::{AnyChannel, AnyChannels, FlatSamples, SmallVec};
+    let list: SmallVec<[AnyChannel<FlatSamples>; 4]> = channels
+        .iter()
+        .map(|(name, values)| AnyChannel::new(*name, FlatSamples::F32(values.clone())))
+        .collect();
+    let layer = Layer::new(
+        (width, 1),
+        LayerAttributes::default(),
+        Encoding::SMALL_LOSSLESS,
+        AnyChannels::sort(list),
+    );
+    let mut image = Image::from_layer(layer);
+    image.attributes.chromaticities =
+        chromaticities.map(|[r, g, b, w]| exr::meta::attribute::Chromaticities {
+            red: Vec2(r[0], r[1]),
+            green: Vec2(g[0], g[1]),
+            blue: Vec2(b[0], b[1]),
+            white: Vec2(w[0], w[1]),
+        });
+    let mut out = Cursor::new(Vec::new());
+    image.write().non_parallel().to_buffered(&mut out)?;
+    Ok(out.into_inner())
+}
+
+/// Regression: an `OpenEXR` file without R, G and B was refused, such as the lone G channel of `WideFloatRange`.
+/// A lone channel and luminance are grey; a missing colour channel among R, G and B is 0.
+#[test]
+fn exr_without_full_rgb_reads_grey_or_fills_the_missing_channel() -> TestResult {
+    let lone = decode_working(
+        &exr_channels(2, &[("G", vec![0.5, 2.0])], None)?,
+        Limits::default(),
+    )?;
+    assert_eq!(lone.source().bits_per_sample(), 32);
+    assert!(close3(pixel(&lone, 0, 0)?, [0.5; 3], 2e-3));
+    assert!(close3(pixel(&lone, 1, 0)?, [2.0; 3], 2e-3));
+    let luminance = decode_working(
+        &exr_channels(1, &[("Y", vec![0.25]), ("A", vec![1.0])], None)?,
+        Limits::default(),
+    )?;
+    assert!(close3(pixel(&luminance, 0, 0)?, [0.25; 3], 2e-3));
+    let two = decode_working(
+        &exr_channels(1, &[("R", vec![0.5]), ("G", vec![0.25])], None)?,
+        Limits::default(),
+    )?;
+    let expected = mul_vec(&conversion(Primaries::Srgb, Primaries::Rec2020), [0.5, 0.25, 0.0]);
+    assert!(close3(pixel(&two, 0, 0)?, expected, 2e-3));
+    assert!(
+        decode_working(
+            &exr_channels(1, &[("Z", vec![1.0]), ("depth", vec![2.0])], None)?,
+            Limits::default()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+/// Regression: `OpenEXR` colour is premultiplied by alpha, and the working space holds straight alpha.
+#[test]
+fn exr_alpha_is_divided_out_of_the_colour() -> TestResult {
+    let premultiplied = decode_working(
+        &exr_channels(
+            1,
+            &[
+                ("R", vec![0.25]),
+                ("G", vec![0.5]),
+                ("B", vec![0.0]),
+                ("A", vec![0.5]),
+            ],
+            None,
+        )?,
+        Limits::default(),
+    )?;
+    let expected = mul_vec(&conversion(Primaries::Srgb, Primaries::Rec2020), [0.5, 1.0, 0.0]);
+    let decoded = pixel(&premultiplied, 0, 0)?;
+    assert!(close3(decoded, expected, 2e-3), "{decoded:?} vs {expected:?}");
+    assert!((decoded[3] - 0.5).abs() < 1e-3);
+    Ok(())
+}
+
+/// What `OpenEXR` 3.5.2's `RgbaInputFile` reads back at each patch centre of the luminance and chroma charts: RGBA in
+/// the file's primaries, colour premultiplied. The charts are lossy (chroma at half resolution, rounded), so this,
+/// not the values written, is the reference. `tests/fixtures/README.md` gives the generator.
+const YC_REC709_OPENEXR: [[f32; 4]; 8] = [
+    [0.995_605_47, 0.998_046_9, 1.030_273_4, 1.0],
+    [0.181_762_7, 0.179_199_22, 0.178_710_94, 1.0],
+    [0.791_015_6, 0.202_636_72, 0.100_097_656, 1.0],
+    [0.108_947_754, 0.597_167_97, 0.203_369_14, 1.0],
+    [0.051_879_883, 0.099_914_55, 0.697_265_6, 1.0],
+    [3.990_234_4, 3.503_906_3, 3.103_515_6, 1.0],
+    [0.602_539_06, 0.498_046_88, 0.053_405_76, 1.0],
+    [0.150_268_55, 0.200_683_6, 0.247_802_73, 1.0],
+];
+const YCA_XYZ_OPENEXR: [[f32; 4]; 8] = [
+    [0.996_582_03, 1.0, 1.041_992_2, 1.0],
+    [0.183_593_75, 0.179_687_5, 0.178_955_08, 1.0],
+    [0.788_085_94, 0.200_195_31, 0.100_097_656, 1.0],
+    [0.122_192_38, 0.601_562_5, 0.206_787_11, 1.0],
+    [0.050_842_285, 0.100_097_656, 0.687_988_3, 1.0],
+    [3.978_515_6, 3.5, 3.136_718_8, 1.0],
+    [0.607_421_9, 0.5, 0.054_687_5, 1.0],
+    [0.150_146_48, 0.200_195_31, 0.247_070_31, 0.5],
+];
+
+/// Regression: `exr` refuses chroma subsampling, so luminance and chroma files (Y, RY, BY at half resolution) were
+/// refused. On macOS `ImageIO` rebuilds RGB; its samples must follow the file's chromaticities, white E included,
+/// without `ColorSync`'s adaptation, and lose the premultiplication. The reference is `OpenEXR`'s own decode,
+/// written as RGB with the same chromaticities.
+#[cfg(target_os = "macos")]
+#[test]
+fn subsampled_luminance_chroma_exr_follows_its_chromaticities() -> TestResult {
+    let xyz = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [1.0 / 3.0, 1.0 / 3.0]];
+    let charts = [
+        (
+            fixture(include_str!(
+                "../../../tests/fixtures/openexr-yc-rec709-64x32.exr.b64"
+            ))?,
+            None,
+            YC_REC709_OPENEXR,
+        ),
+        (
+            fixture(include_str!(
+                "../../../tests/fixtures/openexr-yca-xyz-64x32.exr.b64"
+            ))?,
+            Some(xyz),
+            YCA_XYZ_OPENEXR,
+        ),
+    ];
+    for (bytes, chromaticities, openexr) in charts {
+        let image = decode_working(&bytes, Limits::default())?;
+        assert_eq!((image.width(), image.height()), (64, 32));
+        assert_eq!(image.source().bits_per_sample(), 16);
+        let straight = |c: usize| openexr.iter().map(|p| p[c] / p[3]).collect();
+        let reference = decode_working(
+            &exr_channels(
+                8,
+                &[("R", straight(0)), ("G", straight(1)), ("B", straight(2))],
+                chromaticities,
+            )?,
+            Limits::default(),
+        )?;
+        for (index, decoded) in openexr.iter().enumerate() {
+            let x = u32::try_from(index % 4)? * 16 + 8;
+            let y = u32::try_from(index / 4)? * 16 + 8;
+            let actual = pixel(&image, x, y)?;
+            let expected = pixel(&reference, u32::try_from(index)?, 0)?;
+            let worst = (0..3)
+                .map(|c| relative_error(actual[c], expected[c]))
+                .fold(0.0_f32, f32::max);
+            assert!(worst <= 2e-3, "patch {index}: {actual:?} vs {expected:?}");
+            assert!(
+                (actual[3] - decoded[3]).abs() < 1e-3,
+                "patch {index} alpha {}",
+                actual[3]
+            );
+        }
+    }
+    Ok(())
+}

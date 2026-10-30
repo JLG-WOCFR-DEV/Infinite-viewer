@@ -3,6 +3,10 @@
 //! `ImageIO` decodes the primary image; `ColorSync` draws it into a 16-bit float bitmap in
 //! `kCGColorSpaceExtendedLinearITUR_2020`, which keeps colours outside Rec.2020 and values above 1.0. The V1 path
 //! (`imageio`'s 8-bit BGRA) is unchanged; this module adds the v2 path beside it.
+//!
+//! [`decode_apple_float_samples`] returns the float samples `ImageIO` decoded instead, with no colour matching, for
+//! a caller that manages colour itself: `ImageIO` labels an `OpenEXR` file with XYZ chromaticities as D50 CIE XYZ,
+//! so `ColorSync` would adapt a white the file does not intend.
 
 #![allow(
     unsafe_code,
@@ -81,6 +85,12 @@ unsafe extern "C" {
     fn CGImageGetHeight(image: CFTypeRef) -> usize;
     fn CGImageGetBitsPerComponent(image: CFTypeRef) -> usize;
     fn CGImageGetColorSpace(image: CFTypeRef) -> CFTypeRef;
+    fn CGImageGetBitsPerPixel(image: CFTypeRef) -> usize;
+    fn CGImageGetBytesPerRow(image: CFTypeRef) -> usize;
+    fn CGImageGetBitmapInfo(image: CFTypeRef) -> u32;
+    fn CGImageGetDataProvider(image: CFTypeRef) -> CFTypeRef;
+    fn CGDataProviderCopyData(provider: CFTypeRef) -> CFTypeRef;
+    fn CGColorSpaceGetNumberOfComponents(space: CFTypeRef) -> usize;
     fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
     fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
     fn CGColorSpaceUsesITUR_2100TF(space: CFTypeRef) -> bool;
@@ -145,7 +155,34 @@ pub enum AppleFloatError {
     BitmapUnavailable,
     #[error("ImageIO image dimensions are invalid")]
     InvalidDimensions,
+    #[error("ImageIO decoded the image to a sample layout other than 16- or 32-bit float")]
+    UnsupportedLayout,
 }
+
+/// The primary image of an `ImageIO` source as `ImageIO` decoded it: float samples before any colour matching.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppleFloatSamples {
+    pub width: u32,
+    pub height: u32,
+    /// Interleaved channels per pixel: the colour space's components (1 or 3), then alpha when present.
+    pub channels: u8,
+    /// Samples as stored, unclamped. Rows are not yet oriented.
+    pub samples: Vec<f32>,
+    /// Whether the alpha channel is premultiplied into the colour channels.
+    pub premultiplied: bool,
+    /// EXIF orientation of the primary image (1 when absent).
+    pub orientation_exif: u8,
+    /// Bits per component the source stores, when `ImageIO` reports it.
+    pub source_bits: Option<u8>,
+    /// The ICC data of the colour space `ImageIO` gave the samples.
+    pub icc_profile: Option<Vec<u8>>,
+}
+
+/// `kCGBitmapFloatComponents`.
+const FLOAT_COMPONENTS: u32 = 1 << 8;
+/// `kCGBitmapAlphaInfoMask` and `kCGBitmapByteOrderMask`.
+const ALPHA_INFO: u32 = 0x1f;
+const BYTE_ORDER: u32 = 0x7000;
 
 /// Decodes the primary image of `bytes` (HEIC, HEIF, or any format `ImageIO` reads) to half-float extended linear
 /// Rec.2020.
@@ -155,39 +192,17 @@ pub enum AppleFloatError {
 /// Returns an [`AppleFloatError`] when `ImageIO` cannot read the source, the image exceeds `max_pixels`, or the bitmap
 /// cannot be created.
 pub fn decode_apple_float(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleFloat, AppleFloatError> {
-    let length = CFIndex::try_from(bytes.len()).map_err(|_| AppleFloatError::InvalidSource)?;
-    // SAFETY: the CFData borrows `bytes` (kCFAllocatorNull never frees them) and is released before this function
-    // returns, while `bytes` is still borrowed.
-    let data = Owned::new(unsafe {
-        CFDataCreateWithBytesNoCopy(std::ptr::null(), bytes.as_ptr(), length, kCFAllocatorNull)
-    })
-    .ok_or(AppleFloatError::InvalidSource)?;
-    // SAFETY: `data` is a valid CFData; a NULL options dictionary is allowed.
-    let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })
-        .ok_or(AppleFloatError::InvalidSource)?;
-    // SAFETY: `source` is a valid CGImageSource.
-    if unsafe { CGImageSourceGetCount(source.0) } == 0 {
-        return Err(AppleFloatError::NoImage);
-    }
-    // SAFETY: as above.
-    let index = unsafe { CGImageSourceGetPrimaryImageIndex(source.0) };
-    let (declared, orientation_exif, source_bits) = properties(&source, index);
-    if let Some((width, height)) = declared {
-        check_pixels(width, height, max_pixels)?;
-    }
-    // SAFETY: `index` is the primary index ImageIO reported for this source.
-    let image = Owned::new(unsafe { CGImageSourceCreateImageAtIndex(source.0, index, std::ptr::null()) })
-        .ok_or(AppleFloatError::NoImage)?;
-    // SAFETY: `image` is a valid CGImage; the getters do not transfer ownership.
-    let (width, height, bits, space) = unsafe {
-        (
-            CGImageGetWidth(image.0),
-            CGImageGetHeight(image.0),
-            CGImageGetBitsPerComponent(image.0),
-            CGImageGetColorSpace(image.0),
-        )
-    };
-    check_pixels(width, height, max_pixels)?;
+    let primary = Primary::open(bytes, max_pixels)?;
+    let Primary {
+        image,
+        width,
+        height,
+        bits,
+        space,
+        orientation_exif,
+        source_bits,
+        _source,
+    } = primary;
     let (icc_profile, itur_2100_transfer) = colour_space(space);
     let rgba_f16 = draw(&image, width, height)?;
     Ok(DecodedAppleFloat {
@@ -199,6 +214,209 @@ pub fn decode_apple_float(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleF
         icc_profile,
         itur_2100_transfer,
     })
+}
+
+/// Decodes the primary image of `bytes` to the float samples `ImageIO` produced, without colour matching.
+///
+/// # Errors
+///
+/// As [`decode_apple_float`], and [`AppleFloatError::UnsupportedLayout`] when `ImageIO` decoded to integers or to a
+/// float layout this function does not read.
+pub fn decode_apple_float_samples(
+    bytes: &[u8],
+    max_pixels: u64,
+) -> Result<AppleFloatSamples, AppleFloatError> {
+    let primary = Primary::open(bytes, max_pixels)?;
+    // SAFETY: `primary.image` is a valid CGImage and `primary.space` its borrowed colour space; the getters do not
+    // transfer ownership.
+    let (bits_per_pixel, bytes_per_row, info, components) = unsafe {
+        (
+            CGImageGetBitsPerPixel(primary.image.0),
+            CGImageGetBytesPerRow(primary.image.0),
+            CGImageGetBitmapInfo(primary.image.0),
+            if primary.space.is_null() {
+                0
+            } else {
+                CGColorSpaceGetNumberOfComponents(primary.space)
+            },
+        )
+    };
+    let layout = SampleLayout::new(info, primary.bits, bits_per_pixel, components)?;
+    // SAFETY: as above; the provider is borrowed and the copied CFData is owned and released by `Owned`.
+    let data = Owned::new(unsafe { CGDataProviderCopyData(CGImageGetDataProvider(primary.image.0)) })
+        .ok_or(AppleFloatError::UnsupportedLayout)?;
+    // SAFETY: `data` is a valid CFData whose bytes live until it is released at the end of this function.
+    let (pointer, length) = unsafe { (CFDataGetBytePtr(data.0), CFDataGetLength(data.0)) };
+    let length = usize::try_from(length).map_err(|_| AppleFloatError::UnsupportedLayout)?;
+    let needed = bytes_per_row
+        .checked_mul(primary.height - 1)
+        .and_then(|rows| rows.checked_add(primary.width * bits_per_pixel / 8))
+        .ok_or(AppleFloatError::InvalidDimensions)?;
+    if pointer.is_null() || length < needed {
+        return Err(AppleFloatError::UnsupportedLayout);
+    }
+    // SAFETY: `pointer` addresses `length` readable bytes owned by `data`, which outlives this slice.
+    let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
+    let samples = layout.read(bytes, primary.width, primary.height, bytes_per_row);
+    let (icc_profile, _) = colour_space(primary.space);
+    Ok(AppleFloatSamples {
+        width: u32::try_from(primary.width).map_err(|_| AppleFloatError::InvalidDimensions)?,
+        height: u32::try_from(primary.height).map_err(|_| AppleFloatError::InvalidDimensions)?,
+        channels: u8::try_from(layout.channels()).map_err(|_| AppleFloatError::UnsupportedLayout)?,
+        samples,
+        premultiplied: layout.premultiplied,
+        orientation_exif: primary.orientation_exif,
+        source_bits: primary.source_bits.or_else(|| u8::try_from(primary.bits).ok()),
+        icc_profile,
+    })
+}
+
+/// The primary image of a source, with what both decodes read from it.
+struct Primary {
+    image: Owned,
+    width: usize,
+    height: usize,
+    bits: usize,
+    /// Borrowed from `image`.
+    space: CFTypeRef,
+    orientation_exif: u8,
+    source_bits: Option<u8>,
+    /// Keeps the `CGImageSource` alive as long as the image, which `ImageIO` may decode lazily from it.
+    _source: (Owned, Owned),
+}
+
+impl Primary {
+    fn open(bytes: &[u8], max_pixels: u64) -> Result<Self, AppleFloatError> {
+        let length = CFIndex::try_from(bytes.len()).map_err(|_| AppleFloatError::InvalidSource)?;
+        // SAFETY: the CFData borrows `bytes` (kCFAllocatorNull never frees them); callers release it, inside
+        // `Primary`, before they return and while `bytes` is still borrowed.
+        let data = Owned::new(unsafe {
+            CFDataCreateWithBytesNoCopy(std::ptr::null(), bytes.as_ptr(), length, kCFAllocatorNull)
+        })
+        .ok_or(AppleFloatError::InvalidSource)?;
+        // SAFETY: `data` is a valid CFData; a NULL options dictionary is allowed.
+        let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })
+            .ok_or(AppleFloatError::InvalidSource)?;
+        // SAFETY: `source` is a valid CGImageSource.
+        if unsafe { CGImageSourceGetCount(source.0) } == 0 {
+            return Err(AppleFloatError::NoImage);
+        }
+        // SAFETY: as above.
+        let index = unsafe { CGImageSourceGetPrimaryImageIndex(source.0) };
+        let (declared, orientation_exif, source_bits) = properties(&source, index);
+        if let Some((width, height)) = declared {
+            check_pixels(width, height, max_pixels)?;
+        }
+        // SAFETY: `index` is the primary index ImageIO reported for this source.
+        let image = Owned::new(unsafe { CGImageSourceCreateImageAtIndex(source.0, index, std::ptr::null()) })
+            .ok_or(AppleFloatError::NoImage)?;
+        // SAFETY: `image` is a valid CGImage; the getters do not transfer ownership.
+        let (width, height, bits, space) = unsafe {
+            (
+                CGImageGetWidth(image.0),
+                CGImageGetHeight(image.0),
+                CGImageGetBitsPerComponent(image.0),
+                CGImageGetColorSpace(image.0),
+            )
+        };
+        check_pixels(width, height, max_pixels)?;
+        Ok(Self {
+            image,
+            width,
+            height,
+            bits,
+            space,
+            orientation_exif,
+            source_bits,
+            _source: (source, data),
+        })
+    }
+}
+
+/// Where the float samples of one pixel sit in a `CGImage` bitmap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SampleLayout {
+    /// Bytes per component: 2 (half) or 4.
+    width: usize,
+    little_endian: bool,
+    /// Components of the colour space.
+    colour: usize,
+    /// Index of alpha within a pixel, when kept.
+    alpha: Option<usize>,
+    /// Index of the first colour component within a pixel.
+    first_colour: usize,
+    /// Components stored per pixel, skipped ones included.
+    stored: usize,
+    premultiplied: bool,
+}
+
+impl SampleLayout {
+    fn new(info: u32, bits: usize, bits_per_pixel: usize, colour: usize) -> Result<Self, AppleFloatError> {
+        if info & FLOAT_COMPONENTS == 0 || !matches!(bits, 16 | 32) || !matches!(colour, 1 | 3) {
+            return Err(AppleFloatError::UnsupportedLayout);
+        }
+        let little_endian = match (info & BYTE_ORDER, bits) {
+            (0x1000, 16) | (0x2000, 32) => true,
+            (0x3000, 16) | (0x4000, 32) => false,
+            _ => return Err(AppleFloatError::UnsupportedLayout),
+        };
+        // kCGImageAlpha: None 0, PremultipliedLast 1, PremultipliedFirst 2, Last 3, First 4, NoneSkipLast 5,
+        // NoneSkipFirst 6.
+        let (extra, alpha_first, kept, premultiplied) = match info & ALPHA_INFO {
+            0 => (0, false, false, false),
+            1 => (1, false, true, true),
+            2 => (1, true, true, true),
+            3 => (1, false, true, false),
+            4 => (1, true, true, false),
+            5 => (1, false, false, false),
+            6 => (1, true, false, false),
+            _ => return Err(AppleFloatError::UnsupportedLayout),
+        };
+        let stored = colour + extra;
+        if bits_per_pixel != stored * bits {
+            return Err(AppleFloatError::UnsupportedLayout);
+        }
+        Ok(Self {
+            width: bits / 8,
+            little_endian,
+            colour,
+            alpha: kept.then_some(if alpha_first { 0 } else { colour }),
+            first_colour: usize::from(alpha_first),
+            stored,
+            premultiplied,
+        })
+    }
+
+    fn channels(&self) -> usize {
+        self.colour + usize::from(self.alpha.is_some())
+    }
+
+    /// Colour then alpha for each pixel, as f32.
+    fn read(&self, bytes: &[u8], width: usize, height: usize, bytes_per_row: usize) -> Vec<f32> {
+        let sample = |at: usize| -> f32 {
+            let raw = &bytes[at..at + self.width];
+            match (self.width, self.little_endian) {
+                (2, true) => f16::from_le_bytes([raw[0], raw[1]]).to_f32(),
+                (2, false) => f16::from_be_bytes([raw[0], raw[1]]).to_f32(),
+                (_, true) => f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+                (_, false) => f32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]),
+            }
+        };
+        let pixel_bytes = self.stored * self.width;
+        let mut out = Vec::with_capacity(width * height * self.channels());
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = y * bytes_per_row + x * pixel_bytes;
+                for c in 0..self.colour {
+                    out.push(sample(pixel + (self.first_colour + c) * self.width));
+                }
+                if let Some(alpha) = self.alpha {
+                    out.push(sample(pixel + alpha * self.width));
+                }
+            }
+        }
+        out
+    }
 }
 
 fn check_pixels(width: usize, height: usize, max_pixels: u64) -> Result<(), AppleFloatError> {

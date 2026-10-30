@@ -119,3 +119,91 @@ tests still exercise byte-exact third-party documents.
 - `upstream-psd-0.3.5-gimp-empty-channel.psd.b64`: GIMP group edge case containing an RLE-compressed empty channel;
   source `groups/rle-compressed-empty-channel.psd`; SHA-256
   `7c07c1d4628fbdfdb3faab015f9c19c3b163a768460a399938a47fd2363e6ea7`.
+
+## TIFF at 10, 12, 14 and 24 bits (`libtiff-flower-rgb-*`, `tiffcp-flower-rgb-*`)
+
+- Source: `libtiffpic/depth/flower-rgb-contig-{10,16,24}.tif` from AcademySoftwareFoundation/OpenImageIO-images,
+  commit `d13e98f92b4e75ae7cd949cc5aa1df219560fb93` (corpus entries `R6-tiff-rgb-contig-*`). Written by Bob
+  Friesenhahn with GraphicsMagick 1.2; `libtiffpic/depth/README.txt` places them in the public domain.
+- Stored unchanged: `libtiff-flower-rgb-10-73x43.tif` (big-endian, uncompressed, strips), SHA-256
+  `68168ea1c2e50e674a7c5c41e5b055c881adf8cb940d0fd033a927a7ebdd7b6f`; `libtiff-flower-rgb-16-73x43.tif`, the
+  reference, SHA-256 `ab3d6b619a198ff2e5fdd8f9752bf43c5b03a782625b1f0e3f2cfe0f20c4b24a`;
+  `libtiff-flower-rgb-24-73x43.tif` (little-endian, written by an 8-bit build, so it holds 8-bit data), SHA-256
+  `bbb2b4ca6d7eeee4737c6963c99ef68fb6971cf6ccee463427a8246574bc6440`.
+- Rewritten locally with libtiff 4.7.2's `tiffcp`, which copies the packed samples unchanged and writes
+  little-endian: `tiffcp-flower-rgb-12-lzw-tiled-73x43.tif` (`-L -c lzw -t -w 16 -l 16` from the 12-bit file),
+  SHA-256 `dca8b1d295b39fe69b03c822ae4fc991fdeb908b2609d8ca2da5663046edadc2`;
+  `tiffcp-flower-rgb-14-packbits-73x43.tif` (`-c packbits` from the 14-bit file), SHA-256
+  `fed2dbf2ab122fd3eeda3feb9afbd01da15fead0be5719a5d0416b3f7cb9d265`.
+- Purpose: the v2 reader for TIFF depths the `image` crate refuses, in both byte orders, strips and tiles,
+  uncompressed, LZW and PackBits.
+- Contain no personal metadata or source path.
+
+## OpenEXR luminance and chroma charts (`openexr-yc-rec709-64x32.exr.b64`, `openexr-yca-xyz-64x32.exr.b64`)
+
+- Generated locally with OpenEXR 3.5.2's `RgbaOutputFile` (`WRITE_YC`, then `WRITE_YCA`), ZIP compression: eight
+  flat 16 × 16 patches, Y at full resolution, RY and BY at half resolution in both directions. The first has no
+  chromaticities (Rec.709); the second has XYZ primaries with white E, and a half-transparent patch.
+- SHA-256: Rec.709 `5a22551301422aa118789c2ae5deaf2e89ea3a79e69f7caec65dc5d6031010bc`, XYZ
+  `eb16e07e7fb08f4ce551f1fa37f431f0a8b1204530e3dbee8c8e61beb14074b4`. The generator below writes identical bytes
+  on each run, and prints the values `OpenEXR` reads back at each patch centre, which the tests use as reference.
+- Purpose: luminance and chroma through `ImageIO` (macOS), checked against `OpenEXR`'s own decode and the file's
+  chromaticities.
+- Contain no metadata beyond the chromaticities, and no source path.
+
+Build with `clang++ -std=c++17 -I/opt/homebrew/include/OpenEXR -I/opt/homebrew/include yc.cpp -L/opt/homebrew/lib
+-lOpenEXR -lImath -lIex -o yc`, then run `./yc openexr-yc-rec709-64x32.exr openexr-yca-xyz-64x32.exr`:
+
+```cpp
+// Writes 64x32 luminance/chroma OpenEXR charts: eight flat 16x16 patches, chroma subsampled 2x2 by RgbaOutputFile.
+#include <ImfRgbaFile.h>
+#include <ImfChromaticitiesAttribute.h>
+#include <ImfStandardAttributes.h>
+#include <ImfHeader.h>
+#include <vector>
+#include <cstring>
+#include <cstdio>
+using namespace Imf;
+static const float patches[8][4] = {
+  {1.0f, 1.0f, 1.0f, 1.0f}, {0.18f, 0.18f, 0.18f, 1.0f}, {0.8f, 0.2f, 0.1f, 1.0f}, {0.1f, 0.6f, 0.2f, 1.0f},
+  {0.05f, 0.1f, 0.7f, 1.0f}, {4.0f, 3.5f, 3.0f, 1.0f}, {0.6f, 0.5f, 0.05f, 1.0f}, {0.3f, 0.4f, 0.5f, 0.5f},
+};
+static void write(const char *path, bool xyz, RgbaChannels channels) {
+  const int w = 64, h = 32;
+  Header header(w, h);
+  header.compression() = ZIP_COMPRESSION;
+  if (xyz) {
+    Chromaticities c(Imath::V2f(1, 0), Imath::V2f(0, 1), Imath::V2f(0, 0), Imath::V2f(1.0f / 3, 1.0f / 3));
+    addChromaticities(header, c);
+  }
+  std::vector<Rgba> px(w * h);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const float *p = patches[(y / 16) * 4 + x / 16];
+      // OpenEXR colour is premultiplied by alpha.
+      px[y * w + x] = Rgba(p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]);
+    }
+  RgbaOutputFile file(path, header, channels);
+  file.setFrameBuffer(px.data(), 1, w);
+  file.writePixels(h);
+}
+// Prints what OpenEXR itself reads back at each patch centre: RGBA in the file's primaries, premultiplied.
+static void dump(const char *path) {
+  RgbaInputFile file(path);
+  const int w = 64, h = 32;
+  std::vector<Rgba> px(w * h);
+  file.setFrameBuffer(px.data(), 1, w);
+  file.readPixels(0, h - 1);
+  for (int i = 0; i < 8; ++i) {
+    const Rgba &p = px[(8 + 16 * (i / 4)) * w + 8 + 16 * (i % 4)];
+    printf("[%.9g, %.9g, %.9g, %.9g],\n", float(p.r), float(p.g), float(p.b), float(p.a));
+  }
+}
+int main(int argc, char **argv) {
+  write(argv[1], false, WRITE_YC);
+  write(argv[2], true, WRITE_YCA);
+  dump(argv[1]);
+  dump(argv[2]);
+  return 0;
+}
+```

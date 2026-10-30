@@ -145,8 +145,8 @@ pub struct SourceEncoding {
 impl SourceEncoding {
     /// Describes a source.
     ///
-    /// `codec` is a stable identifier such as `"avif"` or `"png"`. Integer samples have 1 to 16 bits; float
-    /// samples have 16 or 32 bits. `content_peak_nits` is the `MaxCLL` or mastering display peak, when present.
+    /// `codec` is a stable identifier such as `"avif"` or `"png"`. Integer samples have 1 to 32 bits, as TIFF
+    /// allows (24-bit scans exist); float samples have 16 or 32 bits. `content_peak_nits` is the `MaxCLL` or mastering display peak, when present.
     ///
     /// # Errors
     ///
@@ -165,7 +165,7 @@ impl SourceEncoding {
         let supported = if float_samples {
             matches!(bits_per_sample, 16 | 32)
         } else {
-            (1..=16).contains(&bits_per_sample)
+            (1..=32).contains(&bits_per_sample)
         };
         if !supported {
             return Err(ContractError::BitDepth {

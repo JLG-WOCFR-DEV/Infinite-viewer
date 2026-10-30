@@ -24,6 +24,7 @@ atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec"
 avif-rust = "=0.1.2"
 dav1d = "=0.11.1"
 exr = "1.74.2"
+flate2.workspace = true
 half.workspace = true
 image.workspace = true
 infinite-viewer-color-management = { path = "../color-management" }
@@ -32,6 +33,9 @@ infinite-viewer-decoded-image = { path = "../decoded-image" }
 jxl-oxide = { version = "0.12.6", default-features = false, features = [ "rayon" ] }
 png = "0.18.1"
 thiserror.workspace = true
+# Already in the build through `image`: tag parsing and LZW for TIFF depths the `image` crate refuses.
+tiff = "0.11.3"
+weezl = "0.1.12"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }

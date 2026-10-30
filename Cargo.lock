@@ -5188,6 +5188,7 @@ dependencies = [
  "base64 0.22.1",
  "dav1d",
  "exr",
+ "flate2",
  "half",
  "image",
  "infinite-viewer-color-management",
@@ -5201,6 +5202,8 @@ dependencies = [
  "moxcms",
  "png 0.18.1",
  "thiserror 2.0.20",
+ "tiff",
+ "weezl",
 ]
 
 [[package]]

@@ -148,14 +148,14 @@ fn decoded_image_rejects_any_other_working_space() -> TestResult {
 #[test]
 fn source_encoding_accepts_supported_depths_only() -> TestResult {
     let srgb = ColorSignal::Assumed(AssumedColor::SrgbDefault);
-    for bits in [1, 8, 10, 12, 16] {
+    for bits in [1, 8, 10, 12, 16, 24, 32] {
         let source = SourceEncoding::new("png", bits, false, srgb, None)?;
         assert_eq!(source.is_deep(), bits > 8, "{bits}");
     }
     for bits in [16, 32] {
         assert!(SourceEncoding::new("exr", bits, true, srgb, None)?.is_deep());
     }
-    for (bits, float) in [(0, false), (17, false), (32, false), (8, true), (64, true)] {
+    for (bits, float) in [(0, false), (33, false), (8, true), (64, true)] {
         let result = SourceEncoding::new("png", bits, float, srgb, None);
         assert!(
             matches!(result, Err(ContractError::BitDepth { .. })),

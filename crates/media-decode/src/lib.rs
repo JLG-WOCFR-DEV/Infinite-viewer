@@ -5,16 +5,19 @@
 //! `color-management`; nothing goes through 8 bits. The V1 media worker keeps its own 8-bit path: this crate adds
 //! the v2 path beside it and changes none of the V1 output.
 //!
-//! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`), JPEG 2000 (up to 16 bits per
-//! component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC profile), the
-//! largest JPEG embedded in a RAW file and SVG at its intrinsic size (both 8-bit sources, widened without
+//! Formats covered so far: PNG (with `cICP`), `OpenEXR` (with `chromaticities`, any of R, G and B, or grey), JPEG 2000
+//! (up to 16 bits per component, with its `colr` box), Photoshop's flattened composite (8 or 16 bits, with its ICC
+//! profile), the largest JPEG embedded in a RAW file and SVG at its intrinsic size (both 8-bit sources, widened without
 //! inventing precision), HEIC and HEIF through `ImageIO` in half float on macOS, AVIF through libdav1d with the
-//! container parser of `avif-rust` (decision D10), JPEG XL through `jxl-oxide` (decision D11), and the other formats
-//! the `image` crate decodes (TIFF, JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). HEIF on
-//! Windows and Linux comes with those sessions.
+//! container parser of `avif-rust` (decision D10), JPEG XL through `jxl-oxide` (decision D11), TIFF at the depths the
+//! `image` crate refuses (10, 12, 14 or 24 bits, unpacked here), and the other formats the `image` crate decodes (TIFF,
+//! JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). `OpenEXR` luminance and chroma go through
+//! `ImageIO`, on macOS only. HEIF on Windows and Linux comes with those sessions.
 
 mod avif;
 mod jpeg_xl;
+mod openexr;
+mod packed_tiff;
 mod raster;
 mod readers;
 
@@ -102,6 +105,8 @@ pub enum DecodeError {
     Png(String),
     #[error("OpenEXR: {0}")]
     Exr(String),
+    #[error("TIFF: {0}")]
+    Tiff(String),
     #[error("image: {0}")]
     Image(String),
     #[error(transparent)]
@@ -225,7 +230,7 @@ pub fn decode_working_named(
 ) -> Result<DecodedImage, DecodeError> {
     let (raster, source) = match detect_named(bytes, extension)? {
         Format::Png => readers::png(bytes, limits)?,
-        Format::OpenExr => readers::exr(bytes, limits)?,
+        Format::OpenExr => openexr::exr(bytes, limits)?,
         Format::Jpeg2000 => readers::jpeg2000(bytes, limits)?,
         Format::Psd => readers::psd(bytes, limits)?,
         Format::Raw(format) => readers::raw(bytes, format, limits)?,
@@ -237,6 +242,9 @@ pub fn decode_working_named(
         Format::Heif => return Err(DecodeError::Deferred(Deferred::Heif)),
         Format::Avif => avif::avif(bytes, limits)?,
         Format::JpegXl => jpeg_xl::jpeg_xl(bytes, limits)?,
+        Format::Image(ImageFormat::Tiff) if packed_tiff::needs_unpacking(bytes) => {
+            packed_tiff::tiff(bytes, limits)?
+        }
         Format::Image(format) => readers::image_crate(bytes, format, None, limits)?,
     };
     raster::finish(&raster, source)

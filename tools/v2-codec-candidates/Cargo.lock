@@ -735,6 +735,7 @@ dependencies = [
  "avif-rust 0.1.2",
  "dav1d",
  "exr",
+ "flate2",
  "half",
  "image",
  "infinite-viewer-color-management",
@@ -747,6 +748,8 @@ dependencies = [
  "jxl-oxide",
  "png",
  "thiserror",
+ "tiff",
+ "weezl",
 ]
 
 [[package]]

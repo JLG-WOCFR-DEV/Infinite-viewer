@@ -1,5 +1,4 @@
-//! Container readers: PNG through `png` (for `cICP`), `OpenEXR` through `exr` (for `chromaticities`), and the other
-//! formats of the `image` crate through its decoders.
+//! Container readers: PNG through `png` (for `cICP`), and the other formats of the `image` crate through its decoders.
 
 use std::io::Cursor;
 
@@ -7,8 +6,6 @@ use atlas_jpeg2000_codec::Jpeg2000Colour;
 use atlas_raw_preview_codec::RawFormat;
 use color_management::{Declaration, FormatDefault, resolve};
 use decoded_image::SourceEncoding;
-use exr::meta::attribute::SampleType as ExrSampleType;
-use exr::prelude::{ReadChannels, ReadLayers};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
@@ -79,70 +76,6 @@ pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
             encoding,
             resolved,
             orientation,
-        },
-    ))
-}
-
-/// The first RGB(A) layer of an `OpenEXR` file at its largest resolution, with its `chromaticities`.
-pub fn exr(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
-    let exr_error = |e: exr::error::Error| DecodeError::Exr(e.to_string());
-    let meta = exr::meta::MetaData::read_from_buffered(Cursor::new(bytes), false).map_err(exr_error)?;
-    let header = meta
-        .headers
-        .first()
-        .ok_or(DecodeError::Layout("OpenEXR without a layer"))?;
-    let size = header.layer_size;
-    let (width, height) = (
-        u32::try_from(size.width()).map_err(|_| DecodeError::Layout("OpenEXR width"))?,
-        u32::try_from(size.height()).map_err(|_| DecodeError::Layout("OpenEXR height"))?,
-    );
-    limits.check(width, height)?;
-    let image = exr::prelude::read()
-        .no_deep_data()
-        .largest_resolution_level()
-        .rgba_channels(
-            |resolution, _| (resolution.width(), vec![0.0_f32; resolution.area() * 4]),
-            |(row, samples): &mut (usize, Vec<f32>), position, rgba: (f32, f32, f32, f32)| {
-                let start = (position.y() * *row + position.x()) * 4;
-                samples[start..start + 4].copy_from_slice(&<[f32; 4]>::from(rgba));
-            },
-        )
-        .first_valid_layer()
-        .all_attributes()
-        .from_buffered(Cursor::new(bytes))
-        .map_err(exr_error)?;
-    let channels = &image.layer_data.channel_data.channels;
-    let all_half = [&channels.0, &channels.1, &channels.2]
-        .iter()
-        .all(|channel| channel.sample_type == ExrSampleType::F16);
-    let size = image.layer_data.size;
-    let raster = Raster::new(
-        u32::try_from(size.width()).map_err(|_| DecodeError::Layout("OpenEXR width"))?,
-        u32::try_from(size.height()).map_err(|_| DecodeError::Layout("OpenEXR height"))?,
-        4,
-        Samples::F32(image.layer_data.channel_data.pixels.1),
-    )?;
-    let declaration =
-        image
-            .attributes
-            .chromaticities
-            .map_or(Declaration::Absent(FormatDefault::LinearRec709), |c| {
-                Declaration::Chromaticities([
-                    [c.red.x(), c.red.y()],
-                    [c.green.x(), c.green.y()],
-                    [c.blue.x(), c.blue.y()],
-                    [c.white.x(), c.white.y()],
-                ])
-            });
-    let resolved = resolve(declaration);
-    let bits = if all_half { 16 } else { 32 };
-    let encoding = SourceEncoding::new("openexr", bits, true, resolved.signal(), None)?;
-    Ok((
-        raster,
-        Source {
-            encoding,
-            resolved,
-            orientation: Orientation::NoTransforms,
         },
     ))
 }

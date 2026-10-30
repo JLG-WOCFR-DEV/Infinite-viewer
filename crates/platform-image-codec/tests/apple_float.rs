@@ -106,3 +106,35 @@ fn eight_bit_heic_and_invalid_sources() -> TestResult {
     );
     Ok(())
 }
+
+/// `decode_apple_float_samples` returns what `ImageIO` decoded, before colour matching: an `OpenEXR` luminance and
+/// chroma chart (`media-decode`'s fixture) keeps its own values, and an integer decode is not read as float.
+#[test]
+fn float_samples_are_returned_before_colour_matching() -> TestResult {
+    use atlas_platform_image_codec::decode_apple_float_samples;
+    let exr = base64::engine::general_purpose::STANDARD.decode(
+        include_str!("../../../tests/fixtures/openexr-yc-rec709-64x32.exr.b64")
+            .split_whitespace()
+            .collect::<String>(),
+    )?;
+    let samples = decode_apple_float_samples(&exr, u64::MAX)?;
+    assert_eq!((samples.width, samples.height, samples.channels), (64, 32, 3));
+    assert_eq!(samples.samples.len(), 64 * 32 * 3);
+    // The HDR patch at (24, 24), as `OpenEXR` itself reads it back.
+    let start = (24 * 64 + 24) * 3;
+    let hdr = &samples.samples[start..start + 3];
+    assert!(
+        close(hdr[0], 3.990, 1e-3) && close(hdr[2], 3.104, 1e-3),
+        "{hdr:?}"
+    );
+    let heic = base64::engine::general_purpose::STANDARD.decode(
+        include_str!("../../../tests/fixtures/macos-imageio-srgb-10bit-256x48.heic.b64")
+            .split_whitespace()
+            .collect::<String>(),
+    )?;
+    assert_eq!(
+        decode_apple_float_samples(&heic, u64::MAX),
+        Err(AppleFloatError::UnsupportedLayout)
+    );
+    Ok(())
+}
