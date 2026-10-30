@@ -1,6 +1,7 @@
-//! TIFF with unsigned integer samples of a depth the `image` crate refuses: anything but 1, 2, 4, 8, 16, 32 and 64
-//! bits, such as 10-, 12- and 14-bit scans or 24-bit samples. `tiff` 0.11.3 reads their tags but expands only those
-//! depths, so the strips or tiles are decompressed (none, `PackBits`, LZW, Deflate) and unpacked here.
+//! TIFF with unsigned integer samples the `image` crate does not decode right: depths other than 1, 2, 4, 8 and 16
+//! bits. It refuses 10-, 12-, 14- and 24-bit samples, and hands 32- and 64-bit ones over as floats left unnormalised
+//! (a white 32-bit sample comes out at 4.3·10⁹). `tiff` 0.11.3 reads their tags but expands only whole-byte depths,
+//! so the strips or tiles are decompressed (none, `PackBits`, LZW, Deflate) and unpacked here, up to 32 bits.
 //!
 //! Samples are unpacked as libtiff stores them. Each row starts on a byte. A depth that is a whole number of bytes
 //! (24) is in the file's byte order; any other depth is a bit stream, most significant bit first, whatever the byte
@@ -21,8 +22,8 @@ use crate::{DecodeError, Limits};
 #[cfg(test)]
 mod tests;
 
-/// Depths the `image` crate decodes itself.
-const IMAGE_CRATE_DEPTHS: [u32; 7] = [1, 2, 4, 8, 16, 32, 64];
+/// Unsigned depths the `image` crate decodes right.
+const IMAGE_CRATE_DEPTHS: [u32; 5] = [1, 2, 4, 8, 16];
 /// Deepest sample this reader unpacks: one 32-bit word.
 const MAX_BITS: u32 = 32;
 

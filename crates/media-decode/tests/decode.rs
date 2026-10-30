@@ -719,7 +719,8 @@ fn integer_jpeg_xl_is_clamped_to_its_nominal_range() -> TestResult {
     Ok(())
 }
 
-/// Regression: the `image` crate refuses TIFF RGB at 10, 12, 14 and 24 bits. `GraphicsMagick` wrote the `libtiff`
+/// Regression: the `image` crate refuses TIFF RGB at 10, 12, 14 and 24 bits, and reads 32-bit unsigned samples as
+/// unnormalised floats, which saturated. `GraphicsMagick` wrote the `libtiff`
 /// test image at each depth from one source; `tiffcp` rewrote two of them little-endian, tiled with LZW and with
 /// `PackBits`. Each must match the 16-bit file within one code of the data's precision, through the sRGB slope (at
 /// most 2.3) and f16 rounding. The 24-bit file came from an 8-bit build of `GraphicsMagick`, so it holds 8-bit
@@ -759,6 +760,13 @@ fn odd_depth_tiff_matches_the_sixteen_bit_file() -> TestResult {
             8,
             fixture(include_str!(
                 "../../../tests/fixtures/libtiff-flower-rgb-24-73x43.tif.b64"
+            ))?,
+        ),
+        (
+            32,
+            16,
+            fixture(include_str!(
+                "../../../tests/fixtures/libtiff-flower-rgb-32-73x43.tif.b64"
             ))?,
         ),
     ];

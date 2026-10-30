@@ -120,22 +120,23 @@ tests still exercise byte-exact third-party documents.
   source `groups/rle-compressed-empty-channel.psd`; SHA-256
   `7c07c1d4628fbdfdb3faab015f9c19c3b163a768460a399938a47fd2363e6ea7`.
 
-## TIFF at 10, 12, 14 and 24 bits (`libtiff-flower-rgb-*`, `tiffcp-flower-rgb-*`)
+## TIFF at 10, 12, 14, 24 and 32 bits (`libtiff-flower-rgb-*`, `tiffcp-flower-rgb-*`)
 
-- Source: `libtiffpic/depth/flower-rgb-contig-{10,16,24}.tif` from AcademySoftwareFoundation/OpenImageIO-images,
+- Source: `libtiffpic/depth/flower-rgb-contig-{10,16,24,32}.tif` from AcademySoftwareFoundation/OpenImageIO-images,
   commit `d13e98f92b4e75ae7cd949cc5aa1df219560fb93` (corpus entries `R6-tiff-rgb-contig-*`). Written by Bob
   Friesenhahn with GraphicsMagick 1.2; `libtiffpic/depth/README.txt` places them in the public domain.
 - Stored unchanged: `libtiff-flower-rgb-10-73x43.tif` (big-endian, uncompressed, strips), SHA-256
   `68168ea1c2e50e674a7c5c41e5b055c881adf8cb940d0fd033a927a7ebdd7b6f`; `libtiff-flower-rgb-16-73x43.tif`, the
   reference, SHA-256 `ab3d6b619a198ff2e5fdd8f9752bf43c5b03a782625b1f0e3f2cfe0f20c4b24a`;
   `libtiff-flower-rgb-24-73x43.tif` (little-endian, written by an 8-bit build, so it holds 8-bit data), SHA-256
-  `bbb2b4ca6d7eeee4737c6963c99ef68fb6971cf6ccee463427a8246574bc6440`.
+  `bbb2b4ca6d7eeee4737c6963c99ef68fb6971cf6ccee463427a8246574bc6440`; `libtiff-flower-rgb-32-73x43.tif`
+  (big-endian, 32-bit unsigned), SHA-256 `d7b9da8ec44da84fc89aed1ad221a5eb130a1f233a1ff8a4a15b41898a0e364f`.
 - Rewritten locally with libtiff 4.7.2's `tiffcp`, which copies the packed samples unchanged and writes
   little-endian: `tiffcp-flower-rgb-12-lzw-tiled-73x43.tif` (`-L -c lzw -t -w 16 -l 16` from the 12-bit file),
   SHA-256 `dca8b1d295b39fe69b03c822ae4fc991fdeb908b2609d8ca2da5663046edadc2`;
   `tiffcp-flower-rgb-14-packbits-73x43.tif` (`-c packbits` from the 14-bit file), SHA-256
   `fed2dbf2ab122fd3eeda3feb9afbd01da15fead0be5719a5d0416b3f7cb9d265`.
-- Purpose: the v2 reader for TIFF depths the `image` crate refuses, in both byte orders, strips and tiles,
+- Purpose: the v2 reader for TIFF depths the `image` crate refuses or misreads, in both byte orders, strips and tiles,
   uncompressed, LZW and PackBits.
 - Contain no personal metadata or source path.
 
