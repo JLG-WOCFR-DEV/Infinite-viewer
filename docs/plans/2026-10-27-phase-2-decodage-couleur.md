@@ -281,7 +281,7 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
 #### AVIF et JPEG XL, faits le 30 octobre 2026
 
 - **AVIF (D10) :** `avif-rust` 0.1.2 lit le conteneur (`parse_rich_info` : grilles, boîtes `colr` nclx et ICC,
-  alpha, `prem`, `clap`, `irot`, `imir`, `av1C`) ; libdav1d 1.5 décode l'AV1, lié depuis le système par le crate
+  alpha, `prem`, `clap`, `irot`, `imir`, `av1C`) ; libdav1d 1.5 décode l'AV1, lié par le crate
   `dav1d` 0.11.1. Une image seule utilise les fils de libdav1d ; les cellules d'une grille se décodent en
   parallèle. La conversion YUV → RGB 16 bits est la nôtre : chrominance bilinéaire à la position que déclare `av1C`
   (centrée si inconnue, comme libavif), matrice et plage du nclx avant celles du flux. L'ICC décrit la couleur quand
@@ -312,8 +312,8 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
   234 ms pour la grille de `sips`, environ 1,1 s pour le JPEG XL (contre 540, 780 et 2 500 ms pour les prototypes
   de D10 et D11). La mémoire de pointe monte à 678 Mio pour l'AVIF 24 MP, et 5,5 Gio pour le JPEG XL 100 MP. Le
   budget est pour P2.6.
-- **Pas de téléchargement :** les crates venaient du cache de Cargo, résolus hors ligne. libdav1d est celui de
-  Homebrew ; l'embarquer dans l'app (construction statique ou dylib signée) reste à faire avant P2.6.
+- **Pas de téléchargement :** les crates venaient du cache de Cargo, résolus hors ligne. libdav1d était alors celui
+  de Homebrew ; il est embarqué depuis le 31 octobre (ci-dessous).
 - **Refus restant d'`avif-rust` :** l'AV1 en plusieurs tuiles des grands AVIF « caméra » n'a pas pu être reproduit
   sur une petite fixture ; le harnais de D10 le couvre avec les fichiers de 24 et 100 MP.
 
@@ -359,9 +359,34 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
   par une exécution sans le corpus. Il a été régénéré sur `87e2ee0`, avec le corpus. Ses chiffres V1 sont ceux du
   tableau ci-dessus, inchangés ; seule la provenance `7203cb0` est perdue.
 
+#### libdav1d embarqué, fait le 31 octobre 2026
+
+- **Pourquoi pas la dylib de Homebrew :** elle exige macOS 27.0, le système qui l'a compilée, alors que le minimum
+  provisoire du produit est macOS 14. Un binaire précompilé par Homebrew n'a pas non plus de provenance
+  reproductible.
+- **Construction :** `sh scripts/build-libdav1d.sh` télécharge les sources de dav1d 1.5.4, la version mesurée pour
+  D10, et de meson 1.12.1, avec l'accord de l'utilisateur. Il vérifie leurs SHA-256 (ceux des formules Homebrew)
+  avant toute exécution.
+  - meson tourne depuis son archive, sans installation.
+  - La bibliothèque statique est compilée en release, assembleur NEON compris, pour macOS 11.0 : c'est la cible
+    par défaut de rustc pour arm64, si bien que la bibliothèque ne relève le minimum d'aucun binaire. Elle
+    s'installe dans `target/libdav1d/1.5.4/`, avec sa licence (BSD-2-Clause).
+  - La construction prend environ 8 s. Une seconde exécution ne refait rien, et les archives vérifiées sont
+    gardées pour ne pas les retélécharger.
+- **Lien :** `.cargo/config.toml` donne à `system-deps` le chemin de la bibliothèque et un lien statique, sans
+  pkg-config. Les autres crates `-sys` ne sont pas touchés, et une variable déjà définie dans l'environnement
+  garde la main.
+- **Vérification :**
+  - le harnais de conformité et les tests de `media-decode` ne chargent plus aucune libdav1d dynamique, et
+    restent à macOS 11.0 ;
+  - le test `static_libdav1d` le vérifie avec `otool -L` à chaque exécution ;
+  - aucun binaire du produit ne lie encore `media-decode` : l'app v2 le liera par son worker, en P2.4.
+- **Limites :**
+  - seul arm64 est construit ; un build Intel demanderait `nasm` ;
+  - la notice BSD-2 de dav1d entre dans les notices de distribution v2, en phase 7.
+
 **Reste pour P2.2 :**
 
-- l'embarquement de libdav1d dans le bundle ;
 - les signalements en amont (régions d'intérêt de hayro, défauts de `jxl-oxide`, AV1 en tuiles d'`avif-rust`),
   à envoyer avec accord ;
 - la mesure du temps de décodage à 24 et 100 MP, en P2.6.

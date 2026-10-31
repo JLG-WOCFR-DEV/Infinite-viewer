@@ -13,3 +13,10 @@ v2-build = "build --release -p infinite-viewer-gpui"
 
 [env]
 RUST_BACKTRACE = { value = "1", force = false }
+# Decision D10: libdav1d is linked statically from target/libdav1d/, which `sh scripts/build-libdav1d.sh` builds from
+# pinned sources, so no binary depends on a system libdav1d. `force = false`: a variable already in the environment
+# wins.
+SYSTEM_DEPS_DAV1D_NO_PKG_CONFIG = { value = "1", force = false }
+SYSTEM_DEPS_DAV1D_SEARCH_NATIVE = { value = "target/libdav1d/1.5.4/lib", relative = true, force = false }
+SYSTEM_DEPS_DAV1D_LIB = { value = "dav1d", force = false }
+SYSTEM_DEPS_DAV1D_LINK = { value = "static", force = false }

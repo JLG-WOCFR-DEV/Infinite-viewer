@@ -20,7 +20,8 @@ atlas-jpeg2000-codec.workspace = true
 atlas-psd-codec.workspace = true
 atlas-raw-preview-codec.workspace = true
 atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec" }
-# Decision D10: the AVIF container parser (its AV1 decoder is not used) and libdav1d, linked from the system.
+# Decision D10: the AVIF container parser (its AV1 decoder is not used) and libdav1d, linked statically from the
+# pinned build of `scripts/build-libdav1d.sh` (see .cargo/config.toml).
 avif-rust = "=0.1.2"
 dav1d = "=0.11.1"
 exr = "1.74.2"

@@ -61,6 +61,8 @@ ADR 0035 is the reference.
   or its fatal exit error. Errors at crate boundaries are typed.
 - The colour working space is f16 linear Rec.2020 with 1.0 = 203 cd/m². A codec wrapper never narrows to 8 bits.
   Each wrapper has a test with a fixture deeper than 8 bits.
+- libdav1d is linked statically from `target/libdav1d/`: run `sh scripts/build-libdav1d.sh` once per checkout
+  before building the v2 crates. It downloads pinned, checksummed sources; never link a system libdav1d instead.
 
 ## Visual direction
 
