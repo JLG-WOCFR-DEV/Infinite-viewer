@@ -7,7 +7,8 @@
 //! An image coded in XYB renders with sRGB primaries, unclamped, and `color-management` takes it to Rec.2020.
 //! `jxl-oxide` 0.12.6 converts XYB through linear sRGB and clamps it to [0, 1] before any other primaries, which
 //! halves saturated Rec.2020 colours. An SDR image renders linear. An HDR image renders as PQ, decoded here with
-//! its sign: a linear target would be tone-mapped to 255 cd/m², and an HLG target misses the inverse OOTF.
+//! its sign: a linear target is tone-mapped to 255 cd/m² when `intensity_target` is higher, which libjxl does not
+//! do (it keeps 1.0 at `intensity_target`).
 //!
 //! An image coded in integers outside XYB is clamped to its nominal range, [0, 2ⁿ − 1]: lossy modular coding leaves
 //! samples beyond it (half the pixels of the conformance file `sunset_logo`, up to 1.41), which libjxl's integer

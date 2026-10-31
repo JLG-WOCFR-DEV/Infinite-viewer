@@ -292,7 +292,12 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
   - **Gamut écrêté :** l'image XYB passe par du sRGB linéaire, écrêté à [0, 1] avant toute autre primaire. Le bleu
     Rec.2020 saturé sortait à 0,48 au lieu de 1,0 (libjxl : 1,000). Une image XYB est donc rendue en primaires sRGB,
     non écrêtée : linéaire en SDR, PQ signé en HDR, décodé par le wrapper.
-  - **HLG sans OOTF inverse :** l'encodage XYB → HLG ne l'applique pas. Le chemin PQ l'évite.
+  - **Sortie linéaire compressée :** quand `intensity_target` dépasse 255 cd/m², `jxl-oxide` ramène une sortie
+    linéaire à 255 cd/m² ; libjxl garde 1,0 à `intensity_target`. Sur la mire XYB HLG, un gris sort à 0,721 au lieu
+    de 0,203. Le chemin PQ l'évite.
+  - **Correction du 31 octobre :** l'« OOTF inverse manquante en HLG » notée d'abord n'est pas confirmée. En sortie
+    HLG comme en PQ, les gris de `jxl-oxide` égalent ceux de libjxl 0.12.0 ; seuls les primaires saturés
+    diffèrent, à cause de l'écrêtage ci-dessus.
   - **Profil ICC :** `rendered_icc()` a de faux colorants ; le wrapper prend `original_icc()`.
 - **Échantillons entiers hors plage :** le codage modulaire avec perte laisse des valeurs hors de [0, 1] (la moitié
   des pixels de `sunset_logo`, jusqu'à 1,41). Une image codée en entiers, hors XYB, est ramenée à sa plage
@@ -349,7 +354,10 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
   principal et de 9 dans celui de la tuile, sur la composante 0). hayro 0.4.1 n'implémente pas les régions
   d'intérêt :
   - il refuse un RGN dans l'en-tête d'une tuile ;
-  - il ignore un RGN dans l'en-tête principal, et décoderait alors faux sans erreur.
+  - il ignore un RGN dans l'en-tête principal, et décode alors faux sans erreur. Vérifié le 31 octobre en
+    déplaçant le RGN de la tuile de `p0_06.j2k` dans l'en-tête principal, ce qui garde le sens du fichier
+    (OpenJPEG le décode à l'identique) : la composante 0 de hayro s'écarte de la référence de 2 741 au plus, pour
+    une tolérance de 635.
 
   Aucun autre fichier du corpus n'a de RGN. Le correctif relève de hayro, en amont.
 

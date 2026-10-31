@@ -679,8 +679,8 @@ fn jpeg_xl_with_an_icc_profile_uses_the_original_profile() -> TestResult {
 
 #[test]
 fn lossy_xyb_hlg_jpeg_xl_keeps_saturated_colours_like_libjxl() -> TestResult {
-    // Regression: rendered to HLG, `jxl-oxide` skips the inverse OOTF and saturated blue came out at 0.48. libjxl
-    // (`djxl`) gives 1.000 for this patch. The cause is a clamp to linear sRGB before other primaries.
+    // Regression: rendered to HLG, saturated blue came out at 0.48; libjxl (`djxl`) gives 1.000 for this patch.
+    // The cause is `jxl-oxide`'s clamp of XYB to linear sRGB before other primaries.
     let bytes = fixture(include_str!(
         "../../../tests/fixtures/cjxl-xyb-hlg-256x48.jxl.b64"
     ))?;
