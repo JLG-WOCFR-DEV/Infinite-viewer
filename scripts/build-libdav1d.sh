@@ -3,10 +3,11 @@
 #
 # The sources of dav1d and of meson, its build tool, are downloaded into a new empty directory and checked against
 # pinned SHA-256 digests (those of Homebrew's formulae) before anything runs. meson is run from its archive, never
-# installed; it needs Python 3.10 or later (`PYTHON` overrides the choice). ninja must be on PATH; nasm is not needed on arm64. The library targets the deployment version rustc
-# uses for aarch64-apple-darwin (11.0), so it never raises the minimum of the binaries that link it.
+# installed; it needs Python 3.10 or later (`PYTHON` overrides the choice). ninja must be on PATH; nasm is not needed
+# on arm64. The library targets the deployment version rustc uses for aarch64-apple-darwin (11.0), so it never raises
+# the minimum of the binaries that link it.
 #
-# .cargo/config.toml points pkg-config at the result and asks `system-deps` for a static link: run this once per
+# .cargo/config.toml gives `system-deps` the library's path and a static link, without pkg-config: run this once per
 # checkout before building the v2 crates. A second run with the library already built does nothing.
 set -eu
 

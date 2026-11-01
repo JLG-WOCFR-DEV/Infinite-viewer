@@ -359,7 +359,8 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
     (OpenJPEG le décode à l'identique) : la composante 0 de hayro s'écarte de la référence de 2 741 au plus, pour
     une tolérance de 635.
 
-  Aucun autre fichier du corpus n'a de RGN. Le correctif relève de hayro, en amont.
+  Aucun autre fichier du corpus n'a de RGN. Le correctif est déjà fusionné en amont (PR n° 1399, et n° 1400 pour
+  les composantes sous-échantillonnées, le 10 octobre), mais pas encore publié : la dernière version reste 0.4.1.
 
 - **Harnais (`p2-2-robustness`, sur `87e2ee0`) :** la v2 décode 61 images du corpus sur 68 (54 avant), contre 54
   pour le V1. Restent `p0_06.j2k` et les six références PFM et PGX, qui ne sont pas des formats du produit.
@@ -395,8 +396,8 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
 
 **Reste pour P2.2 :**
 
-- les signalements en amont (régions d'intérêt de hayro, défauts de `jxl-oxide`, AV1 en tuiles d'`avif-rust`),
-  à envoyer avec accord ;
+- les signalements en amont, rédigés dans `docs/plans/2026-10-31-signalements-amont.md` et à envoyer avec accord :
+  `jxl-oxide` et `avif-rust`. Celui de hayro est sans objet, puisque c'est déjà corrigé en amont ;
 - la mesure du temps de décodage à 24 et 100 MP, en P2.6.
 
 ### P2.3 Gain maps — 3 j

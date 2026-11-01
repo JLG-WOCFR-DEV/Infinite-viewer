@@ -1,21 +1,25 @@
 # Signalements en amont (brouillons du 31 octobre 2026)
 
-Trois signalements préparés pour les dépôts des crates tiers de P2.2. **Rien n'est envoyé :** publier un ticket se
-fait au nom de l'utilisateur, après sa relecture. Les textes sont en anglais, la langue des trois dépôts.
+Deux signalements préparés pour les dépôts des crates tiers de P2.2 ; le troisième, pour hayro, est sans objet. **Rien
+n'est envoyé :** publier un ticket se fait au nom de l'utilisateur, après sa relecture. Les textes sont en anglais, la
+langue des dépôts.
 
 | Crate            | Dépôt                                   | Version | Signalement                                                                 |
 | ---------------- | --------------------------------------- | ------- | --------------------------------------------------------------------------- |
-| `hayro-jpeg2000` | <https://github.com/LaurenzV/hayro>     | 0.4.1   | Régions d'intérêt (RGN) : refus dans la tuile, décodage faux dans l'en-tête |
+| `hayro-jpeg2000` | <https://github.com/LaurenzV/hayro>     | 0.4.1   | Aucun : RGN déjà corrigé sur la branche principale (PR n° 1399), non publié |
 | `jxl-oxide`      | <https://github.com/tirr-c/jxl-oxide>   | 0.12.6  | XYB écrêté au gamut sRGB, sortie linéaire compressée, `rendered_icc()` faux |
 | `avif-rust`      | <https://github.com/mith-mmk/avif-rust> | 0.1.2   | AV1 en deux tuiles refusé au-delà de 17 rangées de superblocs ; lenteur     |
 
 - Ce sont les dernières versions publiées dans l'index de crates.io actualisé le 29 octobre.
-- **Doublons :** je n'ai pas consulté les tickets existants, faute d'accord pour lire ces sites. C'est à vérifier
-  avant d'envoyer.
+- **Doublons, vérifiés le 1er novembre sur GitHub, tickets et PR :**
+  - hayro : déjà corrigé (section 1) ;
+  - `jxl-oxide` : aucun ticket sur l'écrêtage du gamut. Le n° 69 (fermé) et le n° 9 (fermé) touchent les points 2.3
+    et 2.2, et les textes y renvoient. Le n° 6, sur l'OOTF inverse en HLG, est fermé, ce qui va avec la mesure.
+    Depuis la 0.12.6, il n'y a que deux commits, sans rapport avec la couleur ;
+  - `avif-rust` : aucun ticket, ouvert ou fermé, et aucun commit depuis la 0.1.2 du 22 octobre.
 - **Pièces jointes possibles :** les deux mires JPEG XL de `tests/fixtures/` (décodées depuis le Base64). Ce sont des
-  mires synthétiques générées ici, sans donnée personnelle. Pour hayro et `avif-rust`, les signalements donnent une
-  recette au lieu d'un fichier : `p0_06.j2k` est un fichier de conformité public, et les AVIF se régénèrent en deux
-  commandes.
+  mires synthétiques générées ici, sans donnée personnelle. Pour `avif-rust`, le signalement donne une recette au lieu
+  d'un fichier : les AVIF se régénèrent en deux commandes.
 - **Écartés après mesure :**
   - l'« OOTF inverse manquante » de `jxl-oxide` en HLG : en sortie HLG, ses gris égalent ceux de libjxl ;
   - les couleurs d'accompagnement : `image_all_channels` rend les canaux bruts, ce qui est sa fonction.
@@ -25,61 +29,23 @@ fait au nom de l'utilisateur, après sa relecture. Les textes sont en anglais, l
 
 ---
 
-## 1. hayro-jpeg2000 : region of interest (RGN) is not supported
+## 1. hayro-jpeg2000 : déjà corrigé en amont, rien à signaler
 
-**Title:** RGN marker: rejected in tile-part headers, silently ignored in the main header (wrong samples)
+Vérifié le 1er novembre sur GitHub :
 
-**Version:** `hayro-jpeg2000` 0.4.1, macOS arm64.
+- **PR n° 1399** « hayro-jpeg2000: Support regions of interest (RGN) », fusionnée le 10 octobre 2026 : les décalages
+  RGN sont lus dans l'en-tête principal et dans celui des tuiles, et appliqués au décodage.
+- **PR n° 1400** « Fix precinct positions of subsampled components », fusionnée le même jour : c'est l'autre
+  particularité de `p0_06.j2k`, dont les composantes sont sous-échantillonnées.
+- **Ticket n° 1041** « hayro-jpeg2000 0.3.3 unsupported marker », sur un autre fichier de conformité (`p0_15.j2k`),
+  fermé avec ces PR.
+- **Pas encore publié :** la dernière étiquette est `hayro-jpeg2000-v0.4.1`. La branche principale porte toujours
+  la version 0.4.1, et le code de la 0.4.1 publiée ignore le RGN.
 
-**Summary.** Region-of-interest decoding (ITU-T T.800 Annex H, Maxshift) is not implemented:
-
-- an RGN marker segment in a **tile-part header** makes `Image::decode` fail with `Marker(Unsupported)`
-  (`j2c/tile.rs`, catch-all arm of the tile-header marker loop);
-- an RGN marker segment in the **main header** is parsed by `rgn_marker()`, which only skips it
-  (`j2c/codestream.rs`). Its shift is never applied, so a partial region of interest decodes to wrong samples,
-  without any error.
-
-**Reproduction 1, tile-part RGN.** `p0_06.j2k` from the ISO/IEC 15444-4 conformance suite (as distributed in
-uclouvain/openjpeg-data, `input/conformance/p0_06.j2k`, SHA-256
-`8a98292f29c4f04ef57c9a2974a1c254cca8297ce270c8baeb911bfe975c013d`). It has RGN for component 0 in the main header
-(Srgn 0, SPrgn 11) and again in the tile-part header (SPrgn 9).
-
-```rust
-let image = Image::new(&bytes, &DecodeSettings::default())?;
-image.decode(&mut DecoderContext::default()) // Err(Marker(Unsupported))
-```
-
-**Reproduction 2, main-header RGN only.** The same file with the tile-part RGN moved into the main header: the main
-RGN's shift becomes 9, and the tile-part RGN becomes a COM segment of the same length. The file keeps its meaning,
-since the tile-part value overrode the main one for this single tile. OpenJPEG 2.5.4 decodes it to output identical
-to the original file.
-
-```python
-d = bytearray(open("p0_06.j2k", "rb").read())
-sot = d.find(b"\xff\x90")
-main = d.find(b"\xff\x5e")          # ff5e 0005 00 00 0b
-tile = d.find(b"\xff\x5e", sot)     # ff5e 0005 00 00 09
-d[main + 6] = 9
-d[tile:tile + 2] = b"\xff\x64"      # COM, Lcom 5
-open("p0_06-main-rgn.j2k", "wb").write(d)
-```
-
-hayro now decodes it, but component 0 is wrong:
-
-| Component 0 against `c1p0_06_0.pgx` (class 1 reference) | Peak error | MSE     |
-| ------------------------------------------------------- | ---------- | ------- |
-| Allowed by ISO/IEC 15444-4 class 1                      | 635        | 11 287  |
-| OpenJPEG 2.5.4 (`opj_decompress`)                       | 367        | 2 645   |
-| hayro-jpeg2000 0.4.1                                    | 2 741      | 225 265 |
-
-hayro's samples also leave the 12-bit range: from −159.3 to 4 962.7.
-
-**Note.** A region covering the whole component, which is what `opj_compress -ROI c=0,U=11` writes, decodes exactly
-with hayro: there, skipping the shift happens to be harmless. Only a partial region shows the defect, which is why
-`p0_06` is the test case.
-
-**Expected.** Apply the Maxshift: at the decoder, a coefficient of magnitude ≥ 2^s belongs to the region and is
-scaled down by s. The RGN of a tile-part header overrides the main header's for that tile.
+Il n'y a donc pas de ticket à ouvrir. Le défaut reste réel dans la version que l'on utilise. On peut attendre la
+prochaine version et vérifier alors `p0_06.j2k`. On peut aussi tester la branche principale dès maintenant, ce qui
+demande de télécharger ses sources : à faire seulement avec ton accord. La mesure qui montre le décodage faux (crête
+2 741 pour une tolérance de 635, RGN déplacé dans l'en-tête principal) est dans le plan de la phase 2.
 
 ---
 
@@ -119,7 +85,7 @@ with libjxl. That is our workaround.
 
 **Expected:** no clipping before the conversion to wider primaries, as libjxl does.
 
-### 2.2 Linear output is tone-mapped when `intensity_target` exceeds 255 cd/m²
+### 2.2 Request: linear HDR output without tone mapping
 
 Linear Rec.2020 output, same file:
 
@@ -130,8 +96,10 @@ Linear Rec.2020 output, same file:
 | 15 (grey) | 0.9948  | 1.0000    |
 
 libjxl keeps 1.0 at `intensity_target`, so a 203 cd/m² grey comes out as 0.203. jxl-oxide compresses the range
-non-linearly: it seems to tone-map to 255 cd/m² whenever the target transfer is not PQ or HLG. If that is intended,
-it would help to document it, or to offer a way to get scene-linear output without tone mapping.
+non-linearly: a linear target is treated as SDR and tone-mapped, as added for #9. That is a reasonable default for
+display, but there seems to be no way to get linear HDR samples, which a colour-managed HDR pipeline needs. Could a
+linear request keep the HDR range, through an option or by documenting a way to ask for it? Our workaround is to
+request PQ with sRGB primaries and decode the PQ signal ourselves.
 
 ### 2.3 `rendered_icc()` has the wrong colorants for an ICC-tagged image
 
@@ -146,6 +114,8 @@ colour encoding is requested, so the samples are rendered in the original space.
 
 `rendered_cicp()` is `None`. The rendered profile's primaries are neither Display P3 nor the original's, so colour
 managing the samples with `rendered_icc()` gives wrong colours. We use `original_icc()` for non-XYB images instead.
+In #69 you described `rendered_icc` as the profile of the decoded images and asked to hear about awkward results:
+this looks like one.
 
 **Expected:** when the samples are in the original colour space, `rendered_icc()` describes that space (or returns
 the original profile).
