@@ -480,6 +480,58 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
 
 **Fin :** critère de sortie 5.
 
+#### Fait le 6 novembre 2026, transport
+
+- **Écart au plan :** le code est dans deux nouveaux crates v2, pas dans `media-protocol` et `media-worker`. Ces deux
+  crates sont dans le périmètre gelé du V1, et y ajouter `media-decode` y ferait entrer libdav1d. `decode-worker` est
+  le process séparé. `media-transport` porte les régions, les baux et le client ; il ne lie aucun codec, donc l'app
+  n'en chargera aucun.
+- **D12 :** appliquée telle que proposée, à confirmer. La conception du lot L2 est reprise (baux, générations,
+  responsabilité de chaque côté), sans aucun code de sa branche, qui reste parquée.
+- **Baux :** l'hôte attribue un des 8 emplacements nommés, avec une génération qui ne se répète jamais dans une
+  session. Ce nombre borné rend les noms connus, donc supprimables : POSIX ne sait pas les lister.
+- **Région :** en-tête versionné (session, génération, tailles, CRC-32), description de l'image en JSON, pixels f16
+  alignés sur une page, gain map. L'état « complet » s'écrit en dernier, avec un ordre mémoire `release`.
+- **Lecture sans copie :** l'hôte mappe la région, retire son nom aussitôt, puis la vérifie contre son bail.
+  `DecodedImage` et `GainMap` tiennent désormais un `SampleBuffer` (possédé, ou plage d'une mémoire partagée) et lisent
+  la région sur place. Le worker copie une fois, de son `Vec` vers la région.
+- **Nettoyage :** le nom ne vit qu'entre la création et le mappage. Si le worker meurt, l'hôte retire les noms de la
+  session. Si l'hôte meurt, le worker les retire quand son stdin se ferme. Si les deux meurent, le démarrage suivant
+  les retire grâce au fichier de session.
+- **Mesure :** une région de 100 MP (800 Mo) se publie en 209 ms et s'ouvre, CRC compris, en 18 ms, en release.
+  Le budget est pour P2.6.
+
+| Critère 5, testé                                 | Résultat attendu et vérifié                                    |
+| ------------------------------------------------ | -------------------------------------------------------------- |
+| Worker tué après l'en-tête ou en pleine écriture | `WorkerExited`, aucun nom restant, un nouveau worker repart    |
+| Worker tué avant son rapport, région complète    | `WorkerExited`, aucun nom restant                              |
+| Troncature                                       | `Truncated`                                                    |
+| Région inachevée, somme fausse, autre session    | `Incomplete`, `Corrupted`, `ForeignSession`                    |
+| Génération recyclée                              | `StaleGeneration`                                              |
+| Bail expiré, réponse tardive                     | `LeaseExpired`, réponse ignorée, aucun nom restant             |
+| Emplacement réattribué pendant l'ancien travail  | Le nouveau bail réussit, l'image est exacte, aucun nom restant |
+| Hôte disparu, ou les deux processus              | Le worker nettoie ; sinon le démarrage suivant nettoie         |
+| Description qui viole le contrat                 | Refusée par les constructeurs de `decoded-image`               |
+
+Les pannes sont injectées dans le vrai binaire du worker (fonction `fault-injection`, jamais dans un build produit).
+Les 13 tests de bout en bout passent 10 fois sur 10 au repos, et 5 fois sur 5 avec tous les cœurs saturés.
+
+**Limites :**
+
+- **L'app ne lance pas encore le worker.** Rien dans la v2 n'affiche d'image avant la phase 3, et lancer un process
+  inutile pèserait sur les budgets de démarrage. `DecodeClient` et `ClientOptions::beside_executable` sont prêts pour
+  la phase 3. Ce point 4 du lot reste donc à brancher.
+- **macOS et Linux seulement :** Windows répond `Unsupported`, en attendant sa session. Linux n'est vérifié que par
+  le contrôle croisé, sans exécution.
+- **Pas de relance automatique :** quand le worker meurt, `DecodeClient` l'annonce, et l'appelant en crée un nouveau.
+  Le choix (combien de relances, quels fichiers en quarantaine) revient au consommateur.
+- **Pas d'annulation :** un travail expiré continue dans le worker jusqu'au bout. S'il publie dans un emplacement déjà
+  réattribué au moment où le nouveau bail publie, ce dernier échoue en `StaleGeneration` : une erreur, jamais une
+  mauvaise image.
+- **Worker compromis :** l'hôte vérifie tout ce qu'il reçoit, mais un worker compromis qui garde sa région ouverte
+  pourrait la modifier après le contrôle, ou la raccourcir sous Linux, ce qui ferait planter l'hôte. macOS interdit de
+  raccourcir ces régions.
+
 ### P2.5 Cache des aperçus décodés — 3 j
 
 1. **Clé :** BLAKE3 du fichier, paramètres de décodage, version du pipeline couleur. Jamais l'écran : la gain map
