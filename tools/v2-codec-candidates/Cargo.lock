@@ -715,6 +715,7 @@ dependencies = [
  "atlas-color-core",
  "blake3",
  "half",
+ "serde",
  "thiserror",
 ]
 

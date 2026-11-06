@@ -1,0 +1,51 @@
+//! Messages between the host and the decode worker: one JSON object per line, on the worker's stdin and stdout. They
+//! never carry pixels.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// Bumped on any change to these messages or to the region layout.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The right to fill one named slot, once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub slot: u8,
+    /// Never repeats within a session.
+    pub generation: u64,
+}
+
+/// From the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "command")]
+pub enum Command {
+    Decode {
+        job: u64,
+        lease: Lease,
+        path: PathBuf,
+        max_pixels: u64,
+    },
+    Shutdown,
+}
+
+/// From the worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "event")]
+pub enum Event {
+    Ready {
+        protocol: u32,
+        session: u64,
+    },
+    Decoded {
+        job: u64,
+        lease: Lease,
+        /// The region's total size, which the host checks against the header and the mapping.
+        byte_len: u64,
+    },
+    Failed {
+        job: u64,
+        lease: Lease,
+        message: String,
+    },
+}

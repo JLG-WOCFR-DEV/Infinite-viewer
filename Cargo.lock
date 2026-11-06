@@ -5049,12 +5049,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-decode-worker"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "infinite-viewer-decoded-image",
+ "infinite-viewer-media-decode",
+ "infinite-viewer-media-transport",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "infinite-viewer-decoded-image"
 version = "0.0.1"
 dependencies = [
  "atlas-color-core",
  "blake3",
  "half",
+ "serde",
  "thiserror 2.0.20",
 ]
 
@@ -5215,6 +5230,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
+name = "infinite-viewer-media-transport"
+version = "0.0.1"
+dependencies = [
+ "atlas-color-core",
+ "crc32fast",
+ "infinite-viewer-decoded-image",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
  "uuid",
 ]
 

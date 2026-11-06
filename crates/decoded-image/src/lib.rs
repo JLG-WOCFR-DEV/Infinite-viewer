@@ -14,12 +14,14 @@ mod encoding;
 mod error;
 mod gain_map;
 mod image;
+mod samples;
 
 pub use encoding::{AssumedColor, Chromaticities, ColorSignal, IccSummary, SourceEncoding};
 pub use error::ContractError;
 pub use gain_map::{GainMap, GainMapChannel, GainMapMetadata};
 pub use half::f16;
 pub use image::DecodedImage;
+pub use samples::{SampleBuffer, SampleMemory};
 
 /// Reference white of the working space, in cd/m² (BT.2408). Equal to
 /// `atlas_color_core::transfer::REFERENCE_WHITE_NITS`, in the `f32` precision of `ColorDescription`.

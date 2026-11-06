@@ -1,11 +1,14 @@
+use std::borrow::Cow;
+
 use atlas_color_core::primaries::Primaries;
 use atlas_color_core::transfer::SignalTransfer;
+use serde::{Deserialize, Serialize};
 
 use crate::error::ContractError;
 
 /// Provenance of an embedded ICC profile. The profile bytes are never kept: only their length and BLAKE3 digest,
 /// so cache keys and evidence can name a profile without carrying it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IccSummary {
     byte_len: usize,
     blake3: [u8; 32],
@@ -47,7 +50,7 @@ impl IccSummary {
 }
 
 /// Why a decoder assumed a colour encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AssumedColor {
     /// Nothing was signalled; the format's default is sRGB.
     SrgbDefault,
@@ -61,7 +64,7 @@ pub enum AssumedColor {
 
 /// Red, green, blue and white xy chromaticities as the file stores them, such as an `OpenEXR` `chromaticities`
 /// attribute. They are kept as f32 bit patterns so the signal stays `Eq` and `Hash`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Chromaticities {
     bits: [[u32; 2]; 4],
 }
@@ -93,7 +96,7 @@ impl Chromaticities {
 }
 
 /// How colour was signalled in the source file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ColorSignal {
     /// ITU-T H.273 code points: AVIF and HEIF `nclx`, PNG `cICP`, JPEG XL enumerated colour encoding.
     Cicp {
@@ -135,7 +138,7 @@ impl ColorSignal {
 /// What the source file declared, kept apart from the working-space pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceEncoding {
-    codec: &'static str,
+    codec: Cow<'static, str>,
     bits_per_sample: u8,
     float_samples: bool,
     signal: ColorSignal,
@@ -153,12 +156,13 @@ impl SourceEncoding {
     /// Returns a [`ContractError`] for an empty codec name, an unsupported bit depth, or a content peak that is
     /// not finite and positive.
     pub fn new(
-        codec: &'static str,
+        codec: impl Into<Cow<'static, str>>,
         bits_per_sample: u8,
         float_samples: bool,
         signal: ColorSignal,
         content_peak_nits: Option<f32>,
     ) -> Result<Self, ContractError> {
+        let codec = codec.into();
         if codec.is_empty() {
             return Err(ContractError::Empty { what: "codec name" });
         }
@@ -186,8 +190,8 @@ impl SourceEncoding {
     }
 
     #[must_use]
-    pub const fn codec(&self) -> &'static str {
-        self.codec
+    pub fn codec(&self) -> &str {
+        &self.codec
     }
 
     #[must_use]

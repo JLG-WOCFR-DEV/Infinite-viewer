@@ -1,0 +1,43 @@
+[package]
+name = "infinite-viewer-media-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 decoded-image transport: shared-memory regions, leases and the client of the decode worker (phase 2, P2.4). It links no codec."
+
+[lib]
+name = "media_transport"
+
+[dependencies]
+atlas-color-core = { path = "../color-core" }
+crc32fast = "1.5.1"
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"

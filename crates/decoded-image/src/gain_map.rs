@@ -10,6 +10,7 @@ use half::f16;
 use crate::encoding::{finite, positive_finite};
 use crate::error::ContractError;
 use crate::image::sample_count;
+use crate::samples::SampleBuffer;
 
 /// ISO 21496-1 parameters for one gain map channel. Gains are log2.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,7 +182,7 @@ pub struct GainMap {
     width: u32,
     height: u32,
     channels: u8,
-    samples: Vec<f16>,
+    samples: SampleBuffer,
     metadata: GainMapMetadata,
     application_primaries: Primaries,
 }
@@ -198,10 +199,11 @@ impl GainMap {
         width: u32,
         height: u32,
         channels: u8,
-        samples: Vec<f16>,
+        samples: impl Into<SampleBuffer>,
         metadata: GainMapMetadata,
         application_primaries: Primaries,
     ) -> Result<Self, ContractError> {
+        let samples = samples.into();
         if !matches!(channels, 1 | 3) {
             return Err(ContractError::GainMapChannels(usize::from(channels)));
         }

@@ -5,6 +5,7 @@ use crate::REFERENCE_WHITE_NITS;
 use crate::encoding::{SourceEncoding, positive_finite};
 use crate::error::ContractError;
 use crate::gain_map::GainMap;
+use crate::samples::SampleBuffer;
 
 /// Channels per working-space pixel: straight-alpha RGBA.
 const CHANNELS: usize = 4;
@@ -21,7 +22,7 @@ const CHANNELS: usize = 4;
 pub struct DecodedImage {
     width: u32,
     height: u32,
-    pixels: Vec<f16>,
+    pixels: SampleBuffer,
     source: SourceEncoding,
     working: ColorDescription,
     gain_map: Option<GainMap>,
@@ -38,11 +39,12 @@ impl DecodedImage {
     pub fn new(
         width: u32,
         height: u32,
-        pixels: Vec<f16>,
+        pixels: impl Into<SampleBuffer>,
         source: SourceEncoding,
         working: ColorDescription,
         gain_map: Option<GainMap>,
     ) -> Result<Self, ContractError> {
+        let pixels = pixels.into();
         let expected = sample_count("image", width, height, CHANNELS)?;
         if pixels.len() != expected {
             return Err(ContractError::SampleCount {
@@ -112,10 +114,10 @@ impl DecodedImage {
         &self.pixels
     }
 
-    /// Gives the pixels to the uploader without a copy.
+    /// Gives the pixels to the uploader, without a copy unless they live in shared memory.
     #[must_use]
     pub fn into_pixels(self) -> Vec<f16> {
-        self.pixels
+        self.pixels.into_vec()
     }
 
     #[must_use]
@@ -143,7 +145,7 @@ impl DecodedImage {
 
     /// Size of `pixels` in bytes.
     #[must_use]
-    pub const fn byte_len(&self) -> usize {
+    pub fn byte_len(&self) -> usize {
         self.pixels.len() * size_of::<f16>()
     }
 

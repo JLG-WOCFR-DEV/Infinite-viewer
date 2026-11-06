@@ -303,7 +303,7 @@ pub fn from_image_io(bytes: &[u8], base: Primaries, limits: Limits) -> Option<Ga
     if map.bytes_per_row < width || map.data.len() < map.bytes_per_row * height {
         return None;
     }
-    let samples = map
+    let samples: Vec<f16> = map
         .data
         .chunks_exact(map.bytes_per_row)
         .take(height)

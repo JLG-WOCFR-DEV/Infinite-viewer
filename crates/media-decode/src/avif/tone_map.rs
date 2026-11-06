@@ -52,7 +52,7 @@ pub fn gain_map(bytes: &[u8], base: Primaries, limits: Limits) -> Option<GainMap
         .and_then(|config| config.get(2))
         .is_some_and(|flags| flags & AV1C_MONOCHROME != 0);
     let channels: u8 = if monochrome { 1 } else { 3 };
-    let samples = item
+    let samples: Vec<f16> = item
         .samples
         .iter()
         .step_by(if monochrome { 3 } else { 1 })

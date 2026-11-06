@@ -146,7 +146,7 @@ pub fn gain_map(bytes: &[u8], base: Primaries, limits: Limits) -> Option<GainMap
         }
     }
     let primaries = application_primaries(map, &metadata, base);
-    let samples = samples.iter().copied().map(f16::from_f64).collect();
+    let samples: Vec<f16> = samples.iter().copied().map(f16::from_f64).collect();
     GainMap::new(width, height, channels, samples, metadata, primaries).ok()
 }
 

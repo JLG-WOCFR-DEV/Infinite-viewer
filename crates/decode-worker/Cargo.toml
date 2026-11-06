@@ -1,0 +1,32 @@
+[package]
+name = "infinite-viewer-decode-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 decode worker: a separate process that decodes files and publishes them in shared memory (phase 2, P2.4)."
+
+[[bin]]
+name = "infinite-viewer-decode-worker"
+path = "src/main.rs"
+
+[features]
+# Lets a test make the worker fail at a chosen moment. Never in a product build.
+fault-injection = [  ]
+
+[dependencies]
+infinite-viewer-media-decode = { path = "../media-decode" }
+infinite-viewer-media-transport = { path = "../media-transport" }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

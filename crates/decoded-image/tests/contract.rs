@@ -1,13 +1,14 @@
 //! Invariants of the v2 decoding contract (ADR 0035).
 
 use std::error::Error;
+use std::sync::Arc;
 
 use atlas_color_core::primaries::Primaries;
 use atlas_color_core::transfer::SignalTransfer;
 use atlas_color_core::{ColorDescription, ColorPrimaries, DynamicRange, TransferFunction};
 use decoded_image::{
     AssumedColor, Chromaticities, ColorSignal, ContractError, DecodedImage, GainMap, GainMapChannel,
-    GainMapMetadata, IccSummary, REFERENCE_WHITE_NITS, SourceEncoding, f16,
+    GainMapMetadata, IccSummary, REFERENCE_WHITE_NITS, SampleBuffer, SampleMemory, SourceEncoding, f16,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -488,5 +489,54 @@ fn without_a_gain_map_there_is_nothing_to_apply() -> TestResult {
         None,
     )?;
     assert!(image.with_gain_map_applied(3.0).is_none());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Region(Vec<f16>);
+
+impl SampleMemory for Region {
+    fn samples(&self) -> &[f16] {
+        &self.0
+    }
+}
+
+#[test]
+fn an_image_can_read_its_samples_from_shared_memory() -> TestResult {
+    let samples: Vec<f16> = (0..8_u8).map(f16::from).collect();
+    let memory: Arc<dyn SampleMemory> = Arc::new(Region([samples.clone(), vec![f16::ZERO; 2]].concat()));
+    assert!(
+        SampleBuffer::shared(Arc::clone(&memory), 8..11).is_none(),
+        "past the end"
+    );
+    let buffer = SampleBuffer::shared(Arc::clone(&memory), 0..8).ok_or("in range")?;
+    assert_eq!(buffer.as_slice(), samples.as_slice());
+    let source = SourceEncoding::new(
+        String::from("avif"),
+        10,
+        false,
+        ColorSignal::Assumed(AssumedColor::SrgbDefault),
+        None,
+    )?;
+    let shared = DecodedImage::new(
+        2,
+        1,
+        buffer,
+        source.clone(),
+        DecodedImage::working_description(1.0)?,
+        None,
+    )?;
+    let owned = DecodedImage::new(
+        2,
+        1,
+        samples.clone(),
+        source,
+        DecodedImage::working_description(1.0)?,
+        None,
+    )?;
+    assert_eq!(shared, owned, "equality reads the samples, wherever they live");
+    assert_eq!(shared.pixels(), samples.as_slice());
+    assert_eq!(shared.byte_len(), 16);
+    assert_eq!(shared.into_pixels(), samples);
     Ok(())
 }

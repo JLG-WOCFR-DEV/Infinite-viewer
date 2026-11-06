@@ -18,4 +18,5 @@ workspace = true
 atlas-color-core = { path = "../color-core" }
 blake3.workspace = true
 half.workspace = true
+serde.workspace = true
 thiserror.workspace = true
