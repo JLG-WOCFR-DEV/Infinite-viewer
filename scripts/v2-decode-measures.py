@@ -144,10 +144,22 @@ def build_stripped(package: str, binary: Path, extra: list[str]) -> int:
         return stripped.stat().st_size
 
 
+def owner(symbol: str, file: str) -> str:
+    """The crate of a mangled Rust symbol, or the library it was linked from. Thin LTO with one codegen unit puts all
+    Rust code in one object, so only the symbol names tell the crates apart. An impl counts for its type's crate."""
+    found = re.search(r"_ZN\d+_\$LT\$(?:\$RF\$|\$u5b\$)*([a-z][a-z0-9_]*)\.\.", symbol) or re.search(
+        r"_ZN\d+([a-z][a-z0-9_]*)", symbol
+    )
+    if found and "infinite_viewer_decode_worker" in file:
+        return found.group(1)
+    name = Path(file.split("(")[0]).name
+    return re.sub(r"[.-].*$", "", re.sub(r"^lib", "", name)) or name
+
+
 def attribute(link_map: Path) -> list[dict]:
     """Bytes of the worker per crate or native library, from the linker's map (symbols, before stripping)."""
     files: dict[str, str] = {}
-    sizes: collections.Counter = collections.Counter()
+    groups: collections.Counter = collections.Counter()
     section = ""
     for line in link_map.read_text(encoding="utf-8", errors="replace").splitlines():
         if line.startswith(("# Object files", "# Sections", "# Symbols", "# Dead Stripped")):
@@ -158,15 +170,9 @@ def attribute(link_map: Path) -> list[dict]:
             if found:
                 files[found.group(1)] = found.group(2)
         elif section.startswith("# Symbols"):
-            found = re.match(r"0x[0-9A-Fa-f]+\s+0x([0-9A-Fa-f]+)\s+\[\s*(\d+)\]", line)
+            found = re.match(r"0x[0-9A-Fa-f]+\s+0x([0-9A-Fa-f]+)\s+\[\s*(\d+)\]\s+(.*)$", line)
             if found:
-                sizes[files.get(found.group(2), "?")] += int(found.group(1), 16)
-    groups: collections.Counter = collections.Counter()
-    for file, size in sizes.items():
-        name = Path(file.split("(")[0]).name
-        stem = re.sub(r"^lib", "", name)
-        stem = re.sub(r"(-[0-9a-f]{16})?(\.rlib|\.a|\.rcgu\.o|\.o|\.dylib|\.tbd)$", "", stem)
-        groups[re.sub(r"[.-].*$", "", stem) or name] += size
+                groups[owner(found.group(3), files.get(found.group(2), "?"))] += int(found.group(1), 16)
     return [{"name": name, "bytes": size} for name, size in groups.most_common(40)]
 
 
