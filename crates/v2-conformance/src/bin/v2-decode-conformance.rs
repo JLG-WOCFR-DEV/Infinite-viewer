@@ -400,8 +400,8 @@ fn compare_working(input: &DecodedImage, reference: &DecodedImage) -> Value {
     })
 }
 
-/// A gain map's parameters and, on macOS, how its CPU application at full weight compares with `ImageIO`'s HDR
-/// decode of the same file.
+/// A gain map's parameters and, on macOS, how its CPU application for the greatest headroom compares with `ImageIO`'s
+/// HDR decode of the same file.
 fn gain_map_report(image: &DecodedImage, bytes: &[u8]) -> Value {
     let Some(map) = image.gain_map() else {
         return Value::Null;
@@ -415,9 +415,14 @@ fn gain_map_report(image: &DecodedImage, bytes: &[u8]) -> Value {
         "alternateHeadroomLog2": metadata.alternate_hdr_headroom(),
         "applicationPrimaries": format!("{:?}", map.application_primaries()),
     });
+    // `ImageIO` renders up to the greater headroom, which is the base's own for an HDR base.
     #[cfg(target_os = "macos")]
     if let (Some(ours), Ok(reference)) = (
-        image.with_gain_map_applied(metadata.alternate_hdr_headroom()),
+        image.with_gain_map_applied(
+            metadata
+                .alternate_hdr_headroom()
+                .max(metadata.base_hdr_headroom()),
+        ),
         atlas_platform_image_codec::decode_apple_float_hdr(bytes, Limits::default().max_pixels),
     ) {
         let reference: Vec<f16> = reference.rgba_f16.iter().copied().map(f16::from_bits).collect();
