@@ -2,6 +2,7 @@
 """Decode benchmark per format, peak memory of the decode worker and weight of the binaries (phase 2 plan, P2.6).
 
     python3 scripts/v2-decode-measures.py [--label <label>] [--samples 7] [--sizes 6000x4000,12000x8334] [--skip-weight]
+    python3 scripts/v2-decode-measures.py --weights-only [--label <label>]
 
 Builds in-memory sources with `v2-decode-conformance bench-sources` and encodes the rest locally with sips, ffmpeg
 (libaom), cjxl and opj_compress: no photo is involved. Each file is timed in `decode_working`, then decoded once by the
@@ -147,11 +148,18 @@ def build_stripped(package: str, binary: Path, extra: list[str]) -> int:
 def owner(symbol: str, file: str) -> str:
     """The crate of a mangled Rust symbol, or the library it was linked from. Thin LTO with one codegen unit puts all
     Rust code in one object, so only the symbol names tell the crates apart. An impl counts for its type's crate."""
-    found = re.search(r"_ZN\d+_\$LT\$(?:\$RF\$|\$u5b\$)*([a-z][a-z0-9_]*)\.\.", symbol) or re.search(
-        r"_ZN\d+([a-z][a-z0-9_]*)", symbol
-    )
-    if found and "infinite_viewer_decode_worker" in file:
+    found = re.search(r"_ZN\d+_\$LT\$(?:\$RF\$|\$u5b\$)*([a-z][a-z0-9_]*)\.\.", symbol)
+    if found is None:
+        length = re.search(r"_ZN(\d+)", symbol)
+        if length is not None:
+            start = length.end()
+            found_name = symbol[start:start + int(length.group(1))]
+            if "infinite_viewer_decode_worker" in file and re.fullmatch(r"[a-z][a-z0-9_]*", found_name):
+                return found_name
+    elif "infinite_viewer_decode_worker" in file:
         return found.group(1)
+    if "infinite_viewer_decode_worker" in file:
+        return "other Rust and generated symbols"
     name = Path(file.split("(")[0]).name
     return re.sub(r"[.-].*$", "", re.sub(r"^lib", "", name)) or name
 
@@ -173,7 +181,7 @@ def attribute(link_map: Path) -> list[dict]:
             found = re.match(r"0x[0-9A-Fa-f]+\s+0x([0-9A-Fa-f]+)\s+\[\s*(\d+)\]\s+(.*)$", line)
             if found:
                 groups[owner(found.group(3), files.get(found.group(2), "?"))] += int(found.group(1), 16)
-    return [{"name": name, "bytes": size} for name, size in groups.most_common(40)]
+    return [{"name": name, "bytes": size} for name, size in groups.most_common() if size > 0]
 
 
 def weights() -> dict:
@@ -199,8 +207,20 @@ def tools() -> dict:
             "sips": first_line("sips", "--version")}
 
 
+def weights_only(label: str) -> int:
+    """Weighs the binaries again into an existing report, with the commit it was done at."""
+    target = OUT / f"measures-{label}.json"
+    report = json.loads(target.read_text(encoding="utf-8"))
+    report["weights"] = weights() | {"provenance": gates_module().provenance()}
+    target.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"report: {target.relative_to(ROOT)}")
+    return 0
+
+
 def main(arguments: list[str]) -> int:
     label = option(arguments, "--label", "p2-6")
+    if "--weights-only" in arguments:
+        return weights_only(label)
     samples = option(arguments, "--samples", "7")
     sizes = option(arguments, "--sizes", "6000x4000,12000x8334").split(",")
     if not label.replace("-", "").replace("_", "").isalnum() or not samples.isdigit():
