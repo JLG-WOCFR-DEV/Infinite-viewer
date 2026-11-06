@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Decode benchmark per format, peak memory of the decode worker and weight of the binaries (phase 2 plan, P2.6).
+
+    python3 scripts/v2-decode-measures.py [--label <label>] [--samples 7] [--sizes 6000x4000,12000x8334] [--skip-weight]
+
+Builds in-memory sources with `v2-decode-conformance bench-sources` and encodes the rest locally with sips, ffmpeg
+(libaom), cjxl and opj_compress: no photo is involved. Each file is timed in `decode_working`, then decoded once by the
+real worker, a child process of `/usr/bin/time -l`, for its peak memory. The worker and the app are then built with the
+product profile, `release-v2-thin`, and weighed stripped; a link map attributes the worker's bytes to crates and
+libraries. Inputs stay under `target/v2-decode-bench/`; `artifacts/v2/bench/measures-<label>.json` names no path.
+"""
+
+from __future__ import annotations
+
+import collections
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "artifacts" / "v2" / "bench"
+INPUTS = ROOT / "target" / "v2-decode-bench"
+BINARY = ROOT / "target" / "release" / "v2-decode-conformance"
+PROFILE = "release-v2-thin"
+WORKER = ROOT / "target" / PROFILE / "infinite-viewer-decode-worker"
+APP = ROOT / "target" / PROFILE / "infinite-viewer-gpui"
+BINARY_BUDGET_BYTES = 25_000_000
+MAX_PIXELS = 250_000_000
+
+SRGB8 = "png8-srgb.png"
+PQ16 = "png16-rec2020-pq-cicp.png"
+AVIF_TAGS = {SRGB8: ("bt709", "iec61966-2-1", "bt709"), PQ16: ("bt2020", "smpte2084", "bt2020nc")}
+# id, source, extension, description, encoder.
+ENCODED = [
+    ("avif10-srgb", SRGB8, "avif", "10-bit 4:2:0 AVIF, ffmpeg libaom crf 28, sRGB by CICP", "aom"),
+    ("avif10-pq", PQ16, "avif", "10-bit 4:2:0 AVIF, ffmpeg libaom crf 28, Rec.2020 PQ by CICP", "aom"),
+    ("avif-sips-srgb", SRGB8, "avif", "AVIF grid from sips", "sips-avif"),
+    ("jxl-srgb", SRGB8, "jxl", "Lossy JPEG XL, cjxl -d 1 -e 3, from 8-bit sRGB", "cjxl"),
+    ("jxl-pq", PQ16, "jxl", "Lossy JPEG XL, cjxl -d 1 -e 3, from 16-bit PQ", "cjxl"),
+    ("heic-srgb", SRGB8, "heic", "HEIC from sips, from 8-bit sRGB", "sips-heic"),
+    ("heic-pq", PQ16, "heic", "10-bit HEIC from sips, from 16-bit PQ", "sips-heic"),
+    ("jp2-8-srgb", SRGB8, "jp2", "8-bit JP2, opj_compress -r 10", "opj"),
+    ("jp2-16-pq-source", PQ16, "jp2", "16-bit JP2, opj_compress -r 10, without colour tags", "opj"),
+]
+
+
+def gates_module():
+    spec = importlib.util.spec_from_file_location("v2_gates", ROOT / "scripts" / "v2-gates.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit("cannot load scripts/v2-gates.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def option(arguments: list[str], name: str, default: str) -> str:
+    if name not in arguments:
+        return default
+    index = arguments.index(name)
+    if index + 1 >= len(arguments):
+        raise SystemExit(f"{name} needs a value")
+    return arguments[index + 1]
+
+
+def encode(kind: str, source: Path, output: Path) -> None:
+    if kind == "aom":
+        primaries, transfer, matrix = AVIF_TAGS[source.name]
+        command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source), "-c:v", "libaom-av1",
+                   "-crf", "28", "-cpu-used", "8", "-still-picture", "1", "-pix_fmt", "yuv420p10le",
+                   "-color_primaries", primaries, "-color_trc", transfer, "-colorspace", matrix, str(output)]
+    elif kind == "sips-avif":
+        command = ["sips", "-s", "format", "avif", str(source), "--out", str(output)]
+    elif kind == "sips-heic":
+        command = ["sips", "-s", "format", "heic", str(source), "--out", str(output)]
+    elif kind == "cjxl":
+        command = ["cjxl", str(source), str(output), "-d", "1", "-e", "3", "--quiet"]
+    else:
+        command = ["opj_compress", "-i", str(source), "-o", str(output), "-r", "10"]
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def inputs(size: str) -> list[dict]:
+    width, height = size.split("x")
+    directory = INPUTS / size
+    if not (directory / "sources.json").exists():
+        subprocess.run([str(BINARY), "bench-sources", str(directory), "--width", width, "--height", height], check=True)
+    entries = [
+        {"id": entry["id"], "description": entry["description"], "path": str(directory / entry["file"])}
+        for entry in json.loads((directory / "sources.json").read_text(encoding="utf-8"))
+    ]
+    for image_id, source, extension, description, kind in ENCODED:
+        output = directory / f"{image_id}.{extension}"
+        if not output.exists():
+            print(f"{size}: encoding {image_id}", flush=True)
+            encode(kind, directory / source, output)
+        entries.append({"id": image_id, "description": description, "path": str(output)})
+    return entries
+
+
+def worker_decode(path: str) -> dict:
+    """One decode in the real worker, run by `/usr/bin/time -l`, so the peaks are the worker's own."""
+    session = secrets.token_hex(8)
+    process = subprocess.Popen(
+        ["/usr/bin/time", "-l", str(WORKER), "--session", session],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    process.stdout.readline()
+    command = {"command": "decode", "job": 1, "lease": {"slot": 0, "generation": 1}, "path": path,
+               "maxPixels": MAX_PIXELS}
+    start = time.monotonic()
+    process.stdin.write(json.dumps(command) + "\n")
+    process.stdin.flush()
+    event = json.loads(process.stdout.readline())
+    elapsed = (time.monotonic() - start) * 1000
+    process.stdin.write('{"command":"shutdown"}\n')
+    process.stdin.flush()
+    _, stderr = process.communicate()
+    def counter(label: str) -> int | None:
+        found = re.search(rf"(\d+)\s+{label}", stderr)
+        return int(found.group(1)) if found else None
+    return {
+        "status": event.get("event"),
+        "message": event.get("message"),
+        "workerMs": round(elapsed, 1),
+        "regionBytes": event.get("byteLen"),
+        "peakResidentBytes": counter("maximum resident set size"),
+        "peakFootprintBytes": counter("peak memory footprint"),
+    }
+
+
+def build_stripped(package: str, binary: Path, extra: list[str]) -> int:
+    subprocess.run(["cargo", "rustc", "--locked", "-p", package, "--profile", PROFILE, "--", *extra], cwd=ROOT, check=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        stripped = Path(scratch) / "stripped"
+        subprocess.run(["strip", "-o", str(stripped), str(binary)], check=True, capture_output=True)
+        return stripped.stat().st_size
+
+
+def attribute(link_map: Path) -> list[dict]:
+    """Bytes of the worker per crate or native library, from the linker's map (symbols, before stripping)."""
+    files: dict[str, str] = {}
+    sizes: collections.Counter = collections.Counter()
+    section = ""
+    for line in link_map.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("# "):
+            section = line
+            continue
+        if section.startswith("# Object files"):
+            found = re.match(r"\[\s*(\d+)\]\s+(.*)$", line)
+            if found:
+                files[found.group(1)] = found.group(2)
+        elif section.startswith("# Symbols"):
+            found = re.match(r"0x[0-9A-Fa-f]+\s+0x([0-9A-Fa-f]+)\s+\[\s*(\d+)\]", line)
+            if found:
+                sizes[files.get(found.group(2), "?")] += int(found.group(1), 16)
+    groups: collections.Counter = collections.Counter()
+    for file, size in sizes.items():
+        name = Path(file.split("(")[0]).name
+        stem = re.sub(r"^lib", "", name)
+        stem = re.sub(r"(-[0-9a-f]{16})?(\.rlib|\.a|\.rcgu\.o|\.o|\.dylib|\.tbd)$", "", stem)
+        groups[re.sub(r"[.-].*$", "", stem) or name] += size
+    return [{"name": name, "bytes": size} for name, size in groups.most_common(40)]
+
+
+def weights() -> dict:
+    with tempfile.TemporaryDirectory() as scratch:
+        link_map = Path(scratch) / "worker.map"
+        worker = build_stripped("infinite-viewer-decode-worker", WORKER, [f"-Clink-arg=-Wl,-map,{link_map}"])
+        groups = attribute(link_map)
+    app = build_stripped("infinite-viewer-gpui", APP, [])
+    return {
+        "profile": PROFILE,
+        "budgetBytes": BINARY_BUDGET_BYTES,
+        "strippedBytes": {"app": app, "decodeWorker": worker, "both": app + worker},
+        "workerBySource": groups,
+        "note": "workerBySource sums symbols before stripping, so it does not add up to the stripped size",
+    }
+
+
+def tools() -> dict:
+    def first_line(*command: str) -> str:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        return ((result.stdout or result.stderr).splitlines() or [""])[0]
+    return {"ffmpeg": first_line("ffmpeg", "-version"), "cjxl": first_line("cjxl", "--version"),
+            "sips": first_line("sips", "--version")}
+
+
+def main(arguments: list[str]) -> int:
+    label = option(arguments, "--label", "p2-6")
+    samples = option(arguments, "--samples", "7")
+    sizes = option(arguments, "--sizes", "6000x4000,12000x8334").split(",")
+    if not label.replace("-", "").replace("_", "").isalnum() or not samples.isdigit():
+        raise SystemExit("--label takes letters, digits, '-' and '_', --samples an integer")
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "infinite-viewer-v2-conformance"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "-p", "infinite-viewer-decode-worker", "--profile", PROFILE], cwd=ROOT,
+                   check=True)
+    gates = gates_module()
+    started = time.monotonic()
+    load_before = os.getloadavg()[0]
+    runs = []
+    for size in sizes:
+        entries = inputs(size)
+        with tempfile.TemporaryDirectory() as scratch:
+            listing = Path(scratch) / "list.json"
+            listing.write_text(json.dumps(entries), encoding="utf-8")
+            result = subprocess.run([str(BINARY), "bench-files", str(listing), samples], stdout=subprocess.PIPE,
+                                    text=True, check=True)
+        raw = json.loads(result.stdout)
+        paths = {entry["id"]: entry["path"] for entry in entries}
+        cases = []
+        for case in raw["cases"]:
+            print(f"{size}: worker on {case['id']}", flush=True)
+            summary = gates.summary(case["samplesMs"], "ms", case["durationS"])
+            cases.append({key: case[key] for key in case if key != "samplesMs"}
+                         | {"decodeMs": summary, "worker": worker_decode(paths[case["id"]])})
+        runs.append({"size": size, "threads": raw["threads"], "durationS": raw["durationS"], "cases": cases})
+    report = {
+        "label": label,
+        "provenance": gates.provenance(),
+        "machine": gates.machine(),
+        "schema": "infinite-viewer/v2/decode-measures@1",
+        "measures": "media_decode::decode_working in cargo --release; peaks and time of one decode in the "
+                    f"{PROFILE} worker. The resident peak includes the shared region the worker fills.",
+        "load": {"before": load_before, "after": os.getloadavg()[0]},
+        "tools": tools(),
+        "durationS": time.monotonic() - started,
+        "runs": runs,
+    }
+    if "--skip-weight" not in arguments:
+        report["weights"] = weights()
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    for private in (str(Path.home()), str(ROOT)):
+        if private in text:
+            raise SystemExit("the report quotes a local path; nothing written")
+    OUT.mkdir(parents=True, exist_ok=True)
+    target = OUT / f"measures-{label}.json"
+    target.write_text(text, encoding="utf-8")
+    for run in runs:
+        for case in run["cases"]:
+            timing, worker = case["decodeMs"], case["worker"]
+            peak = (worker["peakResidentBytes"] or 0) / 2**30
+            print(f"{run['size']} {case['id']}: p50 {timing['p50']} ms, p95 {timing['p95']} ms, worker {worker['status']} "
+                  f"{worker['workerMs']} ms, peak {peak:.2f} GiB")
+    print(f"report: {target.relative_to(ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

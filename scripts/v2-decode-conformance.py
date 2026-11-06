@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,100 @@ def option(arguments: list[str], name: str) -> str | None:
     if index + 1 >= len(arguments):
         raise SystemExit(f"{name} needs a value")
     return arguments[index + 1]
+
+
+def external_comparisons(corpus: str) -> dict:
+    """Decoders the product does not use, for the corpus files ImageIO reads wrongly (see `CRITERION_3`). `djxl` writes
+    linear Rec.2020 with 1.0 at the file's intensity target, and keeps greyscale in PQ; `ffmpeg` keeps the AVIF's sRGB
+    encoding."""
+    manifest = json.loads((ROOT / "tests" / "v2-corpus" / "manifest.json").read_text(encoding="utf-8"))
+    files = {entry["id"]: Path(corpus) / entry["file"] for entry in manifest["files"]}
+    results = {}
+    with tempfile.TemporaryDirectory() as directory:
+        for image_id, scale in (("R4-hdr-pq", "49.2611"), ("R4-hdr-hlg", "4.92611"), ("R4-pq-gradient", "pq")):
+            output = Path(directory) / f"{image_id}.pfm"
+            subprocess.run(
+                ["djxl", str(files[image_id]), str(output), "--color_space=RGB_D65_202_Rel_Lin", "--quiet"], check=True
+            )
+            result = subprocess.run(
+                [str(BINARY), "compare-linear", str(files[image_id]), str(output), scale],
+                capture_output=True, text=True, check=True,
+            )
+            results[image_id] = {"decoder": "djxl", **json.loads(result.stdout)}
+        output = Path(directory) / "R3-fox-12bpc-420.pfm"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(files["R3-fox-12bpc-420"]),
+             "-sws_flags", "accurate_rnd+full_chroma_int+bilinear", "-pix_fmt", "gbrpf32le", "-frames:v", "1", str(output)],
+            check=True,
+        )
+        result = subprocess.run(
+            [str(BINARY), "compare-nominal", str(files["R3-fox-12bpc-420"]), str(output)],
+            capture_output=True, text=True, check=True,
+        )
+        results["R3-fox-12bpc-420"] = {"decoder": "ffmpeg", **json.loads(result.stdout)}
+    return results
+
+
+# Files whose default reference does not apply, and what stands in for it.
+CRITERION_3 = {
+    "R5-jp2-file5": ("imageIo", "the ISO reference holds raw samples, without the file's ICC profile"),
+    "R6-exr-rec709-yc": ("imageIo", "Rec709.exr is the full-resolution master of a subsampled file"),
+    "R6-exr-xyz": ("reference", "ImageIO adapts the white of XYZ files; the four renderings must match"),
+    "R6-exr-xyz-yc": ("sibling", "ImageIO adapts the white of XYZ files; the subsampled Rec.709 file is the same picture"),
+    "R6-tiff-rgb-contig-10": ("sibling", "ImageIO reads 10-bit RGB TIFF as noise"),
+    "R3-fox-12bpc-420": ("external", "ImageIO reads 12-bit AV1 as black"),
+    "R4-hdr-hlg": ("external", "ImageIO applies the HLG gain per channel, not on luminance"),
+    "R4-hdr-pq": ("external", "libjxl directly"),
+    "R4-pq-gradient": ("external", "ImageIO reads this greyscale PQ file about 50 times too dark"),
+    "R4-lossless-pfm": ("nominal", "ImageIO clips at 1.0; the reference holds the file's float samples"),
+    "R5-p1-04": ("nominal", "the reference is a PGX of 12-bit codes"),
+}
+# No reference exists: the file carries no colour information to check against.
+NOT_MEASURABLE = {"R6-tiff-cmyk-contig-16": "CMYK without a profile: every conversion is a convention"}
+
+
+def criterion_3(report: dict, external: dict) -> dict:
+    """Exit criterion 3 per corpus image: mean ΔE2000 below 1 in SDR, mean luminance error below 1 % in PQ and HLG."""
+    limits = report["thresholds"]
+    rows = []
+    for entry in report["corpus"]["entries"]:
+        image_id, v2 = entry["id"], entry.get("v2", {})
+        if image_id.endswith("-reference") or "-reference-" in image_id or v2.get("status") != "ok":
+            continue
+        hdr = v2["signal"].strip('"').split("/")[-1] in ("16", "18") and v2["signal"].strip('"').startswith("cicp")
+        source, why = CRITERION_3.get(image_id, (None, None))
+        reference = entry.get("reference") or {}
+        if source is None:
+            source = "reference" if reference.get("v2Comparison", {}).get("status") == "ok" else "imageIo"
+        measure = {
+            "reference": reference.get("v2Comparison"),
+            "imageIo": v2.get("imageIo"),
+            "sibling": (entry.get("sibling") or {}).get("comparison"),
+            "external": external.get(image_id),
+            "nominal": reference.get("nominalComparison"),
+        }[source] or {}
+        row = {"id": image_id, "class": "HDR" if hdr else "SDR", "reference": source}
+        if why:
+            row["why"] = why
+        if image_id in NOT_MEASURABLE:
+            row |= {"verdict": "not-measurable", "why": NOT_MEASURABLE[image_id]}
+        elif source == "nominal" or (source == "external" and "rmsError" in measure):
+            row |= {key: measure.get(key) for key in ("peakError", "rmsError", "mse")}
+            row["tolerance"] = reference.get("tolerance")
+            row["verdict"] = "see-tolerance"
+        elif hdr:
+            row["meanLuminanceError"] = measure.get("meanLuminanceError")
+            row["verdict"] = "pass" if (measure.get("meanLuminanceError", 1.0) < limits["luminanceErrorMax"]) else "fail"
+        else:
+            row["meanDeltaE2000"] = measure.get("meanDeltaE2000")
+            row["verdict"] = "pass" if (measure.get("meanDeltaE2000", 99.0) < limits["deltaE2000Max"]) else "fail"
+        rows.append(row)
+    return {
+        "measure": "mean over the pixels, against the reference named on each row",
+        "rows": rows,
+        "counts": {verdict: sum(row["verdict"] == verdict for row in rows)
+                   for verdict in ("pass", "fail", "see-tolerance", "not-measurable")},
+    }
 
 
 def bench(arguments: list[str], label: str) -> int:
@@ -161,6 +256,10 @@ def main(arguments: list[str]) -> int:
     report = json.loads(result.stdout)
     gates = gates_module()
     report = {"label": label, "provenance": gates.provenance(), "machine": gates.machine(), **report}
+    if corpus:
+        external = external_comparisons(corpus)
+        report["corpus"]["externalDecoders"] = external
+        report["criterion3"] = criterion_3(report, external)
     text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     for private in filter(None, (corpus, str(Path.home()), str(ROOT))):
         if private in text:
@@ -173,6 +272,8 @@ def main(arguments: list[str]) -> int:
     summary = report["corpus"].get("summary")
     if summary:
         print(f"corpus: {summary['decoded']}/{summary['images']} images decoded, {summary['errors']} errors")
+        print(f"corpus, v2: {summary['v2Decoded']}/{summary['images']} images decoded, {summary['v2Errors']} errors")
+        print(f"criterion 3 on the corpus: {report['criterion3']['counts']}")
     print(f"report: {target.relative_to(ROOT)}")
     return 0
 

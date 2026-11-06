@@ -21,7 +21,7 @@ use std::time::Instant;
 use atlas_color_core::lab::{delta_e2000, lab_from_linear};
 use atlas_color_core::matrix::{Rgb, mul_vec};
 use atlas_color_core::primaries::{Primaries, conversion};
-use atlas_color_core::transfer::srgb_eotf;
+use atlas_color_core::transfer::{pq_eotf_nits, srgb_eotf, srgb_oetf};
 use atlas_media_protocol::{MAX_PREVIEW_EDGE, MediaSource};
 use atlas_media_worker::decode_preview;
 use decoded_image::{DecodedImage, f16};
@@ -41,6 +41,15 @@ type Passes = BTreeMap<&'static str, (usize, usize)>;
 const RELATIVE_ERROR_FLOOR: f64 = 0.05;
 /// Corpus files that hold the same two renditions with the base swapped: an SDR base, then an HDR base.
 const GAIN_MAP_PAIRS: [(&str, &str); 1] = [("R3-seine-sdr-gainmap", "R3-seine-hdr-gainmap")];
+/// 1.0 in the working space.
+const REFERENCE_WHITE_NITS: f64 = 203.0;
+/// Corpus files of the same picture, for those `ImageIO` cannot be the reference of: it reads 12-bit AV1 as black, 10-bit
+/// RGB TIFF as noise, and adapts the white of XYZ `OpenEXR`.
+const SIBLINGS: [(&str, &str); 3] = [
+    ("R3-fox-12bpc-420", "R3-fox-10bpc-420"),
+    ("R6-tiff-rgb-contig-10", "R6-tiff-rgb-contig-16"),
+    ("R6-exr-xyz-yc", "R6-exr-rec709-yc"),
+];
 /// The candidates of decision D13.
 const CACHE_EDGES: [u32; 3] = [1_024, 2_048, 3_072];
 /// Corpus photos the cache benchmark uses: files as a camera writes them.
@@ -124,6 +133,22 @@ fn run(args: &[String]) -> Result<()> {
             writeln!(stdout)?;
             Ok(())
         }
+        Some("compare-linear") => {
+            let (Some(file), Some(reference), Some(scale)) = (args.get(1), args.get(2), args.get(3)) else {
+                return Err("compare-linear needs <file> <reference.pfm> <scale|pq>".into());
+            };
+            let report = compare_linear(Path::new(file), Path::new(reference), scale)?;
+            println!("{report}");
+            Ok(())
+        }
+        Some("compare-nominal") => {
+            let (Some(file), Some(reference)) = (args.get(1), args.get(2)) else {
+                return Err("compare-nominal needs <file> <reference.pfm>".into());
+            };
+            let target = read_nominal(Path::new(reference)).ok_or("unreadable reference")?;
+            println!("{}", compare_nominal(&decode_file(Path::new(file))?, &target));
+            Ok(())
+        }
         Some("bench") => {
             let (mut samples, mut width, mut height) = (7_usize, 6_000_u32, 4_000_u32);
             let mut rest = args[1..].iter();
@@ -137,6 +162,30 @@ fn run(args: &[String]) -> Result<()> {
                 }
             }
             let report = bench(samples, width, height)?;
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer_pretty(&mut stdout, &report)?;
+            writeln!(stdout)?;
+            Ok(())
+        }
+        Some("bench-sources") => {
+            let directory = args.get(1).ok_or("bench-sources needs an output directory")?;
+            let (mut width, mut height) = (6_000_u32, 4_000_u32);
+            let mut rest = args[2..].iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag.as_str() {
+                    "--width" => width = value.parse()?,
+                    "--height" => height = value.parse()?,
+                    other => return Err(format!("unknown argument {other}").into()),
+                }
+            }
+            write_bench_sources(Path::new(directory), width, height)
+        }
+        Some("bench-files") => {
+            let (Some(list), Some(samples)) = (args.get(1), args.get(2)) else {
+                return Err("bench-files needs <list.json> <samples>".into());
+            };
+            let report = bench_files(Path::new(list), samples.parse()?)?;
             let mut stdout = std::io::stdout().lock();
             serde_json::to_writer_pretty(&mut stdout, &report)?;
             writeln!(stdout)?;
@@ -162,6 +211,8 @@ fn run(args: &[String]) -> Result<()> {
         }
         _ => Err(
             "usage: v2-decode-conformance run [--manifest <path>] [--corpus <root>] | fixtures <dir> | \
+                  bench-sources <dir> [--width <px>] [--height <px>] | bench-files <list.json> <samples> | \
+                  compare-linear <file> <reference.pfm> <scale|pq> | compare-nominal <file> <reference> | \
                   bench [--samples <n>] [--width <px>] [--height <px>] | cache-bench [--samples <n>] [--corpus <root>]"
                 .into(),
         ),
@@ -191,38 +242,106 @@ fn write_fixtures(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Times `decode_working` on each benchmark source; the first decode of each source warms up and is not counted.
+fn write_bench_sources(directory: &Path, width: u32, height: u32) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    let mut index = Vec::new();
+    for source in v2_conformance::bench::sources(width, height)? {
+        let file = format!("{}.{}", source.id, source.extension);
+        fs::write(directory.join(&file), &source.bytes)?;
+        index.push(json!({ "id": source.id, "description": source.description, "file": file }));
+    }
+    fs::write(
+        directory.join("sources.json"),
+        serde_json::to_string_pretty(&index)? + "\n",
+    )?;
+    Ok(())
+}
+
+/// One benchmark case: `samples` decodes after one that warms up and is not counted.
+fn time_decode(
+    id: &str,
+    description: &str,
+    bytes: &[u8],
+    extension: Option<&str>,
+    samples: usize,
+) -> Result<Value> {
+    let first = media_decode::decode_working_named(bytes, extension, Limits::default())?;
+    let (width, height) = (first.width(), first.height());
+    let source = first.source();
+    let (codec, bits) = (source.codec().to_owned(), source.bits_per_sample());
+    drop(first);
+    let case_start = Instant::now();
+    let mut timings = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let decode_start = Instant::now();
+        let image = media_decode::decode_working_named(bytes, extension, Limits::default())?;
+        timings.push(milliseconds(decode_start));
+        std::hint::black_box(image);
+    }
+    Ok(json!({
+        "id": id,
+        "description": description,
+        "codec": codec,
+        "bitsPerSample": bits,
+        "width": width,
+        "height": height,
+        "megapixels": f64::from(width) * f64::from(height) / 1e6,
+        "sourceBytes": bytes.len(),
+        "samplesMs": timings,
+        "durationS": case_start.elapsed().as_secs_f64(),
+    }))
+}
+
+/// Times `decode_working` on each benchmark source.
 fn bench(samples: usize, width: u32, height: u32) -> Result<Value> {
     let start = Instant::now();
     let mut cases = Vec::new();
     for source in v2_conformance::bench::sources(width, height)? {
-        media_decode::decode_working(&source.bytes, Limits::default())?;
-        let case_start = Instant::now();
-        let mut timings = Vec::with_capacity(samples);
-        for _ in 0..samples {
-            let decode_start = Instant::now();
-            let image = media_decode::decode_working(&source.bytes, Limits::default())?;
-            timings.push(milliseconds(decode_start));
-            std::hint::black_box(image);
-        }
-        cases.push(json!({
-            "id": source.id,
-            "description": source.description,
-            "width": source.width,
-            "height": source.height,
-            "megapixels": f64::from(source.width) * f64::from(source.height) / 1e6,
-            "sourceBytes": source.bytes.len(),
-            "samplesMs": timings,
-            "durationS": case_start.elapsed().as_secs_f64(),
-        }));
+        cases.push(time_decode(
+            source.id,
+            source.description,
+            &source.bytes,
+            None,
+            samples,
+        )?);
     }
-    Ok(json!({
+    Ok(bench_report(&cases, start))
+}
+
+/// Times `decode_working` on the files of a list of `{ id, description, path }`. Paths stay out of the report.
+fn bench_files(list: &Path, samples: usize) -> Result<Value> {
+    let start = Instant::now();
+    let list: Value = serde_json::from_str(&fs::read_to_string(list)?)?;
+    let mut cases = Vec::new();
+    for entry in list.as_array().ok_or("the list is not an array")? {
+        let (id, description, path) = (
+            entry["id"].as_str().ok_or("an entry has no id")?,
+            entry["description"]
+                .as_str()
+                .ok_or("an entry has no description")?,
+            Path::new(entry["path"].as_str().ok_or("an entry has no path")?),
+        );
+        let extension = path.extension().and_then(|e| e.to_str());
+        eprintln!("{id}");
+        cases.push(time_decode(
+            id,
+            description,
+            &fs::read(path)?,
+            extension,
+            samples,
+        )?);
+    }
+    Ok(bench_report(&cases, start))
+}
+
+fn bench_report(cases: &[Value], start: Instant) -> Value {
+    json!({
         "schema": BENCH_SCHEMA,
         "measures": "media_decode::decode_working, end to end (container decode, colour conversion, f16 output)",
         "threads": std::thread::available_parallelism().map_or(1, usize::from),
         "cases": cases,
         "durationS": start.elapsed().as_secs_f64(),
-    }))
+    })
 }
 
 /// Times the preview cache on photos and on the 24 MP benchmark sources, at each candidate edge of decision D13.
@@ -529,6 +648,222 @@ fn gain_map_report(image: &DecodedImage, bytes: &[u8]) -> Value {
     report
 }
 
+fn rec2020_luminance(rgb: Rgb) -> f64 {
+    0.262_7f64.mul_add(rgb[0], 0.678_0f64.mul_add(rgb[1], 0.059_3 * rgb[2]))
+}
+
+/// How the v2 decode compares with `ImageIO`'s decode of the same file, on macOS. This is the corpus's reference for the
+/// PQ and HLG files, which have none of their own. A gain map is left out on both sides.
+#[cfg(target_os = "macos")]
+fn image_io_report(image: &DecodedImage, bytes: &[u8]) -> Value {
+    let reference = match atlas_platform_image_codec::decode_apple_float(bytes, Limits::default().max_pixels)
+    {
+        Ok(reference) => reference,
+        Err(error) => return json!({ "status": "unreadable", "error": error.to_string() }),
+    };
+    let pixels: Vec<f16> = reference.rgba_f16.iter().copied().map(f16::from_bits).collect();
+    oriented(
+        &pixels,
+        reference.width,
+        reference.height,
+        reference.orientation_exif,
+    )
+    .map_or_else(
+        || json!({ "status": "orientation-unknown" }),
+        |oriented| compare_pixels(image.pixels(), &oriented),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn image_io_report(_image: &DecodedImage, _bytes: &[u8]) -> Value {
+    Value::Null
+}
+
+/// RGBA samples with an EXIF orientation applied, since `ImageIO` hands them over as stored.
+#[cfg(target_os = "macos")]
+fn oriented(pixels: &[f16], width: u32, height: u32, orientation: u8) -> Option<Vec<f16>> {
+    let (w, h) = (width as usize, height as usize);
+    if !(1..=8).contains(&orientation) {
+        return None;
+    }
+    let (out_w, out_h) = if orientation >= 5 { (h, w) } else { (w, h) };
+    let mut out = Vec::with_capacity(pixels.len());
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let (sx, sy) = match orientation {
+                1 => (x, y),
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let at = (sy * w + sx) * 4;
+            out.extend_from_slice(&pixels[at..at + 4]);
+        }
+    }
+    Some(out)
+}
+
+/// A conformance reference in the file's own encoding, which no decoder of the product reads: PFM and PGX.
+struct NominalSamples {
+    width: usize,
+    height: usize,
+    channels: usize,
+    /// Row-major from the top, with 1.0 the nominal maximum.
+    samples: Vec<f64>,
+    /// The scale of the manifest's tolerances: 1 for floats, the greatest code for integers.
+    full_scale: f64,
+}
+
+/// The header's whitespace-separated tokens and the offset of the data after them.
+fn header_tokens(bytes: &[u8], count: usize) -> Option<(Vec<&str>, usize)> {
+    let (mut tokens, mut at) = (Vec::with_capacity(count), 0);
+    while tokens.len() < count {
+        let start = at + bytes.get(at..)?.iter().position(|b| !b.is_ascii_whitespace())?;
+        let end = start + bytes.get(start..)?.iter().position(u8::is_ascii_whitespace)?;
+        tokens.push(std::str::from_utf8(&bytes[start..end]).ok()?);
+        at = end;
+    }
+    Some((tokens, at + 1))
+}
+
+fn read_pfm(bytes: &[u8]) -> Option<NominalSamples> {
+    let (tokens, data) = header_tokens(bytes, 4)?;
+    let channels = match tokens[0] {
+        "PF" => 3,
+        "Pf" => 1,
+        _ => return None,
+    };
+    let (width, height): (usize, usize) = (tokens[1].parse().ok()?, tokens[2].parse().ok()?);
+    let little_endian = tokens[3].parse::<f64>().ok()? < 0.0;
+    let mut samples = vec![0.0; width * height * channels];
+    let values = bytes.get(data..)?.chunks_exact(4);
+    if values.len() < samples.len() {
+        return None;
+    }
+    // Rows run from the bottom.
+    let rows = samples.chunks_exact_mut(width * channels).rev();
+    let mut values = values.map(|chunk| {
+        let chunk = <[u8; 4]>::try_from(chunk).unwrap_or_default();
+        f64::from(if little_endian {
+            f32::from_le_bytes(chunk)
+        } else {
+            f32::from_be_bytes(chunk)
+        })
+    });
+    for row in rows {
+        for sample in row {
+            *sample = values.next()?;
+        }
+    }
+    Some(NominalSamples {
+        width,
+        height,
+        channels,
+        samples,
+        full_scale: 1.0,
+    })
+}
+
+/// Unsigned PGX only, as the conformance references are: `PG ML +12 800 600`, then 16-bit samples.
+fn read_pgx(bytes: &[u8]) -> Option<NominalSamples> {
+    let (tokens, data) = header_tokens(bytes, 5)?;
+    let little_endian = match (tokens[0], tokens[1]) {
+        ("PG", "LM") => true,
+        ("PG", "ML") => false,
+        _ => return None,
+    };
+    let depth: u32 = tokens[2].strip_prefix('+').unwrap_or(tokens[2]).parse().ok()?;
+    let (width, height): (usize, usize) = (tokens[3].parse().ok()?, tokens[4].parse().ok()?);
+    let full_scale = f64::from((1_u32 << depth) - 1);
+    let codes = bytes.get(data..)?.chunks_exact(2).map(|chunk| {
+        let chunk = [chunk[0], chunk[1]];
+        f64::from(if little_endian {
+            u16::from_le_bytes(chunk)
+        } else {
+            u16::from_be_bytes(chunk)
+        }) / full_scale
+    });
+    let samples: Vec<f64> = codes.collect();
+    (samples.len() >= width * height).then_some(NominalSamples {
+        width,
+        height,
+        channels: 1,
+        samples,
+        full_scale,
+    })
+}
+
+fn read_nominal(path: &Path) -> Option<NominalSamples> {
+    let bytes = fs::read(path).ok()?;
+    match path.extension()?.to_str()? {
+        "pfm" => read_pfm(&bytes),
+        "pgx" => read_pgx(&bytes),
+        _ => None,
+    }
+}
+
+/// A decode sent back to sRGB-encoded Rec.709 samples, against a reference in that encoding: the terms of the
+/// conformance suites' tolerances, in the reference's own scale.
+#[allow(clippy::cast_precision_loss, reason = "sample counts are far below 2^52")]
+fn compare_nominal(image: &DecodedImage, reference: &NominalSamples) -> Value {
+    if (image.width() as usize, image.height() as usize) != (reference.width, reference.height) {
+        return json!({ "status": "size-mismatch" });
+    }
+    let from_working = conversion(Primaries::Rec2020, Primaries::Srgb);
+    let working = WorkingImage::from_decoded(image);
+    let (mut peak, mut squares) = (0.0_f64, 0.0_f64);
+    for (pixel, target) in working
+        .pixels
+        .iter()
+        .zip(reference.samples.chunks_exact(reference.channels))
+    {
+        let rec709 = mul_vec(&from_working, *pixel);
+        for (linear, target) in rec709.iter().zip(target) {
+            let error = (srgb_oetf(*linear) - target).abs() * reference.full_scale;
+            peak = peak.max(error);
+            squares = error.mul_add(error, squares);
+        }
+    }
+    let count = (reference.width * reference.height * reference.channels) as f64;
+    json!({
+        "status": "ok",
+        "peakError": peak,
+        "mse": squares / count,
+        "rmsError": (squares / count).sqrt(),
+    })
+}
+
+fn decode_file(file: &Path) -> Result<DecodedImage> {
+    let bytes = fs::read(file)?;
+    let extension = file.extension().and_then(|e| e.to_str());
+    Ok(media_decode::decode_working_named(
+        &bytes,
+        extension,
+        Limits::default(),
+    )?)
+}
+
+/// A v2 decode against a PFM written by another decoder: linear Rec.2020 samples multiplied by `scale`, or `pq` for
+/// PQ codes, since `djxl` keeps greyscale in its own encoding whatever output is asked for.
+fn compare_linear(file: &Path, reference: &Path, scale: &str) -> Result<Value> {
+    let image = decode_file(file)?;
+    let target = read_pfm(&fs::read(reference)?).ok_or("unreadable PFM")?;
+    let scale = (scale != "pq").then(|| scale.parse::<f64>()).transpose()?;
+    let linear =
+        |sample: f64| scale.map_or_else(|| pq_eotf_nits(sample) / REFERENCE_WHITE_NITS, |s| sample * s);
+    let mut pixels = Vec::with_capacity(target.width * target.height * 4);
+    for pixel in target.samples.chunks_exact(target.channels) {
+        #[allow(clippy::cast_possible_truncation, reason = "f16 is the working format")]
+        let value = |c: usize| f16::from_f64(linear(pixel[c.min(target.channels - 1)]));
+        pixels.extend([value(0), value(1), value(2), f16::ONE]);
+    }
+    Ok(compare_pixels(image.pixels(), &pixels))
+}
+
 /// Working-space RGBA against another: relative error per channel, with a floor near black, and ΔE2000.
 #[allow(clippy::cast_precision_loss, reason = "sample counts are far below 2^52")]
 fn compare_pixels(pixels: &[f16], reference: &[f16]) -> Value {
@@ -536,15 +871,22 @@ fn compare_pixels(pixels: &[f16], reference: &[f16]) -> Value {
         return json!({ "status": "size-mismatch" });
     }
     let (mut relative, mut delta, mut samples) = (0.0_f64, 0.0_f64, 0.0_f64);
-    let (mut peak, mut reference_peak) = (0.0_f64, 0.0_f64);
+    let (mut luminance, mut peak, mut reference_peak) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut non_finite = 0_u64;
     for (a, b) in pixels.chunks_exact(4).zip(reference.chunks_exact(4)) {
         let rgb = |pixel: &[f16]| -> Rgb { [0, 1, 2].map(|c| f64::from(pixel[c].to_f32())) };
         let (p, q) = (rgb(a), rgb(b));
+        if p.iter().chain(&q).any(|value| !value.is_finite()) {
+            non_finite += 1;
+            continue;
+        }
         for c in 0..3 {
             relative += (p[c] - q[c]).abs() / q[c].abs().max(RELATIVE_ERROR_FLOOR);
             peak = peak.max(p[c]);
             reference_peak = reference_peak.max(q[c]);
         }
+        let (y, reference_y) = (rec2020_luminance(p), rec2020_luminance(q));
+        luminance += (y - reference_y).abs() / reference_y.abs().max(RELATIVE_ERROR_FLOOR);
         delta += delta_e2000(
             lab_from_linear(Primaries::Rec2020, p),
             lab_from_linear(Primaries::Rec2020, q),
@@ -554,6 +896,8 @@ fn compare_pixels(pixels: &[f16], reference: &[f16]) -> Value {
     json!({
         "status": "ok",
         "meanRelativeError": relative / (3.0 * samples),
+        "meanLuminanceError": luminance / samples,
+        "nonFinitePixels": non_finite,
         "meanDeltaE2000": delta / samples,
         "peak": peak,
         "referencePeak": reference_peak,
@@ -624,8 +968,10 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
                             "signal": format!("{:?}", signal_kind(source.signal())),
                             "headroom": image.working().hdr_headroom,
                             "gainMap": gain_map_report(&image, &bytes),
+                            "imageIo": image_io_report(&image, &bytes),
                         });
-                        let in_pair = GAIN_MAP_PAIRS.iter().any(|(a, b)| *a == id || *b == id);
+                        let in_pair = GAIN_MAP_PAIRS.iter().any(|(a, b)| *a == id || *b == id)
+                            || SIBLINGS.iter().any(|(a, b)| *a == id || *b == id);
                         if in_pair || referenced.contains(id) || entry["reference"].is_string() {
                             kept_v2.insert(id.to_owned(), image);
                         }
@@ -668,10 +1014,19 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
                     (Some(input), Some(target)) => compare_working(input, target),
                     _ => json!({ "status": "not-decoded" }),
                 };
+                let target_file = files.iter().find(|f| f["id"] == json!(reference));
+                let nominal = target_file
+                    .and_then(|f| f["file"].as_str())
+                    .and_then(|file| read_nominal(&root.join(file)));
+                let nominal_comparison = match (kept_v2.get(&id), nominal) {
+                    (Some(input), Some(target)) => compare_nominal(input, &target),
+                    _ => Value::Null,
+                };
                 row["reference"] = json!({
                     "id": reference,
                     "comparison": comparison,
                     "v2Comparison": v2_comparison,
+                    "nominalComparison": nominal_comparison,
                     "tolerance": entry["tolerance"],
                 });
             }
@@ -679,6 +1034,14 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
                 row["reference"] = json!({ "status": "skipped", "why": "multi-component reference (PGX)" });
             }
             _ => {}
+        }
+    }
+    for row in &mut entries {
+        let id = row["id"].as_str().unwrap_or_default().to_owned();
+        if let Some((_, sibling)) = SIBLINGS.iter().find(|(file, _)| *file == id)
+            && let (Some(input), Some(target)) = (kept_v2.get(&id), kept_v2.get(*sibling))
+        {
+            row["sibling"] = json!({ "id": sibling, "comparison": compare_working(input, target) });
         }
     }
     let count = |status: &str| entries.iter().filter(|r| r["status"] == json!(status)).count();
