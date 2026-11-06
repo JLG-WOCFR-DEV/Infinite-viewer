@@ -1,6 +1,6 @@
 # Phase 2 : décodage et couleur HDR
 
-Date : 27 octobre 2026. Brouillon à relire ; P2.0 et P2.1 sont faits, P2.2 est en cours. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
+Date : 27 octobre 2026, à jour au 6 novembre 2026. P2.0 à P2.6 sont faits ; les critères 3 et 4 attendent R1, et D12 à D14 ta décision. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
 et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). L'ordre est « macOS d'abord ».
 
 ## 1. Objectif et sortie
@@ -588,6 +588,108 @@ Mesures de D13 (`cache-p2-5-d13`, `1784557`, 9 échantillons, machine chargée, 
 
 **Fin :** critères de sortie 3, 6 et 7. Rapport publié sous `artifacts/v2/phase2-<date>/`.
 
+#### Fait le 6 novembre 2026
+
+Rapport sous `artifacts/v2/phase2-2026-11-06/` : `report.md`, `measures-p2-6.json` (`00a4239`, poids à `f41f723`) et
+`p2-6-corpus.json` (`5e0047d`).
+
+**Critère 3 sur le corpus.** Il manquait une référence aux fichiers PQ et HLG du corpus : seules les mires
+synthétiques mesuraient le HDR. Le harnais compare maintenant chaque fichier décodé à ImageIO, lit les références
+PFM et PGX des suites de conformance, et rend un verdict par image, avec la moyenne sur les pixels.
+
+| Résultat                   | Images | Détail                                                                      |
+| -------------------------- | ------ | --------------------------------------------------------------------------- |
+| Passe                      | 46     | PQ et HLG : au plus 0,33 % d'erreur de luminance. SDR : ΔE2000 moyen sous 1 |
+| Échoue                     | 0      |                                                                             |
+| Mesuré en écart de samples | 3      | Voir ci-dessous                                                             |
+| Non mesurable              | 1      | TIFF CMJN sans profil : toute conversion est une convention                 |
+| Refusé par le décodeur     | 1      | `p0_06.j2k`, en attente d'une version de `hayro`                            |
+
+Les trois images mesurées en écart de samples :
+
+- `fox` 12 bits, contre `ffmpeg` : RMS de 0,11 %, pic de 0,4 %.
+- `lossless_pfm`, contre sa référence : RMS de 0,00026 et pic de 0,0096, pour une tolérance de 0. Le f16 ne peut pas
+  la tenir : ses samples vont de −2 à 2, et un canal proche de zéro côtoie probablement des canaux forts en Rec.2020.
+- `p1_04`, contre sa référence ISO : MSE de 3 079 pour 3 080, mais pic de 626 pour 624. Ces 2 codes sur 4 095 ne sont
+  pas expliqués.
+
+ImageIO n'est pas une référence sûre partout. Le rapport nomme chaque remplacement et sa raison :
+
+- il lit l'AV1 12 bits en noir et le TIFF RGB 10 bits comme du bruit ;
+- il lit `pq_gradient` environ 50 fois trop sombre ; la v2 y égale `djxl` ;
+- il applique le gain HLG par canal ; sur `hdr_hlg_test`, il s'écarte de 2,6 % quand la v2 égale `djxl` ;
+- il adapte le blanc des EXR XYZ.
+
+Le critère 3 reste à confirmer sur R1, comme le critère 4.
+
+**Deux défauts trouvés et corrigés, avec un test chacun :**
+
+- **JPEG 2000 :** l'oscillation des ondelettes avec perte dépassait la plage des samples et se lisait comme des hautes
+  lumières HDR (2,09 sur un damier, 1,12 sur `p1_04`). Les samples sont maintenant bornés, comme le fait OpenJPEG.
+- **Limite d'allocation d'`image` :** ses 512 Mio refusaient un TIFF flottant de 100 MP, loin sous nos 250 MP. La limite
+  suit maintenant `Limits::max_pixels`.
+
+**Benchmark.** `python3 scripts/v2-decode-measures.py` : `decode_working`, 7 échantillons par cas après un décodage
+d'échauffement, build release, Mac mini M4 à 10 cœurs, moyenne de charge de 4 à 6. Le pic est l'empreinte physique du
+vrai worker `release-v2-thin` pendant un décodage ; il compte la région partagée qu'il remplit (192 Mo à 24 MP, 800 Mo
+à 100 MP).
+
+| Source                      | 24 MP, p50 / p95 (ms) | 100 MP, p50 / p95 (ms) | Pic worker, 24 MP (Gio) | Pic worker, 100 MP (Gio) |
+| --------------------------- | --------------------- | ---------------------- | ----------------------- | ------------------------ |
+| PNG 8 bits, sRGB            | 201 / 214             | 813 / 847              | 0,49                    | 2,04                     |
+| PNG 16 bits, ICC Display P3 | 109 / 118             | 473 / 557              | 0,76                    | 3,17                     |
+| PNG 16 bits, PQ             | 110 / 115             | 412 / 453              | 0,76                    | 3,17                     |
+| TIFF flottant 32 bits       | 71 / 77               | 302 / 486              | 0,99                    | 4,10                     |
+| JPEG 8 bits                 | 168 / 176             | 644 / 671              | 0,45                    | 1,85                     |
+| WebP sans perte             | 347 / 355             | 1 369 / 1 402          | 0,54                    | 2,26                     |
+| OpenEXR demi-flottant, ZIP  | 131 / 138             | 469 / 526              | 0,84                    | 3,50                     |
+| PSD 8 bits, brut            | 158 / 163             | refusé                 | 0,61                    | —                        |
+| AVIF 10 bits, sRGB          | 195 / 226             | 599 / 690              | 0,58                    | 2,39                     |
+| AVIF 10 bits, PQ            | 197 / 213             | 578 / 593              | 0,58                    | 2,39                     |
+| AVIF, grille de `sips`      | 161 / 170             | 596 / 615              | 0,57                    | 2,30                     |
+| JPEG XL, depuis 8 bits      | 386 / 419             | 1 462 / 1 485          | 1,19                    | 4,95                     |
+| JPEG XL, depuis 16 bits PQ  | 682 / 746             | 2 769 / 2 828          | 1,22                    | 5,05                     |
+| HEIC 8 bits                 | 207 / 212             | 984 / 1 123            | 0,55                    | 2,25                     |
+| HEIC 10 bits, PQ            | 755 / 790             | 3 028 / 3 231          | 0,56                    | 2,29                     |
+| JPEG 2000, 8 bits           | 1 075 / 1 087         | 4 412 / 4 458          | 1,11                    | 4,61                     |
+| JPEG 2000, 16 bits          | 1 730 / 1 742         | 7 103 / 7 611          | 1,12                    | 4,65                     |
+
+- **Limites des sources :** elles sont générées. Les AVIF de `ffmpeg` pèsent 1 Mo à 100 MP, ce qui ménage le décodeur ;
+  la grille de `sips` en pèse 3,7. La gain map, le RAW et le SVG ne sont pas dans ce banc.
+- **Le plus lent :** JPEG 2000, avec 7,1 s à 100 MP en 16 bits. `hayro` reste le choix fait, et ce format est rare.
+- **PSD de 100 MP :** refusé par la limite de 256 Mio de `psd-codec`, partagée avec le V1. Elle reste en place à cause
+  du gel.
+- **Mémoire :** de 1,8 à 5,0 Gio à 100 MP pour une image de 0,8 Gio. Le fichier, les samples de la source et le f16
+  coexistent. Le worker décode jusqu'à 2 images à la fois, soit environ 10 Gio dans le pire cas. Le décodage par bandes
+  du registre des risques n'est pas fait. Aucun budget n'existe : il est à fixer en phase 3, avec la vraie navigation.
+
+**Poids (D14).** Binaires strippés, `release-v2-thin` :
+
+| Binaire           | Taille       | Sous 25 Mo ?        |
+| ----------------- | ------------ | ------------------- |
+| App `viewer-gpui` | 21 538 072 o | Oui, marge 13,8 %   |
+| `decode-worker`   | 8 379 032 o  | Oui                 |
+| Les deux          | 29 917 104 o | Non, 19,7 % de plus |
+
+Les codecs ne sont pas dans l'app : elle ne dépend pas de `media-decode`, et sa taille n'a pas bougé. Dans le worker,
+avant strip, sur 8,3 Mo : SVG et texte 1,6 Mo, JPEG XL 1,15 Mo, AVIF 1,05 Mo (dont libdav1d 0,9 Mo), bibliothèque
+standard 0,8 Mo, OpenEXR 0,4 Mo, JPEG 0,3 Mo. Le budget de 25 Mo date de la phase 1, avec un seul binaire. D14 doit dire
+ce qu'il couvre maintenant.
+
+**Critère 2.** Aucun test n'en gardait la preuve, et la référence de P2.0 était perdue. `v1-preview-hashes` hache la
+sortie de `decode_preview`, à 4096 et 512 px, sur 135 fichiers : les fixtures, les mires, les sources du banc et tout le
+corpus. Compilé à `7203cb0` puis à la tête, il donne 270 lignes identiques, dont 218 hachages et 52 refus. Le V1 n'a pas
+changé. La sortie de `decode_image_with_cancel` n'est pas couverte : ce chemin lit maintenant le JPEG 2000 qu'il
+refusait.
+
+**Critère 7, pas encore rempli.** Sont passés : formatage, Clippy v2 et V1, 46 suites de tests v2, `cargo test` du
+workspace hors app, licences, contrôles croisés Linux et Windows. Restent ouverts :
+
+- `npm run quality:v2` : le profil vert attend une machine au repos.
+- `npm run verify:local -- --profile fast` : il s'arrête à son premier groupe, sur des contrôles sans lien avec ce lot.
+  `rust-structure` bute sur `autotest.rs:488`, `sqlite` attend la migration 26 alors que le dépôt en a 28 depuis le
+  17 octobre, et `PIL` et `jsonschema` ne sont pas installés.
+
 ## 4. Ordre et parallélisme
 
 ```text
@@ -616,14 +718,14 @@ P2.0 ──▶ P2.1 ──▶ P2.2 ──▶ P2.3 ──┐
 | D11 | Montée de `jxl-oxide`                        | P2.2                                                                                                                                                                        | **Décidée le 30 octobre 2026** : 0.12.6, la dernière publiée, avec `rayon` activé ([dossier](2026-10-28-d10-d11-mesures.md))                           |
 | D12 | Reprise du lot L2                            | P2.4                                                                                                                                                                        | Reprendre la conception de la partie crate, sans fusionner la branche Codex ; la branche reste parquée (D3)                                            |
 | D13 | Arête maximale et budget disque du cache f16 | P2.5                                                                                                                                                                        | 2048 px et 2 Gio par défaut, à mesurer sur le corpus                                                                                                   |
-| D14 | Budget de taille du binaire avec les codecs  | P2.6                                                                                                                                                                        | Décision sur les rapports bruts de P2.6                                                                                                                |
+| D14 | Budget de taille du binaire avec les codecs  | P2.6 fait : app 21,5 Mo, worker 8,4 Mo, 29,9 Mo à eux deux                                                                                                                  | **Ouverte, à décider.** Proposition : 25 Mo pour l'app, inchangés, et un budget séparé de 10 Mo pour le worker                                         |
 
 ## 7. Risques
 
-| Risque                                                            | Parade                                                                                        |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Un changement de codec modifie la sortie du V1                    | Critère 2 : test d'octets identiques par fixture, dans la suite `fast` du V1                  |
-| Les décodeurs Rust purs restent fragiles sur les gros AVIF et JXL | D10 et D11 mesurés avant tout câblage ; repli par ImageIO sur macOS pour les fichiers refusés |
-| Le f16 double la mémoire du worker                                | Décodage par bandes pour le 100 MP, mesuré en P2.6                                            |
-| Les références du corpus sont fausses                             | Deux sources indépendantes quand c'est possible (valeurs de génération et ImageIO)            |
-| Le corpus réel contient des données personnelles                  | Manifeste sans chemins ni pixels ; fichiers hors dépôt, dans un dossier que tu désignes       |
+| Risque                                                            | Parade                                                                                             |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Un changement de codec modifie la sortie du V1                    | Critère 2 : test d'octets identiques par fixture, dans la suite `fast` du V1                       |
+| Les décodeurs Rust purs restent fragiles sur les gros AVIF et JXL | D10 et D11 mesurés avant tout câblage ; repli par ImageIO sur macOS pour les fichiers refusés      |
+| Le f16 double la mémoire du worker                                | Mesuré en P2.6 : 5 Gio au pire par décodage à 100 MP. Bandes non faites, budget à fixer en phase 3 |
+| Les références du corpus sont fausses                             | Deux sources indépendantes quand c'est possible (valeurs de génération et ImageIO)                 |
+| Le corpus réel contient des données personnelles                  | Manifeste sans chemins ni pixels ; fichiers hors dépôt, dans un dossier que tu désignes            |
