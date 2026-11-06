@@ -86,7 +86,11 @@ pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
 
 /// JPEG 2000 at full resolution and full precision, with its `colr` box.
 pub fn jpeg2000(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
-    let decoded = atlas_jpeg2000_codec::decode_jpeg2000_samples(bytes, limits.max_pixels)?;
+    let mut decoded = atlas_jpeg2000_codec::decode_jpeg2000_samples(bytes, limits.max_pixels)?;
+    // Samples are integers of limited range: what lossy wavelets ring past it is no highlight. OpenJPEG clamps too.
+    for sample in &mut decoded.samples {
+        *sample = sample.clamp(0.0, 1.0);
+    }
     let raster = Raster::new(
         decoded.width,
         decoded.height,

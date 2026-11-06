@@ -11,6 +11,14 @@
 The repository stores the fixture as Base64 so it remains inspectable by the text-artifact safety gate. Tests decode it
 only into temporary directories and never publish source bytes under `artifacts/`.
 
+## `openjpeg-overshoot-grey-64x64.j2k.b64`
+
+- Generated locally: a 64 × 64 8-bit greyscale checkerboard of 6-pixel black and white squares, written as PGM, then
+  `opj_compress -i edges.pgm -o edges.j2k -r 30` (OpenJPEG). SHA-256:
+  `18b34389cab52c4537629385ab499d3832a4406cc3c6dcfff3336942b86c6047`.
+- Purpose: lossy ringing past the nominal range at hard edges, which the v2 JPEG 2000 reader must not keep as HDR.
+- Contains no personal metadata or source path.
+
 ## `macos-imageio-tiny.heic.b64`
 
 - Generated locally for the native ImageIO/WIC codec boundary.

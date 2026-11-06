@@ -354,6 +354,25 @@ fn limits_and_unsupported_formats_are_refused() -> TestResult {
     Ok(())
 }
 
+/// Lossy wavelets ring past the nominal range at hard edges. A JPEG 2000 sample is an integer of limited range, so this
+/// must not read as HDR highlights in an SDR file.
+#[test]
+fn jpeg2000_overshoot_stays_in_the_nominal_range() -> TestResult {
+    let image = media_decode::decode_working(
+        &fixture(include_str!(
+            "../../../tests/fixtures/openjpeg-overshoot-grey-64x64.j2k.b64"
+        ))?,
+        Limits::default(),
+    )?;
+    let peak = image
+        .pixels()
+        .chunks_exact(4)
+        .flat_map(|pixel| &pixel[..3])
+        .fold(0.0_f32, |peak, value| peak.max(value.to_f32()));
+    assert!(peak <= 1.0, "peak {peak}");
+    Ok(())
+}
+
 #[test]
 fn sixteen_bit_jpeg2000_keeps_its_precision() -> TestResult {
     use base64::Engine as _;
