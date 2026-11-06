@@ -218,9 +218,10 @@ def main(arguments: list[str]) -> int:
         cases = []
         for case in raw["cases"]:
             print(f"{size}: worker on {case['id']}", flush=True)
-            summary = gates.summary(case["samplesMs"], "ms", case["durationS"])
-            cases.append({key: case[key] for key in case if key != "samplesMs"}
-                         | {"decodeMs": summary, "worker": worker_decode(paths[case["id"]])})
+            measured = {"worker": worker_decode(paths[case["id"]])}
+            if "samplesMs" in case:
+                measured["decodeMs"] = gates.summary(case["samplesMs"], "ms", case["durationS"])
+            cases.append({key: case[key] for key in case if key != "samplesMs"} | measured)
         runs.append({"size": size, "threads": raw["threads"], "durationS": raw["durationS"], "cases": cases})
     report = {
         "label": label,
@@ -245,7 +246,10 @@ def main(arguments: list[str]) -> int:
     target.write_text(text, encoding="utf-8")
     for run in runs:
         for case in run["cases"]:
-            timing, worker = case["decodeMs"], case["worker"]
+            timing, worker = case.get("decodeMs", {}), case["worker"]
+            if not timing:
+                print(f"{run['size']} {case['id']}: {case.get('error')}; worker {worker['status']}")
+                continue
             peak = (worker["peakResidentBytes"] or 0) / 2**30
             print(f"{run['size']} {case['id']}: p50 {timing['p50']} ms, p95 {timing['p95']} ms, worker {worker['status']} "
                   f"{worker['workerMs']} ms, peak {peak:.2f} GiB")

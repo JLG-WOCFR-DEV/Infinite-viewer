@@ -323,13 +323,10 @@ fn bench_files(list: &Path, samples: usize) -> Result<Value> {
         );
         let extension = path.extension().and_then(|e| e.to_str());
         eprintln!("{id}");
-        cases.push(time_decode(
-            id,
-            description,
-            &fs::read(path)?,
-            extension,
-            samples,
-        )?);
+        cases.push(
+            time_decode(id, description, &fs::read(path)?, extension, samples)
+                .unwrap_or_else(|error| json!({ "id": id, "error": error.to_string() })),
+        );
     }
     Ok(bench_report(&cases, start))
 }

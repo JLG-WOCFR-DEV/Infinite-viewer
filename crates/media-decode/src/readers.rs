@@ -225,6 +225,14 @@ pub fn heif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeErro
     ))
 }
 
+/// The `image` crate's allocation limit, 512 MiB by default, for the largest source `limits` allows: its four channels
+/// of 32-bit floats, as a float TIFF decodes. It refused a 100 MP float TIFF otherwise.
+fn allocation_limits(limits: Limits) -> image::Limits {
+    let mut allocation = image::Limits::default();
+    allocation.max_alloc = Some(limits.max_pixels.saturating_mul(16));
+    allocation
+}
+
 /// Any other format the `image` crate decodes, with its ICC profile and orientation. `codec` overrides the name
 /// recorded in the source encoding.
 pub fn image_crate(
@@ -236,6 +244,7 @@ pub fn image_crate(
     let image_error = |e: image::ImageError| DecodeError::Image(e.to_string());
     let mut reader = ImageReader::new(Cursor::new(bytes));
     reader.set_format(format);
+    reader.limits(allocation_limits(limits));
     let mut decoder = reader.into_decoder().map_err(image_error)?;
     let (width, height) = decoder.dimensions();
     limits.check(width, height)?;
@@ -301,5 +310,16 @@ const fn codec_name(format: ImageFormat) -> &'static str {
         ImageFormat::Png => "png",
         ImageFormat::OpenExr => "openexr",
         _ => "image",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_image_crate_may_allocate_the_largest_source_allowed() {
+        let allowed = Limits::default().max_pixels * 16;
+        assert_eq!(allocation_limits(Limits::default()).max_alloc, Some(allowed));
     }
 }
