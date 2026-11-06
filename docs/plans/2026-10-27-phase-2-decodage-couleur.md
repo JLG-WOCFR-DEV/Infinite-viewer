@@ -410,6 +410,62 @@ Le reste du temps est surtout le décodage du conteneur (inflate PNG, JPEG). Les
 
 **Fin :** critère de sortie 4 sur R1 et R2 du corpus.
 
+#### Fait le 6 novembre 2026
+
+- **Référence CPU (`decoded-image`) :** `DecodedImage::with_gain_map_applied(headroom)` applique la gain map à toute
+  l'image. Elle rééchantillonne la carte en bilinéaire et applique le gain dans les primaires d'application, puis
+  revient à l'espace de travail. `color-management` donne les primaires d'une source (`Resolved::primaries`).
+- **JPEG :** l'index MPF localise l'image secondaire. Ses métadonnées viennent du segment ISO 21496-1, sinon du
+  XMP `hdrgm`, sinon de celui d'Apple. La gain map suit l'orientation EXIF de l'image.
+- **Apple :** le gain d'Apple, `1 + (H - 1) · EOTF(s)`, n'est pas une courbe ISO. Ses échantillons sont réencodés
+  pour que la formule ISO donne ce gain à plein poids. `H` vient du XMP (`HDRGainMapHeadroom`), ou du MakerNote
+  (tags 33 et 48) pour les fichiers anciens : la formule publiée donne 8, le headroom que rapporte ImageIO.
+- **AVIF :** `avif-rust` lit les métadonnées `tmap` mais garde privées les données AV1 de la gain map. Un petit
+  lecteur de boîtes (`iinf`, `iref`, `iloc`, `iprp`) les retrouve, et libdav1d les décode, conformément à D10.
+- **HEIC (macOS) :** `apple_gain_map`, dans `platform-image-codec`, lit la donnée auxiliaire d'ImageIO, ISO d'abord,
+  Apple ensuite, avec ses métadonnées en XMP.
+- **Gain map illisible :** l'image garde sa base, sans erreur.
+- **Deux bugs trouvés :**
+  - **Signe du poids :** une base HDR prend ses gains avec un poids négatif, car les gains stockés vont toujours
+    vers le plus grand headroom. La paire `seine` de libavif l'a montré : le pic sortait à 8,9 au lieu de 1,5.
+    `GainMapMetadata::weight` rend maintenant une valeur signée.
+  - **Plantage dans `platform-image-codec` :** `Owned::new` libérait le NULL qu'ImageIO renvoie pour un objet
+    absent, ce qui arrête le processus. Le chemin HEIC de la v2 y était exposé. C'est corrigé, avec un test.
+
+Écart à ImageIO (`decode_apple_float_hdr`), sur `p2-3-gain-maps` (`970d3f2`), à plein headroom :
+
+| Fichier                     | Gain map             | Erreur relative moyenne | ΔE2000 moyen | Pic, nous / ImageIO |
+| --------------------------- | -------------------- | ----------------------- | ------------ | ------------------- |
+| R2 Pixel 01                 | `hdrgm`, 1 canal     | 0,47 %                  | 0,50         | 6,30 / 6,32         |
+| R2 Pixel 03                 | `hdrgm`, 1 canal     | 0,73 %                  | 0,59         | 6,31 / 6,32         |
+| R2 Pixel 05                 | `hdrgm`, 1 canal     | 0,48 %                  | 0,42         | 4,61 / 4,62         |
+| R2 Apple récent             | Apple, XMP           | 0,72 %                  | 0,51         | 2,53 / 2,54         |
+| R2 Apple ancien             | Apple, MakerNote     | 0,99 %                  | 0,55         | 4,04 / 4,09         |
+| R3 `seine`, base SDR        | ISO `tmap`, 3 canaux | 0,89 %                  | 0,77         | 2,42 / 2,43         |
+| R3 `seine`, base HDR (base) | ISO `tmap`, 3 canaux | 1,00 %                  | 0,95         | 3,70 / 3,90         |
+
+- **Fixtures :** quatre images écrites par ImageIO (Apple en HEIC, ISO en HEIC, JPEG et AVIF), à moins de 2 %
+  d'ImageIO. Leur test tourne à chaque exécution. Le test sans plateforme vérifie aussi les métadonnées JPEG et AVIF.
+- **Paire `seine` :** ces deux fichiers portent les mêmes deux rendus, la base échangée. Chacun, poussé vers son
+  alternative, s'écarte de la base de l'autre de 5 % (ΔE 2,3 à 2,4). La carte est compressée et plafonnée à 2^1,28
+  par ses métadonnées, alors que la base HDR monte à 3,7 : l'écart ne se réduit pas à du bruit de décodage. C'est la
+  seule vérification du sens HDR vers SDR, qu'ImageIO ne rend pas.
+
+**Limites :**
+
+- **Critère 4 encore ouvert :** R1, les HEIC de l'utilisateur, n'est pas disponible. La gain map Apple en HEIC n'est
+  vérifiée que sur une fixture écrite par ImageIO, pas sur une photo d'iPhone.
+- **R2 `gainmap_hevc_16x16.heic` :** ImageIO n'expose pas sa gain map, et nous n'avons pas de décodeur HEVC. Le
+  fichier se lit sans gain map. Les HEIC ISO écrits par ImageIO, eux, se lisent.
+- **HEIC hors macOS :** toujours différé, comme tout HEIF.
+- **HEIC multicanal :** seul le format `L008` (gris 8 bits) d'ImageIO est lu. Une gain map HEIC en couleur garderait
+  sa base.
+- **`hdrgm` à base HDR :** laissée de côté, faute de fichier pour vérifier la convention d'Adobe, qui semble différer
+  du poids signé d'ISO.
+- **AVIF :** une gain map en grille, ou une image avec `clap`, garde sa base. Aucun fichier du corpus n'est concerné.
+- **Rendu :** la référence CPU est un outil de mesure. L'application en temps réel appartient à la passe de sortie
+  (phase 3).
+
 ### P2.4 Transport en mémoire partagée — 4 j
 
 1. **Point de départ :** relire la partie crate du lot L2 (`lease_broker.rs` et `lease_transport.rs` sur
