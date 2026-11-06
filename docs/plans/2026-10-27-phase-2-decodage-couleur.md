@@ -543,6 +543,40 @@ Les 13 tests de bout en bout passent 10 fois sur 10 au repos, et 5 fois sur 5 av
 
 **Fin :** cache testé (corruption, version de pipeline changée, éviction), sans toucher au cache du V1.
 
+#### Fait le 6 novembre 2026
+
+- **Crate :** `preview-cache`, un crate v2 à la racine propre. Il réutilise le stockage de `cache-store` (écriture
+  atomique, listage, suppression sûre), qui gagne une fonction `write_relative`, sans changer son comportement pour
+  le V1.
+- **Clé :** BLAKE3 du fichier, arête maximale, `PIPELINE_VERSION`. Rien sur l'écran.
+- **Aperçu :** moyenne de surface en lumière linéaire, prémultipliée par l'alpha. La gain map reste à part, non
+  appliquée, et ne dépasse pas la taille de l'aperçu. L'aperçu garde le headroom de l'image complète.
+- **Compression sans perte :** chaque échantillon est prédit depuis son voisin de gauche, les octets hauts et bas sont
+  séparés, puis Deflate compresse des bandes en parallèle (niveau 1). `flate2` était déjà dans le projet.
+- **Entrée endommagée :** un BLAKE3 couvre toute l'entrée. Une entrée qui échoue est supprimée et compte comme un
+  défaut de cache, jamais comme une erreur ni comme une image fausse.
+- **Éviction :** les entrées les moins récemment utilisées partent d'abord, d'après la date du fichier, qu'une
+  lecture rafraîchit. Le total est recompté depuis le disque.
+- **Version de pipeline :** les entrées d'une autre version sont supprimées à l'ouverture. `AGENTS.md` impose de
+  relever `PIPELINE_VERSION` à tout changement des échantillons.
+
+Mesures de D13 (`cache-p2-5-d13`, `1784557`, 9 échantillons, machine chargée, moyenne de charge de 8 à 13) :
+
+| Arête   | Taille d'aperçu 12 Mpx | Entrée, photos Pixel | Part du brut | Écriture p50 | Relecture p50 | Aperçus dans 2 Gio |
+| ------- | ---------------------- | -------------------- | ------------ | ------------ | ------------- | ------------------ |
+| 1024 px | 1024 × 771             | 3,6 à 4,7 Mo         | 57 à 75 %    | 33 à 38 ms   | 8 à 9 ms      | 450 à 590          |
+| 2048 px | 2048 × 1542            | 12,8 à 17,0 Mo       | 51 à 67 %    | 66 à 78 ms   | 26 à 29 ms    | 125 à 165          |
+| 3072 px | 3072 × 2313            | 27,5 à 36,9 Mo       | 48 à 65 %    | 113 à 137 ms | 46 à 54 ms    | 55 à 75            |
+
+- **D13 :** 2048 px et 2 Gio sont appliqués par défaut, comme proposé. **Le volume est à arbitrer :** 2 Gio ne tiennent
+  qu'environ 140 photos, parce que le bruit d'une photo se compresse mal sans perte. Deflate niveau 6 ne gagne que 10
+  à 14 %, pour une écriture trois fois plus lente. Le budget est un paramètre de `PreviewCache::open`, sans
+  conséquence sur le format. BC6H, en phase 3, changera ce calcul (8 bits par pixel, avec perte).
+- **Ce que le cache rapporte :** une relecture à 2048 px prend moins de 30 ms, contre 240 ms pour décoder un AVIF de
+  24 MP et 1,1 s pour un JPEG XL. Pour un JPEG de 12 MP, décodé en 60 ms, le gain est faible.
+- **Pas encore branché :** ni le worker ni l'app n'utilisent le cache, faute de consommateur avant la phase 3. Le
+  crate est testé seul, avec 15 tests, et le banc l'exerce sur de vraies photos.
+
 ### P2.6 Mesures et sortie — 2 j
 
 1. **Harnais de P2.0** sur tout le corpus : critère de sortie 3.
