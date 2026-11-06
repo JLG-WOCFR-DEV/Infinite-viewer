@@ -136,6 +136,7 @@ pub fn tiff(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeErro
             encoding,
             resolved,
             orientation,
+            gain_map: None,
         },
     ))
 }

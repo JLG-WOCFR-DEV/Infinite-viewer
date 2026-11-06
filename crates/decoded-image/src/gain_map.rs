@@ -3,8 +3,8 @@
     reason = "the gain formula keeps the ISO 21496-1 order so it can be checked against the standard"
 )]
 
-use atlas_color_core::matrix::Rgb;
-use atlas_color_core::primaries::Primaries;
+use atlas_color_core::matrix::{Rgb, mul_vec};
+use atlas_color_core::primaries::{Primaries, conversion};
 use half::f16;
 
 use crate::encoding::{finite, positive_finite};
@@ -140,21 +140,23 @@ impl GainMapMetadata {
         &self.channels
     }
 
-    /// ISO 21496-1 weight for a display whose log2 headroom is `display_headroom`, in [0, 1].
+    /// ISO 21496-1 weight for a display whose log2 headroom is `display_headroom`, in [-1, 1].
     ///
-    /// It also covers an HDR base (alternate headroom below the base): the weight then grows as the display
-    /// headroom falls towards the alternate's. Equal headrooms give 0.
+    /// Stored gains always run from the lesser to the greater headroom, so an HDR base (alternate headroom below
+    /// the base's) takes them with a negative weight, which grows in magnitude as the display headroom falls
+    /// towards the alternate's. Equal headrooms give 0.
     #[must_use]
     pub fn weight(&self, display_headroom: f64) -> f64 {
         let (base, alternate) = (self.base_hdr_headroom, self.alternate_hdr_headroom);
         if (alternate - base).abs() < f64::EPSILON || !display_headroom.is_finite() {
             return 0.0;
         }
-        ((display_headroom - base) / (alternate - base)).clamp(0.0, 1.0)
+        let weight = ((display_headroom - base) / (alternate - base)).clamp(0.0, 1.0);
+        if alternate < base { -weight } else { weight }
     }
 
     /// Applies the map to one linear base pixel in the application primaries. `encoded` holds the gain map
-    /// samples for that pixel; with a one-channel map, only `encoded[0]` is read.
+    /// samples for that pixel; with one-channel metadata, only `encoded[0]` is read.
     #[must_use]
     pub fn apply_pixel(&self, base: Rgb, encoded: Rgb, weight: f64) -> Rgb {
         let single = self.channels.len() == 1;
@@ -169,6 +171,9 @@ impl GainMapMetadata {
         })
     }
 }
+
+/// Largest finite f16: gained values beyond it are clamped rather than turned into infinities.
+const F16_MAX: f64 = 65_504.0;
 
 /// Decoded gain map: encoded samples in [0, 1] (before the log2 gain mapping), plus metadata.
 #[derive(Debug, Clone, PartialEq)]
@@ -254,5 +259,75 @@ impl GainMap {
     #[must_use]
     pub const fn application_primaries(&self) -> Primaries {
         self.application_primaries
+    }
+
+    /// The encoded sample at `(u, v)` in map pixels, pixel centres on half integers, interpolated bilinearly. A
+    /// one-channel map gives the same value on every channel.
+    fn sample(&self, u: f64, v: f64) -> Rgb {
+        let channels = usize::from(self.channels);
+        let (width, height) = (self.width as usize, self.height as usize);
+        let axis = |position: f64, size: usize| {
+            let centred = (position - 0.5).max(0.0);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a non-negative pixel coordinate, far below 2^52"
+            )]
+            let first = (centred.floor() as usize).min(size - 1);
+            (
+                first,
+                (first + 1).min(size - 1),
+                (centred - centred.floor()).min(1.0),
+            )
+        };
+        let (x0, x1, fx) = axis(u, width);
+        let (y0, y1, fy) = axis(v, height);
+        let at = |x: usize, y: usize, channel: usize| {
+            f64::from(self.samples[(y * width + x) * channels + channel].to_f32())
+        };
+        let value = |channel: usize| {
+            let top = at(x0, y0, channel) * (1.0 - fx) + at(x1, y0, channel) * fx;
+            let bottom = at(x0, y1, channel) * (1.0 - fx) + at(x1, y1, channel) * fx;
+            top * (1.0 - fy) + bottom * fy
+        };
+        if channels == 1 {
+            [value(0); 3]
+        } else {
+            [value(0), value(1), value(2)]
+        }
+    }
+
+    /// CPU reference of the output pass: the base's working-space RGBA with the map applied for a display of
+    /// `display_headroom` (log2). The base goes to the application primaries, takes its gain per ISO 21496-1 and
+    /// comes back; alpha is untouched. The map is resampled to the base's size.
+    ///
+    /// `pixels` must hold `width × height` RGBA pixels.
+    #[must_use]
+    pub fn apply(&self, pixels: &[f16], width: u32, height: u32, display_headroom: f64) -> Vec<f16> {
+        let weight = self.metadata.weight(display_headroom);
+        let to_application = conversion(Primaries::Rec2020, self.application_primaries);
+        let to_working = conversion(self.application_primaries, Primaries::Rec2020);
+        let (x_scale, y_scale) = (
+            f64::from(self.width) / f64::from(width),
+            f64::from(self.height) / f64::from(height),
+        );
+        let row_width = width as usize;
+        let mut out = pixels.to_vec();
+        for (row, line) in out.chunks_exact_mut(row_width * 4).enumerate() {
+            #[allow(clippy::cast_precision_loss, reason = "row indices are far below 2^52")]
+            let v = (row as f64 + 0.5) * y_scale;
+            for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+                #[allow(clippy::cast_precision_loss, reason = "column indices are far below 2^52")]
+                let u = (column as f64 + 0.5) * x_scale;
+                let base = [pixel[0], pixel[1], pixel[2]].map(|value| f64::from(value.to_f32()));
+                let gained =
+                    self.metadata
+                        .apply_pixel(mul_vec(&to_application, base), self.sample(u, v), weight);
+                for (channel, value) in pixel.iter_mut().zip(mul_vec(&to_working, gained)) {
+                    *channel = f16::from_f64(value.clamp(-F16_MAX, F16_MAX));
+                }
+            }
+        }
+        out
     }
 }

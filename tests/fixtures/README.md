@@ -120,6 +120,20 @@ tests still exercise byte-exact third-party documents.
   source `groups/rle-compressed-empty-channel.psd`; SHA-256
   `7c07c1d4628fbdfdb3faab015f9c19c3b163a768460a399938a47fd2363e6ea7`.
 
+## Gain map images (`imageio-*-gainmap-192x256.*.b64`)
+
+- Generated locally on macOS 27.0.1 with `ImageIO`, from corpus file R2 `apple_gainmap_new.jpg` (libultrahdr,
+  CC BY 4.0), reduced to 192 × 256 by CoreGraphics:
+  - `imageio-apple-gainmap-192x256.heic`: the SDR base, with the file's Apple gain map copied through
+    `CGImageDestinationAddAuxiliaryDataInfo` (`kCGImageAuxiliaryDataTypeHDRGainMap`); SHA-256
+    `0893903b28461333163806cef224956c84db85cda14f6f7ac9a20283aa618716`;
+  - `imageio-iso-gainmap-192x256.heic`, `.jpg` and `.avif`: the file's HDR decode, written with
+    `kCGImageDestinationEncodeToISOGainmap`; SHA-256 `da745dc4c8e8462cb9d703efda55bc0d0da6b5b5e1554b8d7a1aadae88e71c51`,
+    `73b564fca98efd3e6ead929d8329e0d51241890346bfe4dee306ec3a077c475e` and
+    `1037124e8c0d8040b4d6fecc79f67b0080575594da6d3b2fa6ba229e90c76b0e`.
+- Purpose: reading each kind of gain map, and comparing its CPU application with `ImageIO`'s HDR decode.
+- They hold image data only: no Exif, no maker note, no source path.
+
 ## TIFF at 10, 12, 14, 24 and 32 bits (`libtiff-flower-rgb-*`, `tiffcp-flower-rgb-*`)
 
 - Source: `libtiffpic/depth/flower-rgb-contig-{10,16,24,32}.tif` from AcademySoftwareFoundation/OpenImageIO-images,

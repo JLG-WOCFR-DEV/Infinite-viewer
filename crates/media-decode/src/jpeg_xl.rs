@@ -124,6 +124,7 @@ pub fn jpeg_xl(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeE
             encoding,
             resolved,
             orientation: Orientation::NoTransforms,
+            gain_map: None,
         },
     ))
 }

@@ -37,3 +37,5 @@ tempfile.workspace = true
 thiserror.workspace = true
 tiff = "0.11.3"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }

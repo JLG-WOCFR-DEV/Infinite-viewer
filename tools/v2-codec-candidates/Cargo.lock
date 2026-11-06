@@ -854,6 +854,7 @@ dependencies = [
  "infinite-viewer-media-decode",
  "infinite-viewer-media-protocol",
  "infinite-viewer-media-worker",
+ "infinite-viewer-platform-image-codec",
  "moxcms",
  "png",
  "serde",

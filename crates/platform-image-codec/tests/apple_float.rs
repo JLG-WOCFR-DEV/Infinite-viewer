@@ -138,3 +138,46 @@ fn float_samples_are_returned_before_colour_matching() -> TestResult {
     );
     Ok(())
 }
+
+/// Regression: `Owned::new` released the NULL that `ImageIO` returns for an image without a gain map, which aborts
+/// the process.
+#[test]
+fn an_image_without_a_gain_map_has_none() -> TestResult {
+    use atlas_platform_image_codec::apple_gain_map;
+    let heic = base64::engine::general_purpose::STANDARD.decode(
+        include_str!("../../../tests/fixtures/macos-imageio-srgb-10bit-256x48.heic.b64")
+            .split_whitespace()
+            .collect::<String>(),
+    )?;
+    assert_eq!(apple_gain_map(&heic, u64::MAX), None);
+    assert_eq!(apple_gain_map(b"not an image", u64::MAX), None);
+    Ok(())
+}
+
+#[test]
+fn a_gain_map_comes_with_its_metadata_and_applies() -> TestResult {
+    use atlas_platform_image_codec::{AppleGainMapKind, apple_gain_map, decode_apple_float_hdr};
+    let heic = base64::engine::general_purpose::STANDARD.decode(
+        include_str!("../../../tests/fixtures/imageio-apple-gainmap-192x256.heic.b64")
+            .split_whitespace()
+            .collect::<String>(),
+    )?;
+    let map = apple_gain_map(&heic, u64::MAX).ok_or("no gain map")?;
+    assert_eq!(map.kind, AppleGainMapKind::Apple);
+    assert_eq!((map.width, map.height, map.pixel_format), (192, 256, 0x4c30_3038));
+    assert_eq!(map.data.len(), map.bytes_per_row * 256);
+    assert!(String::from_utf8(map.xmp)?.contains("HDRGainMap:HDRGainMapHeadroom"));
+    assert_eq!(apple_gain_map(&heic, 100), None, "over the pixel limit");
+    let peak = |image: &DecodedAppleFloat| {
+        image
+            .rgba_f16
+            .iter()
+            .map(|value| f16::from_bits(*value).to_f32())
+            .fold(0.0_f32, f32::max)
+    };
+    let sdr = decode_apple_float(&heic, u64::MAX)?;
+    let hdr = decode_apple_float_hdr(&heic, u64::MAX)?;
+    assert!(peak(&sdr) < 1.5, "{}", peak(&sdr));
+    assert!(peak(&hdr) > 2.0, "{}", peak(&hdr));
+    Ok(())
+}

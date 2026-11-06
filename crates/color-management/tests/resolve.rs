@@ -422,3 +422,26 @@ fn prepared_lookup_tables_match_the_single_pixel_path() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_source_names_its_standard_primaries() -> TestResult {
+    let cicp = |primaries| Declaration::Cicp {
+        primaries,
+        transfer: 16,
+        matrix: 0,
+        full_range: true,
+    };
+    assert_eq!(resolve(cicp(9)).primaries(), Some(Primaries::Rec2020));
+    assert_eq!(resolve(cicp(12)).primaries(), Some(Primaries::DisplayP3));
+    assert_eq!(resolve(cicp(2)).primaries(), Some(Primaries::Srgb));
+    assert_eq!(resolve(Declaration::NamedSrgb).primaries(), Some(Primaries::Srgb));
+    let p3 = encoded(&display_p3_profile())?;
+    assert_eq!(
+        resolve(Declaration::Icc(&p3)).primaries(),
+        Some(Primaries::DisplayP3)
+    );
+    // A gamut that is none of the three.
+    let xyz = Declaration::Chromaticities([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.3127, 0.329]]);
+    assert_eq!(resolve(xyz).primaries(), None);
+    Ok(())
+}

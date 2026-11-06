@@ -24,7 +24,7 @@ use atlas_color_core::primaries::{Primaries, conversion};
 use atlas_color_core::transfer::srgb_eotf;
 use atlas_media_protocol::{MAX_PREVIEW_EDGE, MediaSource};
 use atlas_media_worker::decode_preview;
-use decoded_image::DecodedImage;
+use decoded_image::{DecodedImage, f16};
 use media_decode::Limits;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -36,6 +36,10 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// Fixtures meeting every criterion, and fixtures measured, per decoder.
 type Passes = BTreeMap<&'static str, (usize, usize)>;
 
+/// Relative errors divide by at least this, so that noise near black does not swamp the mean.
+const RELATIVE_ERROR_FLOOR: f64 = 0.05;
+/// Corpus files that hold the same two renditions with the base swapped: an SDR base, then an HDR base.
+const GAIN_MAP_PAIRS: [(&str, &str); 1] = [("R3-seine-sdr-gainmap", "R3-seine-hdr-gainmap")];
 const REPORT_SCHEMA: &str = "infinite-viewer/v2/decode-conformance@1";
 const BENCH_SCHEMA: &str = "infinite-viewer/v2/decode-bench@1";
 const DECODERS: [(&str, &str); 4] = [
@@ -396,6 +400,92 @@ fn compare_working(input: &DecodedImage, reference: &DecodedImage) -> Value {
     })
 }
 
+/// A gain map's parameters and, on macOS, how its CPU application at full weight compares with `ImageIO`'s HDR
+/// decode of the same file.
+fn gain_map_report(image: &DecodedImage, bytes: &[u8]) -> Value {
+    let Some(map) = image.gain_map() else {
+        return Value::Null;
+    };
+    let metadata = map.metadata();
+    let mut report = json!({
+        "size": [map.width(), map.height()],
+        "channels": map.channels(),
+        "metadataChannels": metadata.channels().len(),
+        "baseHeadroomLog2": metadata.base_hdr_headroom(),
+        "alternateHeadroomLog2": metadata.alternate_hdr_headroom(),
+        "applicationPrimaries": format!("{:?}", map.application_primaries()),
+    });
+    #[cfg(target_os = "macos")]
+    if let (Some(ours), Ok(reference)) = (
+        image.with_gain_map_applied(metadata.alternate_hdr_headroom()),
+        atlas_platform_image_codec::decode_apple_float_hdr(bytes, Limits::default().max_pixels),
+    ) {
+        let reference: Vec<f16> = reference.rgba_f16.iter().copied().map(f16::from_bits).collect();
+        report["imageIo"] = compare_pixels(&ours, &reference);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = bytes;
+    report
+}
+
+/// Working-space RGBA against another: relative error per channel, with a floor near black, and ΔE2000.
+#[allow(clippy::cast_precision_loss, reason = "sample counts are far below 2^52")]
+fn compare_pixels(pixels: &[f16], reference: &[f16]) -> Value {
+    if pixels.len() != reference.len() {
+        return json!({ "status": "size-mismatch" });
+    }
+    let (mut relative, mut delta, mut samples) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut peak, mut reference_peak) = (0.0_f64, 0.0_f64);
+    for (a, b) in pixels.chunks_exact(4).zip(reference.chunks_exact(4)) {
+        let rgb = |pixel: &[f16]| -> Rgb { [0, 1, 2].map(|c| f64::from(pixel[c].to_f32())) };
+        let (p, q) = (rgb(a), rgb(b));
+        for c in 0..3 {
+            relative += (p[c] - q[c]).abs() / q[c].abs().max(RELATIVE_ERROR_FLOOR);
+            peak = peak.max(p[c]);
+            reference_peak = reference_peak.max(q[c]);
+        }
+        delta += delta_e2000(
+            lab_from_linear(Primaries::Rec2020, p),
+            lab_from_linear(Primaries::Rec2020, q),
+        );
+        samples += 1.0;
+    }
+    json!({
+        "status": "ok",
+        "meanRelativeError": relative / (3.0 * samples),
+        "meanDeltaE2000": delta / samples,
+        "peak": peak,
+        "referencePeak": reference_peak,
+    })
+}
+
+/// Each image of a pair applied to its alternate, against the other's base: both files hold the same two renditions
+/// with the base swapped.
+fn gain_map_pairs(kept: &BTreeMap<String, DecodedImage>) -> Value {
+    let toward = |from: &str, to: &str| -> Value {
+        match (kept.get(from), kept.get(to)) {
+            (Some(input), Some(target)) => input
+                .gain_map()
+                .and_then(|map| input.with_gain_map_applied(map.metadata().alternate_hdr_headroom()))
+                .map_or(json!({ "status": "no-gain-map" }), |gained| {
+                    compare_pixels(&gained, target.pixels())
+                }),
+            _ => json!({ "status": "not-decoded" }),
+        }
+    };
+    GAIN_MAP_PAIRS
+        .iter()
+        .map(|(sdr_base, hdr_base)| {
+            json!({
+                "sdrBase": sdr_base,
+                "hdrBase": hdr_base,
+                "sdrBaseToHdr": toward(sdr_base, hdr_base),
+                "hdrBaseToSdr": toward(hdr_base, sdr_base),
+            })
+        })
+        .collect()
+}
+
 fn corpus_report(manifest: &Value, root: &Path) -> Value {
     let files = manifest_files(manifest);
     let referenced: BTreeSet<&str> = files.iter().filter_map(|f| f["reference"].as_str()).collect();
@@ -432,8 +522,10 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
                             "floatSamples": source.float_samples(),
                             "signal": format!("{:?}", signal_kind(source.signal())),
                             "headroom": image.working().hdr_headroom,
+                            "gainMap": gain_map_report(&image, &bytes),
                         });
-                        if referenced.contains(id) || entry["reference"].is_string() {
+                        let in_pair = GAIN_MAP_PAIRS.iter().any(|(a, b)| *a == id || *b == id);
+                        if in_pair || referenced.contains(id) || entry["reference"].is_string() {
                             kept_v2.insert(id.to_owned(), image);
                         }
                         summary
@@ -492,6 +584,7 @@ fn corpus_report(manifest: &Value, root: &Path) -> Value {
     json!({
         "status": "measured",
         "manifestSchema": manifest["schema"],
+        "gainMapPairs": gain_map_pairs(&kept_v2),
         "summary": {
             "images": entries.len(),
             "decoded": count("ok"),

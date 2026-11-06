@@ -4,6 +4,9 @@
 //! `kCGColorSpaceExtendedLinearITUR_2020`, which keeps colours outside Rec.2020 and values above 1.0. The V1 path
 //! (`imageio`'s 8-bit BGRA) is unchanged; this module adds the v2 path beside it.
 //!
+//! [`apple_gain_map`] returns the image's gain map as `ImageIO` holds it, and [`decode_apple_float_hdr`] its own
+//! rendering with the map applied, the reference for the CPU application in `decoded-image`.
+//!
 //! [`decode_apple_float_samples`] returns the float samples `ImageIO` decoded instead, with no colour matching, for
 //! a caller that manages colour itself: `ImageIO` labels an `OpenEXR` file with XYZ chromaticities as D50 CIE XYZ,
 //! so `ColorSync` would adapt a white the file does not intend.
@@ -46,6 +49,10 @@ struct CGRect {
 
 /// `kCFNumberSInt64Type`.
 const CF_NUMBER_SINT64: CFIndex = 4;
+/// `kCFNumberFloat64Type`.
+const CF_NUMBER_FLOAT64: CFIndex = 6;
+/// `kCFStringEncodingUTF8`.
+const CF_STRING_UTF8: u32 = 0x0800_0100;
 /// `kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little`.
 const HALF_FLOAT_RGBA: u32 = 1 | (1 << 8) | (1 << 12);
 const CHANNELS: usize = 4;
@@ -62,8 +69,25 @@ unsafe extern "C" {
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, number_type: CFIndex, value: *mut c_void) -> u8;
+    fn CFStringCreateWithBytes(
+        allocator: CFTypeRef,
+        bytes: *const u8,
+        length: CFIndex,
+        encoding: u32,
+        is_external: u8,
+    ) -> CFTypeRef;
+    fn CFDictionaryCreate(
+        allocator: CFTypeRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        count: CFIndex,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFTypeRef;
     fn CFRelease(object: CFTypeRef);
     static kCFAllocatorNull: CFTypeRef;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
 }
 
 #[link(name = "ImageIO", kind = "framework")]
@@ -73,10 +97,29 @@ unsafe extern "C" {
     fn CGImageSourceGetPrimaryImageIndex(source: CFTypeRef) -> usize;
     fn CGImageSourceCopyPropertiesAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCreateImageAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+        source: CFTypeRef,
+        index: usize,
+        auxiliary_type: CFTypeRef,
+    ) -> CFTypeRef;
+    fn CGImageMetadataCreateXMPData(metadata: CFTypeRef, options: CFTypeRef) -> CFTypeRef;
     static kCGImagePropertyPixelWidth: CFTypeRef;
     static kCGImagePropertyPixelHeight: CFTypeRef;
     static kCGImagePropertyOrientation: CFTypeRef;
     static kCGImagePropertyDepth: CFTypeRef;
+    static kCGImagePropertyWidth: CFTypeRef;
+    static kCGImagePropertyHeight: CFTypeRef;
+    static kCGImagePropertyBytesPerRow: CFTypeRef;
+    static kCGImagePropertyPixelFormat: CFTypeRef;
+    static kCGImagePropertyMakerAppleDictionary: CFTypeRef;
+    static kCGImageAuxiliaryDataTypeHDRGainMap: CFTypeRef;
+    static kCGImageAuxiliaryDataTypeISOGainMap: CFTypeRef;
+    static kCGImageAuxiliaryDataInfoData: CFTypeRef;
+    static kCGImageAuxiliaryDataInfoDataDescription: CFTypeRef;
+    static kCGImageAuxiliaryDataInfoMetadata: CFTypeRef;
+    static kCGImageAuxiliaryDataInfoColorSpace: CFTypeRef;
+    static kCGImageSourceDecodeRequest: CFTypeRef;
+    static kCGImageSourceDecodeToHDR: CFTypeRef;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -112,8 +155,13 @@ struct Owned(CFTypeRef);
 
 impl Owned {
     /// Takes ownership of `object`, or `None` when the API returned NULL.
-    fn new(object: CFTypeRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+    const fn new(object: CFTypeRef) -> Option<Self> {
+        // Not `then_some`: it would build, then drop and release, an `Owned` around NULL.
+        if object.is_null() {
+            None
+        } else {
+            Some(Self(object))
+        }
     }
 }
 
@@ -192,7 +240,25 @@ const BYTE_ORDER: u32 = 0x7000;
 /// Returns an [`AppleFloatError`] when `ImageIO` cannot read the source, the image exceeds `max_pixels`, or the bitmap
 /// cannot be created.
 pub fn decode_apple_float(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleFloat, AppleFloatError> {
-    let primary = Primary::open(bytes, max_pixels)?;
+    decode_float(bytes, max_pixels, false)
+}
+
+/// [`decode_apple_float`] with the image's gain map applied by `ImageIO`, up to the map's full headroom. This is
+/// the reference the CPU application of a gain map is compared with.
+///
+/// # Errors
+///
+/// As [`decode_apple_float`].
+pub fn decode_apple_float_hdr(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleFloat, AppleFloatError> {
+    decode_float(bytes, max_pixels, true)
+}
+
+fn decode_float(
+    bytes: &[u8],
+    max_pixels: u64,
+    apply_gain_map: bool,
+) -> Result<DecodedAppleFloat, AppleFloatError> {
+    let primary = Primary::open(bytes, max_pixels, apply_gain_map)?;
     let Primary {
         image,
         width,
@@ -226,7 +292,7 @@ pub fn decode_apple_float_samples(
     bytes: &[u8],
     max_pixels: u64,
 ) -> Result<AppleFloatSamples, AppleFloatError> {
-    let primary = Primary::open(bytes, max_pixels)?;
+    let primary = Primary::open(bytes, max_pixels, false)?;
     // SAFETY: `primary.image` is a valid CGImage and `primary.space` its borrowed colour space; the getters do not
     // transfer ownership.
     let (bits_per_pixel, bytes_per_row, info, components) = unsafe {
@@ -286,7 +352,7 @@ struct Primary {
 }
 
 impl Primary {
-    fn open(bytes: &[u8], max_pixels: u64) -> Result<Self, AppleFloatError> {
+    fn open(bytes: &[u8], max_pixels: u64, to_hdr: bool) -> Result<Self, AppleFloatError> {
         let length = CFIndex::try_from(bytes.len()).map_err(|_| AppleFloatError::InvalidSource)?;
         // SAFETY: the CFData borrows `bytes` (kCFAllocatorNull never frees them); callers release it, inside
         // `Primary`, before they return and while `bytes` is still borrowed.
@@ -307,8 +373,13 @@ impl Primary {
         if let Some((width, height)) = declared {
             check_pixels(width, height, max_pixels)?;
         }
-        // SAFETY: `index` is the primary index ImageIO reported for this source.
-        let image = Owned::new(unsafe { CGImageSourceCreateImageAtIndex(source.0, index, std::ptr::null()) })
+        let options = to_hdr.then(decode_to_hdr_options).flatten();
+        let options_pointer = options
+            .as_ref()
+            .map_or(std::ptr::null(), |dictionary| dictionary.0);
+        // SAFETY: `index` is the primary index ImageIO reported for this source; the options are NULL or a valid
+        // dictionary kept alive by `options`.
+        let image = Owned::new(unsafe { CGImageSourceCreateImageAtIndex(source.0, index, options_pointer) })
             .ok_or(AppleFloatError::NoImage)?;
         // SAFETY: `image` is a valid CGImage; the getters do not transfer ownership.
         let (width, height, bits, space) = unsafe {
@@ -331,6 +402,184 @@ impl Primary {
             _source: (source, data),
         })
     }
+}
+
+/// What the auxiliary data of a gain map declares itself to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppleGainMapKind {
+    /// ISO 21496-1: `xmp` lists its parameters under `HDRToneMap`.
+    Iso,
+    /// Apple's own: `xmp` holds `HDRGainMap` properties.
+    Apple,
+}
+
+/// The gain map of a primary image, as `ImageIO` holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppleGainMap {
+    pub kind: AppleGainMapKind,
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_row: usize,
+    /// A Core Video pixel format, such as `L008`.
+    pub pixel_format: u32,
+    pub data: Vec<u8>,
+    /// The map's metadata, serialised as XMP.
+    pub xmp: Vec<u8>,
+    /// Tags 33 and 48 of the image's Apple maker note, for maps that do not state their headroom.
+    pub maker_note: Option<(f64, f64)>,
+    /// The ICC data of the map's alternate colour space.
+    pub alternate_icc: Option<Vec<u8>>,
+}
+
+/// The gain map of the primary image of `bytes`, ISO 21496-1 first. `None` when there is none that `ImageIO` hands
+/// over with its pixels, or when it exceeds `max_pixels`.
+#[must_use]
+pub fn apple_gain_map(bytes: &[u8], max_pixels: u64) -> Option<AppleGainMap> {
+    let length = CFIndex::try_from(bytes.len()).ok()?;
+    // SAFETY: the CFData borrows `bytes` (kCFAllocatorNull never frees them) and is released before this function
+    // returns, while `bytes` is still borrowed.
+    let data = Owned::new(unsafe {
+        CFDataCreateWithBytesNoCopy(std::ptr::null(), bytes.as_ptr(), length, kCFAllocatorNull)
+    })?;
+    // SAFETY: `data` is a valid CFData; a NULL options dictionary is allowed.
+    let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })?;
+    // SAFETY: `source` is a valid CGImageSource.
+    if unsafe { CGImageSourceGetCount(source.0) } == 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    let index = unsafe { CGImageSourceGetPrimaryImageIndex(source.0) };
+    // SAFETY: `source` and `index` are valid, the type keys are static CFStrings, and the copied dictionary is
+    // owned.
+    let (kind, info) = unsafe {
+        [
+            (AppleGainMapKind::Iso, kCGImageAuxiliaryDataTypeISOGainMap),
+            (AppleGainMapKind::Apple, kCGImageAuxiliaryDataTypeHDRGainMap),
+        ]
+    }
+    .into_iter()
+    .find_map(|(kind, key)| {
+        // SAFETY: as above.
+        let info = Owned::new(unsafe { CGImageSourceCopyAuxiliaryDataInfoAtIndex(source.0, index, key) })?;
+        Some((kind, info))
+    })?;
+    // SAFETY: `info` is a valid dictionary and the keys static CFStrings; the values are borrowed from `info`.
+    let (pixels, description, metadata, space) = unsafe {
+        (
+            CFDictionaryGetValue(info.0, kCGImageAuxiliaryDataInfoData),
+            CFDictionaryGetValue(info.0, kCGImageAuxiliaryDataInfoDataDescription),
+            CFDictionaryGetValue(info.0, kCGImageAuxiliaryDataInfoMetadata),
+            CFDictionaryGetValue(info.0, kCGImageAuxiliaryDataInfoColorSpace),
+        )
+    };
+    if pixels.is_null() || description.is_null() {
+        return None;
+    }
+    // SAFETY: the description is a CFDictionary whose number values are read by `number_in`; the keys are static.
+    let (width, height, bytes_per_row, pixel_format) = unsafe {
+        (
+            number_in(description, kCGImagePropertyWidth)?,
+            number_in(description, kCGImagePropertyHeight)?,
+            number_in(description, kCGImagePropertyBytesPerRow)?,
+            number_in(description, kCGImagePropertyPixelFormat)?,
+        )
+    };
+    let (width, height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    check_pixels(width, height, max_pixels).ok()?;
+    let xmp = if metadata.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: `metadata` is a valid CGImageMetadata; the XMP CFData is owned.
+        Owned::new(unsafe { CGImageMetadataCreateXMPData(metadata, std::ptr::null()) })
+            .map(|xmp| copy_data(xmp.0))
+            .unwrap_or_default()
+    };
+    Some(AppleGainMap {
+        kind,
+        width: u32::try_from(width).ok()?,
+        height: u32::try_from(height).ok()?,
+        bytes_per_row: usize::try_from(bytes_per_row).ok()?,
+        pixel_format: u32::try_from(pixel_format).ok()?,
+        data: copy_data(pixels),
+        xmp,
+        maker_note: maker_note(&source, index),
+        alternate_icc: colour_space(space).0,
+    })
+}
+
+/// An integer value of a `CFDictionary`.
+///
+/// # Safety
+///
+/// `dictionary` must be a valid `CFDictionary`, and the value at `key`, when present, a `CFNumber`.
+unsafe fn number_in(dictionary: CFTypeRef, key: CFTypeRef) -> Option<i64> {
+    // SAFETY: as the caller guarantees; the value is borrowed.
+    let value = unsafe { CFDictionaryGetValue(dictionary, key) };
+    if value.is_null() {
+        return None;
+    }
+    let mut out = 0_i64;
+    // SAFETY: as the caller guarantees; `out` is a valid i64 for kCFNumberSInt64Type.
+    let converted = unsafe { CFNumberGetValue(value, CF_NUMBER_SINT64, (&raw mut out).cast()) };
+    (converted != 0).then_some(out)
+}
+
+/// The bytes of a `CFData`.
+fn copy_data(data: CFTypeRef) -> Vec<u8> {
+    // SAFETY: `data` is a valid CFData whose bytes live until the copy below.
+    let (pointer, length) = unsafe { (CFDataGetBytePtr(data), CFDataGetLength(data)) };
+    match usize::try_from(length) {
+        // SAFETY: `pointer` addresses `length` readable bytes owned by `data`.
+        Ok(length) if !pointer.is_null() => unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// Tags 33 and 48 of the Apple maker note of the image at `index`.
+fn maker_note(source: &Owned, index: usize) -> Option<(f64, f64)> {
+    // SAFETY: `source` is valid and `index` in range; the returned dictionary is owned.
+    let properties =
+        Owned::new(unsafe { CGImageSourceCopyPropertiesAtIndex(source.0, index, std::ptr::null()) })?;
+    // SAFETY: `properties` is a valid dictionary and the key a static CFString; the value is borrowed.
+    let note = unsafe { CFDictionaryGetValue(properties.0, kCGImagePropertyMakerAppleDictionary) };
+    if note.is_null() {
+        return None;
+    }
+    let tag = |name: &str| -> Option<f64> {
+        let length = CFIndex::try_from(name.len()).ok()?;
+        // SAFETY: `name` is valid UTF-8 of `length` bytes; the created string is owned.
+        let key = Owned::new(unsafe {
+            CFStringCreateWithBytes(std::ptr::null(), name.as_ptr(), length, CF_STRING_UTF8, 0)
+        })?;
+        // SAFETY: `note` is a CFDictionary and `key` a valid CFString; the value is borrowed.
+        let value = unsafe { CFDictionaryGetValue(note, key.0) };
+        if value.is_null() {
+            return None;
+        }
+        let mut out = 0.0_f64;
+        // SAFETY: ImageIO stores these rationals as CFNumber; `out` is a valid f64 for kCFNumberFloat64Type.
+        let converted = unsafe { CFNumberGetValue(value, CF_NUMBER_FLOAT64, (&raw mut out).cast()) };
+        (converted != 0).then_some(out)
+    };
+    Some((tag("33")?, tag("48")?))
+}
+
+/// `{ kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR }`.
+fn decode_to_hdr_options() -> Option<Owned> {
+    // SAFETY: the keys and values are static CFStrings; CFDictionaryCreate copies the pointers it is given, and the
+    // type callbacks retain them.
+    Owned::new(unsafe {
+        let keys = [kCGImageSourceDecodeRequest];
+        let values = [kCGImageSourceDecodeToHDR];
+        CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
+            (&raw const kCFTypeDictionaryValueCallBacks).cast(),
+        )
+    })
 }
 
 /// Where the float samples of one pixel sit in a `CGImage` bitmap.

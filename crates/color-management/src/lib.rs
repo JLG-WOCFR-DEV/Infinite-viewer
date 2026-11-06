@@ -21,7 +21,7 @@ mod prepared;
 use std::sync::Arc;
 
 use atlas_color_core::matrix::Rgb;
-use atlas_color_core::primaries::Primaries;
+use atlas_color_core::primaries::{Primaries, conversion};
 use atlas_color_core::transfer::SignalTransfer;
 use atlas_color_core::working::{MatrixShaper, SignalColor, from_chromaticities_absolute};
 use decoded_image::{AssumedColor, Chromaticities, ColorSignal, IccSummary};
@@ -31,6 +31,9 @@ pub use prepared::{Prepared, Row, SampleKind};
 
 /// ITU-T H.273 code point for "unspecified", in both the primaries and the transfer tables.
 const CICP_UNSPECIFIED: u8 = 2;
+
+/// How far a profile's colorants may sit from a standard's: colorants round to s15Fixed16 and profiles round further.
+const PRIMARIES_TOLERANCE: f64 = 0.01;
 
 /// What a file declares about its colour, as its decoder reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +82,46 @@ impl Resolved {
     #[must_use]
     pub const fn signal(&self) -> ColorSignal {
         self.signal
+    }
+
+    /// The standard primaries of the samples, for a gain map that applies in them. `None` for any other gamut.
+    #[must_use]
+    pub fn primaries(&self) -> Option<Primaries> {
+        match self.signal {
+            ColorSignal::Cicp {
+                primaries: CICP_UNSPECIFIED,
+                ..
+            }
+            | ColorSignal::NamedSrgb
+            | ColorSignal::Assumed(_) => Some(Primaries::Srgb),
+            ColorSignal::Cicp { .. } => self.signal.cicp_primaries(),
+            ColorSignal::Icc(_) | ColorSignal::Chromaticities(_) => self.measured_primaries(),
+        }
+    }
+
+    /// Matches where the three unit signals land, relative to white. Unit signals stay put through any transfer
+    /// that maps 0 to 0 and 1 to 1, so the curve does not matter.
+    fn measured_primaries(&self) -> Option<Primaries> {
+        let white = self.conversion.to_working([1.0; 3]).ok()?[1];
+        if !white.is_finite() || white <= 0.0 {
+            return None;
+        }
+        let units: [Rgb; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let columns = units
+            .iter()
+            .map(|unit| self.conversion.to_working(*unit).ok())
+            .collect::<Option<Vec<_>>>()?;
+        [Primaries::Srgb, Primaries::DisplayP3, Primaries::Rec2020]
+            .into_iter()
+            .find(|candidate| {
+                let expected = conversion(*candidate, Primaries::Rec2020);
+                columns.iter().enumerate().all(|(column, values)| {
+                    values
+                        .iter()
+                        .zip(&expected)
+                        .all(|(value, row)| (value / white - row[column]).abs() < PRIMARIES_TOLERANCE)
+                })
+            })
     }
 }
 

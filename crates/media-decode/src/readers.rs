@@ -2,6 +2,7 @@
 
 use std::io::Cursor;
 
+use atlas_color_core::primaries::Primaries;
 use atlas_jpeg2000_codec::Jpeg2000Colour;
 use atlas_raw_preview_codec::RawFormat;
 use color_management::{Declaration, FormatDefault, resolve};
@@ -9,8 +10,10 @@ use decoded_image::SourceEncoding;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
+#[cfg(target_os = "macos")]
+use crate::gain_map;
 use crate::raster::{Raster, Samples, Source};
-use crate::{DecodeError, Limits};
+use crate::{DecodeError, Limits, ultra_hdr};
 
 /// PNG with its `cICP`, `iCCP`, `sRGB`, `cLLI` and `eXIf` chunks. Palette, transparency and depths below 8 bits
 /// are expanded to 8 bits; 16-bit samples stay 16-bit.
@@ -76,6 +79,7 @@ pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
             encoding,
             resolved,
             orientation,
+            gain_map: None,
         },
     ))
 }
@@ -109,6 +113,7 @@ pub fn jpeg2000(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), Decode
             encoding,
             resolved,
             orientation: Orientation::NoTransforms,
+            gain_map: None,
         },
     ))
 }
@@ -130,6 +135,7 @@ pub fn psd(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
             encoding,
             resolved,
             orientation: Orientation::NoTransforms,
+            gain_map: None,
         },
     ))
 }
@@ -172,6 +178,7 @@ pub fn svg(bytes: &[u8], compressed: bool, limits: Limits) -> Result<(Raster, So
             encoding,
             resolved,
             orientation: Orientation::NoTransforms,
+            gain_map: None,
         },
     ))
 }
@@ -198,12 +205,18 @@ pub fn heif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeErro
         .unwrap_or(8);
     let encoding = SourceEncoding::new("heif", bits, false, resolved.signal(), None)?;
     let orientation = Orientation::from_exif(decoded.orientation_exif).unwrap_or(Orientation::NoTransforms);
+    let base = decoded
+        .icc_profile
+        .as_deref()
+        .and_then(|profile| resolve(Declaration::Icc(profile)).primaries())
+        .unwrap_or(Primaries::Rec2020);
     Ok((
         raster,
         Source {
             encoding,
             resolved,
             orientation,
+            gain_map: gain_map::from_image_io(bytes, base, limits),
         },
     ))
 }
@@ -246,6 +259,9 @@ pub fn image_crate(
         None => Declaration::Absent(FormatDefault::Srgb),
     };
     let resolved = resolve(declaration);
+    let gain_map = (format == ImageFormat::Jpeg && codec.is_none())
+        .then(|| ultra_hdr::gain_map(bytes, resolved.primaries().unwrap_or(Primaries::Rec2020), limits))
+        .flatten();
     let encoding = SourceEncoding::new(
         codec.unwrap_or_else(|| codec_name(format)),
         bits,
@@ -259,6 +275,7 @@ pub fn image_crate(
             encoding,
             resolved,
             orientation,
+            gain_map,
         },
     ))
 }

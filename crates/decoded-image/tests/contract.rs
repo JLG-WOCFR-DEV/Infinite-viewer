@@ -293,8 +293,9 @@ fn weight_follows_display_headroom_in_both_directions() -> TestResult {
     assert!(close(sdr_base.weight(f64::NAN), 0.0));
     let hdr_base = GainMapMetadata::new(2.0, 0.0, true, vec![channel])?;
     assert!(close(hdr_base.weight(2.0), 0.0));
-    assert!(close(hdr_base.weight(1.0), 0.5));
-    assert!(close(hdr_base.weight(0.0), 1.0));
+    // Stored gains run towards the greater headroom, so an HDR base takes them negatively.
+    assert!(close(hdr_base.weight(1.0), -0.5));
+    assert!(close(hdr_base.weight(0.0), -1.0));
     let flat = GainMapMetadata::new(1.0, 1.0, true, vec![channel])?;
     assert!(close(flat.weight(1.0), 0.0));
     Ok(())
@@ -391,5 +392,101 @@ fn decoded_image_keeps_its_gain_map_separate() -> TestResult {
     assert_eq!(image.gain_map(), Some(&map));
     // The base rendition is stored untouched; the output pass applies the map for the display.
     assert_eq!(image.pixel(1, 1), Some([0.5; 4]));
+    Ok(())
+}
+
+fn working_image(
+    width: u32,
+    height: u32,
+    rgb: [f32; 3],
+    gain_map: GainMap,
+) -> Result<DecodedImage, ContractError> {
+    let pixel = [rgb[0], rgb[1], rgb[2], 0.5].map(f16::from_f32);
+    let pixels = pixel.repeat(width as usize * height as usize);
+    DecodedImage::new(
+        width,
+        height,
+        pixels,
+        SourceEncoding::new(
+            "avif",
+            10,
+            false,
+            ColorSignal::Assumed(AssumedColor::SrgbDefault),
+            None,
+        )?,
+        DecodedImage::working_description(1.0)?,
+        Some(gain_map),
+    )
+}
+
+#[test]
+fn the_cpu_reference_resamples_the_map_and_applies_it_in_the_application_primaries() -> TestResult {
+    use atlas_color_core::matrix::mul_vec;
+    use atlas_color_core::primaries::conversion;
+    let metadata = GainMapMetadata::new(0.0, 2.0, true, vec![identity_channel()?])?;
+    // A 2 × 1 map under a 4 × 1 base: sample centres at 0.25 and 0.75 of the map's two pixels, clamped at the ends.
+    let map = GainMap::new(
+        2,
+        1,
+        1,
+        vec![f16::from_f32(0.0), f16::from_f32(1.0)],
+        metadata,
+        Primaries::Rec2020,
+    )?;
+    let image = working_image(4, 1, [0.25, 0.25, 0.25], map)?;
+    let gained = image.with_gain_map_applied(2.0).ok_or("no gain map")?;
+    let reds: Vec<f32> = gained.chunks_exact(4).map(|p| p[0].to_f32()).collect();
+    let expected = [0.0, 0.25, 0.75, 1.0].map(|e: f32| 0.25 * (2.0 * e).exp2());
+    for (red, expected) in reds.iter().zip(expected) {
+        assert!((red - expected).abs() < 1e-3, "{reds:?}");
+    }
+    assert!((gained[3].to_f32() - 0.5).abs() < 1e-3, "alpha stays");
+    // Display at the base's headroom: the base itself.
+    let base = image.with_gain_map_applied(0.0).ok_or("no gain map")?;
+    assert!((base[0].to_f32() - 0.25).abs() < 1e-3);
+
+    // An offset applies in the application primaries, not in the working space.
+    let offset = GainMapMetadata::new(
+        0.0,
+        1.0,
+        true,
+        vec![GainMapChannel::new(1.0, 1.0, 1.0, 0.1, 0.0)?],
+    )?;
+    let map = GainMap::new(1, 1, 1, vec![f16::from_f32(1.0)], offset, Primaries::Srgb)?;
+    let working = [0.3_f32, 0.2, 0.1];
+    let image = working_image(1, 1, working, map)?;
+    let working = working.map(f64::from);
+    let gained = image.with_gain_map_applied(1.0).ok_or("no gain map")?;
+    let srgb = mul_vec(&conversion(Primaries::Rec2020, Primaries::Srgb), working);
+    let expected = mul_vec(
+        &conversion(Primaries::Srgb, Primaries::Rec2020),
+        srgb.map(|v| (v + 0.1) * 2.0),
+    );
+    for (channel, expected) in gained.iter().zip(expected) {
+        assert!(
+            (f64::from(channel.to_f32()) - expected).abs() < 1e-3,
+            "{gained:?} {expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn without_a_gain_map_there_is_nothing_to_apply() -> TestResult {
+    let image = DecodedImage::new(
+        1,
+        1,
+        vec![f16::ZERO; 4],
+        SourceEncoding::new(
+            "png",
+            8,
+            false,
+            ColorSignal::Assumed(AssumedColor::SrgbDefault),
+            None,
+        )?,
+        DecodedImage::working_description(1.0)?,
+        None,
+    )?;
+    assert!(image.with_gain_map_applied(3.0).is_none());
     Ok(())
 }

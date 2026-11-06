@@ -875,6 +875,7 @@ fn exr_alpha_is_divided_out_of_the_colour() -> TestResult {
 /// What `OpenEXR` 3.5.2's `RgbaInputFile` reads back at each patch centre of the luminance and chroma charts: RGBA in
 /// the file's primaries, colour premultiplied. The charts are lossy (chroma at half resolution, rounded), so this,
 /// not the values written, is the reference. `tests/fixtures/README.md` gives the generator.
+#[cfg(target_os = "macos")]
 const YC_REC709_OPENEXR: [[f32; 4]; 8] = [
     [0.995_605_47, 0.998_046_9, 1.030_273_4, 1.0],
     [0.181_762_7, 0.179_199_22, 0.178_710_94, 1.0],
@@ -885,6 +886,7 @@ const YC_REC709_OPENEXR: [[f32; 4]; 8] = [
     [0.602_539_06, 0.498_046_88, 0.053_405_76, 1.0],
     [0.150_268_55, 0.200_683_6, 0.247_802_73, 1.0],
 ];
+#[cfg(target_os = "macos")]
 const YCA_XYZ_OPENEXR: [[f32; 4]; 8] = [
     [0.996_582_03, 1.0, 1.041_992_2, 1.0],
     [0.183_593_75, 0.179_687_5, 0.178_955_08, 1.0],
@@ -949,5 +951,123 @@ fn subsampled_luminance_chroma_exr_follows_its_chromaticities() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// The gain map fixtures, written by `ImageIO` from one HDR image: Apple's in HEIC, ISO 21496-1 in HEIC, JPEG and AVIF.
+fn gain_map_fixtures() -> Result<Vec<(&'static str, Vec<u8>)>, Box<dyn Error>> {
+    Ok(vec![
+        (
+            "apple heic",
+            fixture(include_str!(
+                "../../../tests/fixtures/imageio-apple-gainmap-192x256.heic.b64"
+            ))?,
+        ),
+        (
+            "iso heic",
+            fixture(include_str!(
+                "../../../tests/fixtures/imageio-iso-gainmap-192x256.heic.b64"
+            ))?,
+        ),
+        (
+            "iso jpeg",
+            fixture(include_str!(
+                "../../../tests/fixtures/imageio-iso-gainmap-192x256.jpg.b64"
+            ))?,
+        ),
+        (
+            "iso avif",
+            fixture(include_str!(
+                "../../../tests/fixtures/imageio-iso-gainmap-192x256.avif.b64"
+            ))?,
+        ),
+    ])
+}
+
+/// The CPU application at full weight stays within 2 % of `ImageIO`'s own HDR decode, for every kind of map.
+#[cfg(target_os = "macos")]
+#[test]
+fn gain_maps_apply_like_image_io() -> TestResult {
+    for (name, bytes) in gain_map_fixtures()? {
+        let image = decode_working(&bytes, Limits::default())?;
+        let map = image.gain_map().ok_or(name)?;
+        assert_eq!((image.width(), image.height()), (192, 256), "{name}");
+        assert_eq!(map.application_primaries(), Primaries::DisplayP3, "{name}");
+        let alternate = map.metadata().alternate_hdr_headroom();
+        assert!((alternate - 2.18).abs() < 1e-2, "{name}: {alternate}");
+        let ours = image.with_gain_map_applied(alternate).ok_or(name)?;
+        let reference = atlas_platform_image_codec::decode_apple_float_hdr(&bytes, u64::MAX)?;
+        let (mut relative, mut count, mut peak, mut reference_peak) = (0.0_f64, 0_u32, 0.0_f32, 0.0_f32);
+        for (a, b) in ours.chunks_exact(4).zip(reference.rgba_f16.chunks_exact(4)) {
+            for c in 0..3 {
+                let (a, b) = (a[c].to_f32(), f16::from_bits(b[c]).to_f32());
+                relative += f64::from((a - b).abs() / b.abs().max(0.05));
+                count += 1;
+                peak = peak.max(a);
+                reference_peak = reference_peak.max(b);
+            }
+        }
+        let mean = relative / f64::from(count);
+        assert!(mean < 0.02, "{name}: mean relative error {mean}");
+        assert!(
+            relative_error(peak, reference_peak) < 0.03,
+            "{name}: {peak} {reference_peak}"
+        );
+        // The display that shows the base gets the base.
+        let base = image.with_gain_map_applied(0.0).ok_or(name)?;
+        assert!(
+            base.iter()
+                .zip(image.pixels())
+                .all(|(a, b)| (a.to_f32() - b.to_f32()).abs() < 2e-3),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn jpeg_and_avif_gain_maps_read_without_the_platform() -> TestResult {
+    for (name, bytes) in gain_map_fixtures()? {
+        if name.ends_with("heic") {
+            continue;
+        }
+        let image = decode_working(&bytes, Limits::default())?;
+        let map = image.gain_map().ok_or(name)?;
+        assert_eq!(
+            (map.width(), map.height(), map.channels()),
+            (96, 128, 1),
+            "{name}"
+        );
+        let channel = map.metadata().channels()[0];
+        assert!((channel.gain_max() - 2.18).abs() < 1e-2, "{name}");
+        assert!((channel.base_offset() - 1e-4).abs() < 1e-6, "{name}");
+        assert!(map.metadata().use_base_color_space(), "{name}");
+    }
+    Ok(())
+}
+
+/// A gain map that cannot be read leaves the base image, never a refusal.
+#[test]
+fn a_damaged_gain_map_leaves_the_base() -> TestResult {
+    let encoded = include_str!("../../../tests/fixtures/imageio-iso-gainmap-192x256.jpg.b64");
+    let intact = decode_working(&fixture(encoded)?, Limits::default())?;
+    assert!(intact.gain_map().is_some());
+    let mut bytes = fixture(encoded)?;
+    let second = bytes
+        .windows(3)
+        .skip(2)
+        .position(|window| window == [0xff, 0xd8, 0xff])
+        .ok_or("no second image")?
+        + 2;
+    // The index now points past the end of the file.
+    bytes.truncate(second + 40);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert!(image.gain_map().is_none());
+    assert_eq!(image.pixels(), intact.pixels());
+    // The secondary image is there but its data is not a JPEG picture.
+    let mut bytes = fixture(encoded)?;
+    bytes[second + 2..].fill(0);
+    let image = decode_working(&bytes, Limits::default())?;
+    assert!(image.gain_map().is_none());
     Ok(())
 }

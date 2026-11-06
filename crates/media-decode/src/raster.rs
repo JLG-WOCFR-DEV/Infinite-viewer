@@ -5,7 +5,7 @@
 //! narrowed to 8 bits on the way.
 
 use color_management::{Prepared, Resolved, Row, SampleKind};
-use decoded_image::{DecodedImage, SourceEncoding, f16};
+use decoded_image::{DecodedImage, GainMap, SourceEncoding, f16};
 use image::metadata::Orientation;
 
 use crate::DecodeError;
@@ -22,6 +22,10 @@ pub enum Samples {
     U8(Vec<u8>),
     U16(Vec<u16>),
     /// Half floats as bit patterns, as platform decoders write them.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only `ImageIO` hands samples over this way so far")
+    )]
     F16(Vec<u16>),
     F32(Vec<f32>),
 }
@@ -96,6 +100,8 @@ pub struct Source {
     pub encoding: SourceEncoding,
     pub resolved: Resolved,
     pub orientation: Orientation,
+    /// In the stored orientation, like the raster.
+    pub gain_map: Option<GainMap>,
 }
 
 /// Converts `raster` into the working space and applies the orientation.
@@ -136,13 +142,36 @@ pub fn finish(raster: &Raster, source: Source) -> Result<DecodedImage, DecodeErr
     }
     let (pixels, width, height) = orient(pixels, raster.width, raster.height, source.orientation);
     let working = DecodedImage::working_description(content_peak(peak))?;
+    let gain_map = source
+        .gain_map
+        .map(|map| orient_gain_map(&map, source.orientation))
+        .transpose()?;
     Ok(DecodedImage::new(
         width,
         height,
         pixels,
         source.encoding,
         working,
-        None,
+        gain_map,
+    )?)
+}
+
+/// The gain map follows the image it applies to.
+fn orient_gain_map(map: &GainMap, orientation: Orientation) -> Result<GainMap, DecodeError> {
+    let (samples, width, height) = orient_samples(
+        map.samples().to_vec(),
+        map.width(),
+        map.height(),
+        orientation,
+        usize::from(map.channels()),
+    );
+    Ok(GainMap::new(
+        width,
+        height,
+        map.channels(),
+        samples,
+        map.metadata().clone(),
+        map.application_primaries(),
     )?)
 }
 
@@ -222,6 +251,17 @@ fn sanitised_max(rgb: &[f32]) -> f32 {
 /// Applies an EXIF orientation to RGBA pixels.
 #[must_use]
 pub fn orient(pixels: Vec<f16>, width: u32, height: u32, orientation: Orientation) -> (Vec<f16>, u32, u32) {
+    orient_samples(pixels, width, height, orientation, CHANNELS_OUT)
+}
+
+/// Applies an EXIF orientation to interleaved samples of `channels` channels.
+fn orient_samples(
+    pixels: Vec<f16>,
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    channels: usize,
+) -> (Vec<f16>, u32, u32) {
     if orientation == Orientation::NoTransforms {
         return (pixels, width, height);
     }
@@ -247,9 +287,9 @@ pub fn orient(pixels: Vec<f16>, width: u32, height: u32, orientation: Orientatio
                 Orientation::Rotate90FlipH => (y, x),
                 Orientation::Rotate270FlipH => (h - 1 - y, w - 1 - x),
             };
-            let from = (y * w + x) * CHANNELS_OUT;
-            let to = (dy * out_width + dx) * CHANNELS_OUT;
-            out[to..to + CHANNELS_OUT].copy_from_slice(&pixels[from..from + CHANNELS_OUT]);
+            let from = (y * w + x) * channels;
+            let to = (dy * out_width + dx) * channels;
+            out[to..to + channels].copy_from_slice(&pixels[from..from + channels]);
         }
     }
     if swaps {
@@ -261,7 +301,25 @@ pub fn orient(pixels: Vec<f16>, width: u32, height: u32, orientation: Orientatio
 
 #[cfg(test)]
 mod tests {
-    use super::content_peak;
+    use atlas_color_core::primaries::Primaries;
+    use decoded_image::{GainMap, GainMapChannel, GainMapMetadata, f16};
+    use image::metadata::Orientation;
+
+    use super::{content_peak, orient_gain_map};
+
+    #[test]
+    fn a_gain_map_turns_with_its_image() -> Result<(), Box<dyn std::error::Error>> {
+        let channel = GainMapChannel::new(0.0, 1.0, 1.0, 0.0, 0.0)?;
+        let metadata = GainMapMetadata::new(0.0, 1.0, true, vec![channel])?;
+        let samples = [0.25, 0.75].map(f16::from_f32).to_vec();
+        let map = GainMap::new(2, 1, 1, samples, metadata, Primaries::Srgb)?;
+        let turned = orient_gain_map(&map, Orientation::Rotate90)?;
+        assert_eq!((turned.width(), turned.height()), (1, 2));
+        assert_eq!(turned.samples(), map.samples());
+        let flipped = orient_gain_map(&map, Orientation::FlipHorizontal)?;
+        assert_eq!(flipped.samples()[0], map.samples()[1]);
+        Ok(())
+    }
 
     #[test]
     fn rounding_above_white_is_not_hdr() {

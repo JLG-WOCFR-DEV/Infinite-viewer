@@ -9,7 +9,8 @@ mod windows_heif;
 
 #[cfg(target_os = "macos")]
 pub use apple_float::{
-    AppleFloatError, AppleFloatSamples, DecodedAppleFloat, decode_apple_float, decode_apple_float_samples,
+    AppleFloatError, AppleFloatSamples, AppleGainMap, AppleGainMapKind, DecodedAppleFloat, apple_gain_map,
+    decode_apple_float, decode_apple_float_hdr, decode_apple_float_samples,
 };
 #[cfg(target_os = "linux")]
 pub use linux_heif::{DecodedHeif, HeifDecodeError, HeifMetadata, decode_heif, inspect_heif};

@@ -7,12 +7,15 @@
 
 use std::ops::Range;
 
+use atlas_color_core::primaries::Primaries;
 use color_management::{Declaration, FormatDefault, resolve};
 use decoded_image::SourceEncoding;
 use image::metadata::Orientation;
 
 use crate::raster::{Raster, Samples, Source};
 use crate::{DecodeError, Limits};
+
+mod tone_map;
 
 /// The primary item of an AVIF file, with its alpha item when there is one.
 pub fn avif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
@@ -98,12 +101,19 @@ pub fn avif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeErro
     let resolved = resolve(declaration);
     let encoding = SourceEncoding::new("avif", colour.bits, false, resolved.signal(), colour.content_peak)?;
     let orientation = orientation(info.rotation.map(|r| r.angle), info.mirror.map(|m| m.axis));
+    // A crop would have to apply to the map too, in its own scale: no writer does this, so the map is left out.
+    let gain_map = info
+        .clean_aperture
+        .is_none()
+        .then(|| tone_map::gain_map(bytes, resolved.primaries().unwrap_or(Primaries::Rec2020), limits))
+        .flatten();
     Ok((
         raster,
         Source {
             encoding,
             resolved,
             orientation,
+            gain_map,
         },
     ))
 }

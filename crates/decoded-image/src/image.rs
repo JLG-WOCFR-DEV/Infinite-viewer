@@ -133,6 +133,14 @@ impl DecodedImage {
         self.gain_map.as_ref()
     }
 
+    /// The pixels as the output pass will show them on a display of `display_headroom` (log2): the CPU reference
+    /// the renderer is measured against. `None` without a gain map.
+    #[must_use]
+    pub fn with_gain_map_applied(&self, display_headroom: f64) -> Option<Vec<f16>> {
+        let gain_map = self.gain_map.as_ref()?;
+        Some(gain_map.apply(&self.pixels, self.width, self.height, display_headroom))
+    }
+
     /// Size of `pixels` in bytes.
     #[must_use]
     pub const fn byte_len(&self) -> usize {

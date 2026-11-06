@@ -13,13 +13,18 @@
 //! `image` crate refuses (10, 12, 14 or 24 bits, unpacked here), and the other formats the `image` crate decodes (TIFF,
 //! JPEG, WebP, GIF, BMP, ICO, TGA, PNM, QOI, DDS, farbfeld, Radiance HDR). `OpenEXR` luminance and chroma go through
 //! `ImageIO`, on macOS only. HEIF on Windows and Linux comes with those sessions.
+//!
+//! A JPEG (Ultra HDR, ISO 21496-1, Apple), an AVIF (`tmap`) or an HEIC (through `ImageIO`) that carries a gain map
+//! keeps it beside its base rendition, in [`DecodedImage::gain_map`]; a map that cannot be read leaves the base.
 
 mod avif;
+mod gain_map;
 mod jpeg_xl;
 mod openexr;
 mod packed_tiff;
 mod raster;
 mod readers;
+mod ultra_hdr;
 
 use atlas_raw_preview_codec::RawFormat;
 use color_management::ConversionError;

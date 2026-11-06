@@ -80,6 +80,7 @@ pub fn exr(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
             encoding,
             resolved,
             orientation: Orientation::NoTransforms,
+            gain_map: None,
         },
     ))
 }
@@ -249,6 +250,7 @@ fn luminance_chroma(bytes: &[u8], header: &Header, limits: Limits) -> Result<(Ra
             encoding,
             resolved,
             orientation: Orientation::NoTransforms,
+            gain_map: None,
         },
     ))
 }
