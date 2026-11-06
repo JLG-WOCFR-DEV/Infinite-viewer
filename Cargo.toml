@@ -41,6 +41,7 @@ members = [
   "crates/native-path-key",
   "crates/platform-image-codec",
   "crates/platform-integration",
+  "crates/preview-cache",
   "crates/psd-codec",
   "crates/raw-preview-codec",
   "crates/provider-filen-cli",
@@ -67,7 +68,7 @@ members = [
 # local profiles, which name them explicitly, and by `npm run cargo:check:deferred`. The v2 members
 # (`apps/viewer-gpui`, `crates/ui-kit`, `crates/viewport-surface`, `crates/decoded-image`,
 # `crates/color-management`, `crates/media-decode`, `crates/media-transport`, `crates/decode-worker`,
-# `crates/v2-conformance`, ADR 0035) are not default members either: V1 commands never compile GPUI. Use the `cargo v2-*` aliases.
+# `crates/preview-cache`, `crates/v2-conformance`, ADR 0035) are not default members either: V1 commands never compile GPUI. Use the `cargo v2-*` aliases.
 default-members = [
   "apps/desktop/src-tauri",
   "crates/accessibility-bridge",

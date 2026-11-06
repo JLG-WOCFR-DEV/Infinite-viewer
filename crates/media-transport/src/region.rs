@@ -18,10 +18,10 @@
 
 use std::sync::Arc;
 
-use decoded_image::{DecodedImage, SampleMemory, f16};
+use decoded_image::{DecodedImage, SampleBuffer, SampleMemory, f16};
 
 use crate::TransportError;
-use crate::description::Description;
+use crate::description::ImageDescription;
 
 /// Named slots of a session: at most this many regions exist at once, and their names can always be listed.
 pub const SLOTS: u8 = 8;
@@ -193,7 +193,7 @@ pub fn publish(
     publication: &Publication<'_>,
     reached: &mut dyn FnMut(Stage),
 ) -> Result<u64, TransportError> {
-    let description = serde_json::to_vec(&Description::of(image))
+    let description = serde_json::to_vec(&ImageDescription::of(image))
         .map_err(|e| TransportError::InvalidDescription(e.to_string()))?;
     let pixels = sample_bytes(image.pixels());
     let map = image
@@ -342,7 +342,7 @@ impl ImageRegion {
         let bytes = self.0.mapping.bytes();
         let description_len = usize::try_from(field(bytes, 40))
             .map_err(|_| TransportError::InvalidHeader("description size"))?;
-        let description: Description =
+        let description: ImageDescription =
             serde_json::from_slice(&bytes[HEADER_BYTES..HEADER_BYTES + description_len])
                 .map_err(|e| TransportError::InvalidDescription(e.to_string()))?;
         let expected = description
@@ -354,8 +354,19 @@ impl ImageRegion {
                 "the samples do not match the image's dimensions".to_owned(),
             ));
         }
+        let split = description
+            .pixel_samples()
+            .ok_or(TransportError::InvalidHeader("pixel count"))?;
+        let has_gain_map = description.gain_map_row().is_some();
         let memory: Arc<dyn SampleMemory> = self.0;
-        description.into_image(&memory)
+        let shared = |range| {
+            SampleBuffer::shared(Arc::clone(&memory), range)
+                .ok_or(TransportError::InvalidHeader("sample range"))
+        };
+        let pixels = shared(0..split)?;
+        let total = memory.samples().len();
+        let gain_map = has_gain_map.then(|| shared(split..total)).transpose()?;
+        description.into_image(pixels, gain_map)
     }
 }
 

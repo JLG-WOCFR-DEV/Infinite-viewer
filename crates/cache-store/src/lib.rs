@@ -289,7 +289,25 @@ impl CacheStore {
     /// the payload size cannot be represented, or the key already identifies a
     /// different payload.
     pub fn write_atomic(&self, key: &CacheKey, payload: &[u8]) -> Result<CacheWriteOutcome, CacheError> {
-        let destination = self.entry_path(key);
+        Self::write_destination(self.entry_path(key), payload)
+    }
+
+    /// Writes `payload` at a path relative to the cache root, for a cache with its own keys. As
+    /// [`Self::write_atomic`], it never replaces an existing entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::write_atomic`], and an error for an unsafe relative path.
+    pub fn write_relative(
+        &self,
+        relative_path: &Path,
+        payload: &[u8],
+    ) -> Result<CacheWriteOutcome, CacheError> {
+        validate_relative_path(relative_path)?;
+        Self::write_destination(self.root.join(relative_path), payload)
+    }
+
+    fn write_destination(destination: PathBuf, payload: &[u8]) -> Result<CacheWriteOutcome, CacheError> {
         let payload_hash = ContentHash::from_bytes(payload);
 
         if destination.exists() {
@@ -900,6 +918,27 @@ mod tests {
         let store = CacheStore::open(directory.path())?;
         let result = store.read_relative(Path::new("link.rgba"));
         assert!(matches!(result, Err(CacheError::PathEscapedRoot(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn relative_writes_share_the_store_and_its_safety() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let store = CacheStore::open(directory.path())?;
+        let relative = Path::new("p1/ab/entry.bin");
+        let written = store.write_relative(relative, b"payload")?;
+        assert_eq!(written.disposition, WriteDisposition::Created);
+        assert_eq!(store.read_relative(relative)?, b"payload");
+        assert_eq!(
+            store.write_relative(relative, b"payload")?.disposition,
+            WriteDisposition::AlreadyPresent
+        );
+        assert!(matches!(
+            store.write_relative(relative, b"different"),
+            Err(CacheError::KeyCollision { .. })
+        ));
+        assert!(store.write_relative(Path::new("../outside"), b"x").is_err());
+        assert!(store.write_relative(Path::new("/absolute"), b"x").is_err());
         Ok(())
     }
 }

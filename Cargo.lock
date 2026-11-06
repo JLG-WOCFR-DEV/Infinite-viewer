@@ -5312,6 +5312,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-preview-cache"
+version = "0.0.1"
+dependencies = [
+ "atlas-color-core",
+ "blake3",
+ "flate2",
+ "infinite-viewer-cache-store",
+ "infinite-viewer-decoded-image",
+ "infinite-viewer-media-transport",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
 name = "infinite-viewer-psd-codec"
 version = "0.0.1"
 dependencies = [
@@ -5422,6 +5438,7 @@ dependencies = [
  "infinite-viewer-media-protocol",
  "infinite-viewer-media-worker",
  "infinite-viewer-platform-image-codec",
+ "infinite-viewer-preview-cache",
  "moxcms",
  "png 0.18.1",
  "serde",

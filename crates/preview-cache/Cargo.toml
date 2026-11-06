@@ -1,0 +1,29 @@
+[package]
+name = "infinite-viewer-preview-cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 cache of decoded f16 previews, independent of any display (phase 2, P2.5)."
+
+[lib]
+name = "preview_cache"
+
+[dependencies]
+blake3.workspace = true
+cache-store = { package = "infinite-viewer-cache-store", path = "../cache-store" }
+flate2.workspace = true
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+infinite-viewer-media-transport = { path = "../media-transport" }
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+atlas-color-core = { path = "../color-core" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

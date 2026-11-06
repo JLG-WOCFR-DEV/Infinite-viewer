@@ -2,12 +2,9 @@
 //! `decoded-image` constructors, which check it: the worker is not trusted to produce a valid contract. Floats travel
 //! as their bit patterns, because JSON text does not bring every one back exactly.
 
-use std::sync::Arc;
-
 use atlas_color_core::primaries::Primaries;
 use decoded_image::{
-    ColorSignal, DecodedImage, GainMap, GainMapChannel, GainMapMetadata, SampleBuffer, SampleMemory,
-    SourceEncoding,
+    ColorSignal, DecodedImage, GainMap, GainMapChannel, GainMapMetadata, SampleBuffer, SourceEncoding,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +12,7 @@ use crate::TransportError;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Description {
+pub struct ImageDescription {
     width: u32,
     height: u32,
     codec: String,
@@ -40,7 +37,8 @@ struct GainMapDescription {
     primaries: Primaries,
 }
 
-impl Description {
+impl ImageDescription {
+    #[must_use]
     pub fn of(image: &DecodedImage) -> Self {
         let source = image.source();
         Self {
@@ -56,12 +54,25 @@ impl Description {
         }
     }
 
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Width and interleaved channels of the gain map.
+    #[must_use]
+    pub fn gain_map_row(&self) -> Option<(u32, u8)> {
+        self.gain_map.as_ref().map(|map| (map.width, map.channels))
+    }
+
     /// The f16 samples the pixels take.
+    #[must_use]
     pub fn pixel_samples(&self) -> Option<usize> {
         usize::try_from(u64::from(self.width) * u64::from(self.height) * 4).ok()
     }
 
     /// The f16 samples the gain map takes.
+    #[must_use]
     pub fn gain_map_samples(&self) -> Option<usize> {
         self.gain_map.as_ref().map_or(Some(0), |map| {
             let pixels = u64::from(map.width) * u64::from(map.height);
@@ -69,23 +80,21 @@ impl Description {
         })
     }
 
-    /// The image, reading its samples from `memory`: pixels first, then the gain map.
-    pub fn into_image(self, memory: &Arc<dyn SampleMemory>) -> Result<DecodedImage, TransportError> {
-        let pixel_samples = self
-            .pixel_samples()
-            .ok_or(TransportError::InvalidHeader("pixel count"))?;
-        let map_samples = self
-            .gain_map_samples()
-            .ok_or(TransportError::InvalidHeader("gain map size"))?;
-        let shared = |range| {
-            SampleBuffer::shared(Arc::clone(memory), range)
-                .ok_or(TransportError::InvalidHeader("sample range"))
+    /// The image these samples belong to. `gain_map` holds the gain map's samples when there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when a value breaks the `decoded-image` contract or a gain map has no samples.
+    pub fn into_image(
+        self,
+        pixels: SampleBuffer,
+        gain_map: Option<SampleBuffer>,
+    ) -> Result<DecodedImage, TransportError> {
+        let gain_map = match (self.gain_map, gain_map) {
+            (Some(map), Some(samples)) => Some(map.into_gain_map(samples)?),
+            (None, None) => None,
+            _ => return Err(TransportError::InvalidHeader("gain map samples")),
         };
-        let pixels = shared(0..pixel_samples)?;
-        let gain_map = self
-            .gain_map
-            .map(|map| map.into_gain_map(shared(pixel_samples..pixel_samples + map_samples)?))
-            .transpose()?;
         let source = SourceEncoding::new(
             self.codec,
             self.bits_per_sample,

@@ -698,6 +698,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-cache-store"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "serde",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "infinite-viewer-color-management"
 version = "0.0.1"
 dependencies = [
@@ -766,6 +776,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-media-transport"
+version = "0.0.1"
+dependencies = [
+ "atlas-color-core",
+ "crc32fast",
+ "infinite-viewer-decoded-image",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "infinite-viewer-media-worker"
 version = "0.0.1"
 dependencies = [
@@ -817,6 +842,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-preview-cache"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "flate2",
+ "infinite-viewer-cache-store",
+ "infinite-viewer-decoded-image",
+ "infinite-viewer-media-transport",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "infinite-viewer-psd-codec"
 version = "0.0.1"
 dependencies = [
@@ -856,6 +895,7 @@ dependencies = [
  "infinite-viewer-media-protocol",
  "infinite-viewer-media-worker",
  "infinite-viewer-platform-image-codec",
+ "infinite-viewer-preview-cache",
  "moxcms",
  "png",
  "serde",

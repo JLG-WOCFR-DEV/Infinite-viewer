@@ -3,6 +3,7 @@
 
     python3 scripts/v2-decode-conformance.py [--label baseline-v1-8bit] [--corpus <root>]
     python3 scripts/v2-decode-conformance.py --bench [--label <label>] [--samples 7]
+    python3 scripts/v2-decode-conformance.py --cache-bench [--label <label>] [--samples 7] [--corpus <root>]
 
 Builds `v2-decode-conformance` in release, runs it and writes `artifacts/v2/conformance/<label>.json` with the git
 SHA and the machine identity of the v2 gates. The corpus root comes from `--corpus` or `INFINITE_VIEWER_V2_CORPUS`;
@@ -92,12 +93,62 @@ def bench(arguments: list[str], label: str) -> int:
     return 0
 
 
+def cache_bench(arguments: list[str], label: str) -> int:
+    samples = option(arguments, "--samples") or "7"
+    if not samples.isdigit() or int(samples) < 1:
+        raise SystemExit("--samples takes a positive integer")
+    corpus = option(arguments, "--corpus") or os.environ.get("INFINITE_VIEWER_V2_CORPUS")
+    subprocess.run(
+        ["cargo", "build", "--locked", "--release", "-p", "infinite-viewer-v2-conformance"], cwd=ROOT, check=True
+    )
+    command = [str(BINARY), "cache-bench", "--samples", samples] + (["--corpus", corpus] if corpus else [])
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        print(result.stderr, file=sys.stderr)
+        return result.returncode
+    raw = json.loads(result.stdout)
+    gates = gates_module()
+    cases = [
+        {key: case[key] for key in case if key not in ("putSamplesMs", "getSamplesMs")}
+        | {
+            "putMs": gates.summary(case["putSamplesMs"], "ms", case["durationS"]),
+            "getMs": gates.summary(case["getSamplesMs"], "ms", case["durationS"]),
+        }
+        for case in raw["cases"]
+    ]
+    report = {
+        "label": label,
+        "provenance": gates.provenance(),
+        "machine": gates.machine(),
+        **{key: raw[key] for key in raw if key != "cases"},
+        "build": "cargo --release",
+        "cases": cases,
+    }
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    for private in (str(Path.home()), str(ROOT)):
+        if private in text:
+            raise SystemExit("the report quotes a local path; nothing written")
+    BENCH_OUT.mkdir(parents=True, exist_ok=True)
+    target = BENCH_OUT / f"cache-{label}.json"
+    target.write_text(text, encoding="utf-8")
+    for case in cases:
+        print(
+            f"{case['id']}: {case['previewSize']} {case['entryBytes'] / 1e6:.1f} MB, "
+            f"put p50 {case['putMs']['p50']} ms, get p50 {case['getMs']['p50']} ms"
+        )
+    print(f"report: {target.relative_to(ROOT)}")
+    return 0
+
+
 def main(arguments: list[str]) -> int:
-    label = option(arguments, "--label") or ("bench" if "--bench" in arguments else "baseline-v1-8bit")
+    default = "bench" if "--bench" in arguments or "--cache-bench" in arguments else "baseline-v1-8bit"
+    label = option(arguments, "--label") or default
     if not label.replace("-", "").replace("_", "").isalnum():
         raise SystemExit("--label takes letters, digits, '-' and '_' only")
     if "--bench" in arguments:
         return bench(arguments, label)
+    if "--cache-bench" in arguments:
+        return cache_bench(arguments, label)
     corpus = option(arguments, "--corpus") or os.environ.get("INFINITE_VIEWER_V2_CORPUS")
     subprocess.run(
         ["cargo", "build", "--locked", "--release", "-p", "infinite-viewer-v2-conformance"], cwd=ROOT, check=True

@@ -64,6 +64,8 @@ ADR 0035 is the reference.
 - Decoding runs in `decode-worker`, a separate process, and pixels cross in shared memory through `media-transport`,
   which links no codec. The app never depends on `media-decode`. The V1 `media-worker` and `media-protocol` stay as
   they are: they are in the frozen closure.
+- Bump `preview_cache::PIPELINE_VERSION` whenever decoding or colour conversion changes a file's samples, or the
+  cache entry format changes: cached previews are otherwise served stale.
 - libdav1d is linked statically from `target/libdav1d/`: run `sh scripts/build-libdav1d.sh` once per checkout
   before building the v2 crates. It downloads pinned, checksummed sources; never link a system libdav1d instead.
 

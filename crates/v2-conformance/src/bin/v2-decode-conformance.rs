@@ -26,6 +26,7 @@ use atlas_media_protocol::{MAX_PREVIEW_EDGE, MediaSource};
 use atlas_media_worker::decode_preview;
 use decoded_image::{DecodedImage, f16};
 use media_decode::Limits;
+use preview_cache::{PreviewCache, PreviewKey, Stored, preview_size};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use v2_conformance::{
@@ -40,6 +41,24 @@ type Passes = BTreeMap<&'static str, (usize, usize)>;
 const RELATIVE_ERROR_FLOOR: f64 = 0.05;
 /// Corpus files that hold the same two renditions with the base swapped: an SDR base, then an HDR base.
 const GAIN_MAP_PAIRS: [(&str, &str); 1] = [("R3-seine-sdr-gainmap", "R3-seine-hdr-gainmap")];
+/// The candidates of decision D13.
+const CACHE_EDGES: [u32; 3] = [1_024, 2_048, 3_072];
+/// Corpus photos the cache benchmark uses: files as a camera writes them.
+const CACHE_PHOTOS: [(&str, &str); 3] = [
+    (
+        "pixel-01",
+        "R2/ultra-hdr-samples/Ultra_HDR_Samples_Originals_01.jpg",
+    ),
+    (
+        "pixel-03",
+        "R2/ultra-hdr-samples/Ultra_HDR_Samples_Originals_03.jpg",
+    ),
+    (
+        "pixel-05",
+        "R2/ultra-hdr-samples/Ultra_HDR_Samples_Originals_05.jpg",
+    ),
+];
+const CACHE_BENCH_SCHEMA: &str = "infinite-viewer/v2/cache-bench@1";
 const REPORT_SCHEMA: &str = "infinite-viewer/v2/decode-conformance@1";
 const BENCH_SCHEMA: &str = "infinite-viewer/v2/decode-bench@1";
 const DECODERS: [(&str, &str); 4] = [
@@ -123,9 +142,27 @@ fn run(args: &[String]) -> Result<()> {
             writeln!(stdout)?;
             Ok(())
         }
+        Some("cache-bench") => {
+            let mut samples = 7_usize;
+            let mut corpus = std::env::var_os("INFINITE_VIEWER_V2_CORPUS").map(PathBuf::from);
+            let mut rest = args[1..].iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag.as_str() {
+                    "--samples" => samples = value.parse()?,
+                    "--corpus" => corpus = Some(PathBuf::from(value)),
+                    other => return Err(format!("unknown argument {other}").into()),
+                }
+            }
+            let report = cache_bench(samples, corpus.as_deref())?;
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer_pretty(&mut stdout, &report)?;
+            writeln!(stdout)?;
+            Ok(())
+        }
         _ => Err(
             "usage: v2-decode-conformance run [--manifest <path>] [--corpus <root>] | fixtures <dir> | \
-                  bench [--samples <n>] [--width <px>] [--height <px>]"
+                  bench [--samples <n>] [--width <px>] [--height <px>] | cache-bench [--samples <n>] [--corpus <root>]"
                 .into(),
         ),
     }
@@ -182,6 +219,65 @@ fn bench(samples: usize, width: u32, height: u32) -> Result<Value> {
     Ok(json!({
         "schema": BENCH_SCHEMA,
         "measures": "media_decode::decode_working, end to end (container decode, colour conversion, f16 output)",
+        "threads": std::thread::available_parallelism().map_or(1, usize::from),
+        "cases": cases,
+        "durationS": start.elapsed().as_secs_f64(),
+    }))
+}
+
+/// Times the preview cache on photos and on the 24 MP benchmark sources, at each candidate edge of decision D13.
+fn cache_bench(samples: usize, corpus: Option<&Path>) -> Result<Value> {
+    let start = Instant::now();
+    let mut sources: Vec<(String, String, Vec<u8>)> = Vec::new();
+    if let Some(root) = corpus {
+        for (id, file) in CACHE_PHOTOS {
+            let bytes = fs::read(root.join(file))?;
+            sources.push((id.to_owned(), "camera photo, Ultra HDR JPEG".to_owned(), bytes));
+        }
+    }
+    for source in v2_conformance::bench::sources(6_000, 4_000)? {
+        sources.push((source.id.to_owned(), source.description.to_owned(), source.bytes));
+    }
+    let mut cases = Vec::new();
+    for (id, description, bytes) in &sources {
+        let image = media_decode::decode_working(bytes, Limits::default())?;
+        for max_edge in CACHE_EDGES {
+            let directory = tempfile::tempdir()?;
+            let cache = PreviewCache::open(directory.path(), u64::MAX)?;
+            let case_start = Instant::now();
+            let (mut put_ms, mut get_ms, mut entry_bytes) = (Vec::new(), Vec::new(), 0);
+            for sample in 0..samples {
+                let key = PreviewKey::of_file(&sample.to_le_bytes(), max_edge);
+                let put = Instant::now();
+                let stored = cache.put(&key, &image)?;
+                put_ms.push(milliseconds(put));
+                if let Stored::Written(size) = stored {
+                    entry_bytes = size;
+                }
+                let get = Instant::now();
+                let cached = cache.get(&key)?.ok_or("a fresh entry must hit")?;
+                get_ms.push(milliseconds(get));
+                std::hint::black_box(cached);
+            }
+            let (width, height) = preview_size(image.width(), image.height(), max_edge);
+            cases.push(json!({
+                "id": format!("{id}-{max_edge}"),
+                "description": description,
+                "maxEdge": max_edge,
+                "sourceSize": [image.width(), image.height()],
+                "previewSize": [width, height],
+                "rawPreviewBytes": u64::from(width) * u64::from(height) * 8,
+                "entryBytes": entry_bytes,
+                "putSamplesMs": put_ms,
+                "getSamplesMs": get_ms,
+                "durationS": case_start.elapsed().as_secs_f64(),
+            }));
+        }
+    }
+    Ok(json!({
+        "schema": CACHE_BENCH_SCHEMA,
+        "measures": "PreviewCache::put (reduction, compression, durable write) and get (read, digest, decompression)",
+        "pipelineVersion": preview_cache::PIPELINE_VERSION,
         "threads": std::thread::available_parallelism().map_or(1, usize::from),
         "cases": cases,
         "durationS": start.elapsed().as_secs_f64(),

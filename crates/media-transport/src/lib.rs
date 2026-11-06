@@ -22,6 +22,7 @@ mod protocol;
 mod region;
 
 pub use client::{ClientOptions, DecodeClient};
+pub use description::ImageDescription;
 pub use protocol::{Command, Event, Lease, PROTOCOL_VERSION};
 pub use region::{
     ImageRegion, Publication, RegionName, SLOTS, Stage, publish, region_exists, remove_session,

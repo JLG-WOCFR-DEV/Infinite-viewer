@@ -23,6 +23,7 @@ atlas-color-core = { path = "../color-core" }
 infinite-viewer-color-management = { path = "../color-management" }
 infinite-viewer-decoded-image = { path = "../decoded-image" }
 infinite-viewer-media-decode = { path = "../media-decode" }
+infinite-viewer-preview-cache = { path = "../preview-cache" }
 atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
 atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
 exr = "1.74.2"
