@@ -150,7 +150,7 @@ def attribute(link_map: Path) -> list[dict]:
     sizes: collections.Counter = collections.Counter()
     section = ""
     for line in link_map.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("# "):
+        if line.startswith(("# Object files", "# Sections", "# Symbols", "# Dead Stripped")):
             section = line
             continue
         if section.startswith("# Object files"):
