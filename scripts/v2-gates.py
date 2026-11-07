@@ -36,7 +36,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # The Cargo profile the gates run (`INFINITE_VIEWER_V2_PROFILE`, default `release`): its output directory under
 # `target/` holds the binary.
 PROFILE = os.environ.get("INFINITE_VIEWER_V2_PROFILE") or "release"
-BINARY = ROOT / "target" / PROFILE / ("infinite-viewer-gpui.exe" if sys.platform == "win32" else "infinite-viewer-gpui")
+EXE_SUFFIX = ".exe" if sys.platform == "win32" else ""
+BINARY = ROOT / "target" / PROFILE / f"infinite-viewer-gpui{EXE_SUFFIX}"
+WORKER = ROOT / "target" / PROFILE / f"infinite-viewer-decode-worker{EXE_SUFFIX}"
 OUT = ROOT / "artifacts" / "v2" / "local-gates"
 AX_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-ax.txt"
 AX_FOCUS_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-focus.txt"
@@ -54,6 +56,9 @@ BUDGETS = {
     "first_frame_p95_ms": 600.0,
     "idle_physical_footprint_p50_mib": 64.0,
     "stripped_binary_bytes": 25_000_000,
+    # Decision D14 (7 November 2026): the app keeps its budget and the decode worker, which holds the codecs, has its
+    # own. There is no budget on the two together.
+    "stripped_worker_bytes": 10_000_000,
 }
 # The budgets come from the macOS spike and gate macOS only. On Windows and Linux they are evaluated against the
 # closest metric and published until a human sets per-OS budgets from the first raw reports (decision D9).
@@ -230,9 +235,10 @@ def isolated_environment(data_dir: Path, extra: dict | None = None) -> dict:
     return environment
 
 
-def require_binary() -> None:
-    if not BINARY.exists():
-        raise SystemExit(f"missing {BINARY.relative_to(ROOT)}: build it first (see the v2 profile)")
+def require_binary(*paths: Path) -> None:
+    for path in paths or (BINARY,):
+        if not path.exists():
+            raise SystemExit(f"missing {path.relative_to(ROOT)}: build it first (see the v2 profile)")
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -714,6 +720,7 @@ def evaluate_budgets(startup: dict, memory: dict, binary: dict, platform_name: s
         "first_frame_p95_ms": startup["main_to_first_frame_ms"]["p95"],
         "idle_physical_footprint_p50_mib": (memory.get("physical_footprint_mib") or {}).get("p50"),
         "stripped_binary_bytes": binary.get("stripped_bytes"),
+        "stripped_worker_bytes": binary.get("decode_worker", {}).get("stripped_bytes"),
     }
     gated = platform_name in BUDGET_PLATFORMS
     return [
@@ -795,30 +802,30 @@ def measure_idle_memory(runs: int, settle_s: float, data: Path) -> dict:
     }
 
 
-def measure_binary() -> dict:
+def measure_binary(binary: Path) -> dict:
     if sys.platform == "win32":
         # MSVC links the symbols into a separate .pdb: the .exe as built is what packaging ships.
-        size = BINARY.stat().st_size
+        size = binary.stat().st_size
         return {"release_bytes": size, "stripped_bytes": size, "note": "MSVC release .exe, symbols in the .pdb"}
     with tempfile.TemporaryDirectory() as scratch:
         stripped = Path(scratch) / "stripped"
-        subprocess.run(["strip", "-o", str(stripped), str(BINARY)], check=True, capture_output=True)
+        subprocess.run(["strip", "-o", str(stripped), str(binary)], check=True, capture_output=True)
         stripped_bytes = stripped.stat().st_size
     return {
-        "release_bytes": BINARY.stat().st_size,
+        "release_bytes": binary.stat().st_size,
         "stripped_bytes": stripped_bytes,
         "note": "release profile as built, then a stripped copy (what packaging ships); budget on the stripped copy",
     }
 
 
 def run_measure() -> int:
-    require_binary()
+    require_binary(BINARY, WORKER)
     platform_name = host_platform()
     started = time.perf_counter()
     with tempfile.TemporaryDirectory() as data:
         startup = measure_startup(STARTUP_RUNS, Path(data))
         memory = measure_idle_memory(MEMORY_RUNS, 6.0, Path(data))
-    binary = measure_binary()
+    binary = measure_binary(BINARY) | {"decode_worker": measure_binary(WORKER)}
     budgets = evaluate_budgets(startup, memory, binary, platform_name)
     samples = evaluate_samples(startup, memory)
     passed = report_checks("measure", samples + [item for item in budgets if item["gated"]])

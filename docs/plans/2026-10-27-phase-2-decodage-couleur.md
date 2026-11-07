@@ -1,6 +1,6 @@
 # Phase 2 : décodage et couleur HDR
 
-Date : 27 octobre 2026, à jour au 6 novembre 2026. P2.0 à P2.6 sont faits ; les critères 3 et 4 attendent R1, et D12 à D14 ta décision. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
+Date : 27 octobre 2026, à jour au 7 novembre 2026. P2.0 à P2.6 sont faits ; les critères 3 et 4 attendent R1, et D12 et D13 ta décision. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
 et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). L'ordre est « macOS d'abord ».
 
 ## 1. Objectif et sortie
@@ -665,16 +665,18 @@ vrai worker `release-v2-thin` pendant un décodage ; il compte la région partag
 
 **Poids (D14).** Binaires strippés, `release-v2-thin` :
 
-| Binaire           | Taille       | Sous 25 Mo ?        |
-| ----------------- | ------------ | ------------------- |
-| App `viewer-gpui` | 21 538 072 o | Oui, marge 13,8 %   |
-| `decode-worker`   | 8 379 032 o  | Oui                 |
-| Les deux          | 29 917 104 o | Non, 19,7 % de plus |
+| Binaire           | Taille       | Budget (D14) | Marge  |
+| ----------------- | ------------ | ------------ | ------ |
+| App `viewer-gpui` | 21 538 072 o | 25 Mo        | 13,8 % |
+| `decode-worker`   | 8 379 032 o  | 10 Mo        | 16,2 % |
+| Les deux          | 29 917 104 o | Aucun        | —      |
 
 Les codecs ne sont pas dans l'app : elle ne dépend pas de `media-decode`, et sa taille n'a pas bougé. Dans le worker,
 avant strip, sur 8,3 Mo : SVG et texte 1,6 Mo, JPEG XL 1,15 Mo, AVIF 1,05 Mo (dont libdav1d 0,9 Mo), bibliothèque
-standard 0,8 Mo, OpenEXR 0,4 Mo, JPEG 0,3 Mo. Le budget de 25 Mo date de la phase 1, avec un seul binaire. D14 doit dire
-ce qu'il couvre maintenant.
+standard 0,8 Mo, OpenEXR 0,4 Mo, JPEG 0,3 Mo. Le budget de 25 Mo date de la phase 1, avec un seul binaire. D14, décidée
+le 7 novembre 2026, le garde pour l'app et donne 10 Mo au worker. Les deux pèsent 19,7 % de plus que les 25 Mo d'origine :
+ce relevé brut est `artifacts/v2/phase2-2026-11-06/measures-p2-6.json`. `scripts/v2-gates.py measure` contrôle les deux
+budgets sur macOS, et échoue si le worker n'a pas été pesé.
 
 **Critère 2.** Aucun test n'en gardait la preuve, et la référence de P2.0 était perdue. `v1-preview-hashes` hache la
 sortie de `decode_preview`, à 4096 et 512 px, sur 135 fichiers : les fixtures, les mires, les sources du banc et tout le
@@ -718,7 +720,7 @@ P2.0 ──▶ P2.1 ──▶ P2.2 ──▶ P2.3 ──┐
 | D11 | Montée de `jxl-oxide`                        | P2.2                                                                                                                                                                        | **Décidée le 30 octobre 2026** : 0.12.6, la dernière publiée, avec `rayon` activé ([dossier](2026-10-28-d10-d11-mesures.md))                           |
 | D12 | Reprise du lot L2                            | P2.4                                                                                                                                                                        | Reprendre la conception de la partie crate, sans fusionner la branche Codex ; la branche reste parquée (D3)                                            |
 | D13 | Arête maximale et budget disque du cache f16 | P2.5                                                                                                                                                                        | 2048 px et 2 Gio par défaut, à mesurer sur le corpus                                                                                                   |
-| D14 | Budget de taille du binaire avec les codecs  | P2.6 fait : app 21,5 Mo, worker 8,4 Mo, 29,9 Mo à eux deux                                                                                                                  | **Ouverte, à décider.** Proposition : 25 Mo pour l'app, inchangés, et un budget séparé de 10 Mo pour le worker                                         |
+| D14 | Budget de taille du binaire avec les codecs  | P2.6 fait : app 21,5 Mo, worker 8,4 Mo, 29,9 Mo à eux deux                                                                                                                  | **Décidée le 7 novembre 2026 :** 25 Mo pour l'app, inchangés, et un budget séparé de 10 Mo pour le worker                                              |
 
 ## 7. Risques
 

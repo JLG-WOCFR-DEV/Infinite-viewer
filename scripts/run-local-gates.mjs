@@ -381,6 +381,8 @@ export function v2Steps(platform, benchmarkEnvironment) {
       V2_PRODUCT_PROFILE,
       '-p',
       'infinite-viewer-gpui',
+      '-p',
+      'infinite-viewer-decode-worker',
     ]),
     pythonStep('v2-measure', 'v2 startup, memory and size benchmark', ['scripts/v2-gates.py', 'measure'], {
       dependsOn: ['v2-build-release'],

@@ -357,6 +357,10 @@ for (const platform of ['darwin', 'linux', 'win32']) {
       step('v2-measure').env?.INFINITE_VIEWER_V2_PROFILE === productProfile,
     `the benchmark must measure the release-v2-thin product build it just made (${platform})`,
   );
+  assert(
+    step('v2-build-release').args?.includes('infinite-viewer-decode-worker'),
+    `the product build must include the decode worker the benchmark weighs (${platform})`,
+  );
 }
 
 const performancePlan = createLocalGatePlan({

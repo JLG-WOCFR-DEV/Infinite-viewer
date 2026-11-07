@@ -170,15 +170,23 @@ def series(values):
 
 startup = {"main_to_first_frame_ms": series([170.0] * 19 + [590.0])}
 memory = {"physical_footprint_mib": series([41.6] * 5)}
-assert all(item["ok"] for item in gates.evaluate_budgets(startup, memory, {"stripped_bytes": 19_261_536}))
+def weighing(app, worker=8_379_032):
+    return {"stripped_bytes": app, "decode_worker": {"stripped_bytes": worker}}
+
+
+assert all(item["ok"] for item in gates.evaluate_budgets(startup, memory, weighing(19_261_536)))
 slow = {"main_to_first_frame_ms": series([300.0] * 20)}
-assert [item["check"] for item in gates.evaluate_budgets(slow, memory, {"stripped_bytes": 1}) if not item["ok"]] == [
+assert [item["check"] for item in gates.evaluate_budgets(slow, memory, weighing(1)) if not item["ok"]] == [
     "first_frame_p50_ms"
 ]
-assert not gates.evaluate_budgets(startup, {"physical_footprint_mib": None}, {"stripped_bytes": 1})[2]["ok"], (
+assert not gates.evaluate_budgets(startup, {"physical_footprint_mib": None}, weighing(1))[2]["ok"], (
     "a missing footprint fails the budget"
 )
-assert gates.evaluate_budgets(startup, memory, {"stripped_bytes": 25_000_001})[3]["ok"] is False
+assert gates.evaluate_budgets(startup, memory, weighing(25_000_001))[3]["ok"] is False
+# D14: the app and the decode worker each have their budget, and a worker that was not weighed fails closed.
+assert gates.evaluate_budgets(startup, memory, weighing(1, 10_000_000))[4]["ok"] is True
+assert gates.evaluate_budgets(startup, memory, weighing(1, 10_000_001))[4]["ok"] is False
+assert gates.evaluate_budgets(startup, memory, {"stripped_bytes": 1})[4]["ok"] is False
 assert gates.percentile([1.0, 2.0, 3.0, 4.0], 50) == 2.5
 assert set(gates.machine_load()) == {"loadavg_1m", "cores", "busy"}
 assert gates.summary([], "ms", 0.0)["p50"] is None
@@ -225,9 +233,9 @@ assert failed_on(x11 | {"error": "native layer: x"}, "x11") == ["layer refused i
 assert failed_on(x11 | {"window": {"visible": False}}, "x11") == ["window visible"]
 
 # Budgets gate macOS only; launches and samples are gated everywhere.
-published_budgets = gates.evaluate_budgets(slow, memory, {"stripped_bytes": 1}, "windows")
-assert [item["gated"] for item in published_budgets] == [False] * 4 and published_budgets[0]["ok"] is False
-assert all(item["gated"] for item in gates.evaluate_budgets(startup, memory, {"stripped_bytes": 1}))
+published_budgets = gates.evaluate_budgets(slow, memory, weighing(1), "windows")
+assert [item["gated"] for item in published_budgets] == [False] * 5 and published_budgets[0]["ok"] is False
+assert all(item["gated"] for item in gates.evaluate_budgets(startup, memory, weighing(1)))
 startup_runs = {"runs": 20, **startup}
 memory_runs = {"runs": 5, **memory}
 assert all(item["ok"] for item in gates.evaluate_samples(startup_runs, memory_runs))

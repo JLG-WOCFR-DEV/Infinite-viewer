@@ -32,7 +32,8 @@ BINARY = ROOT / "target" / "release" / "v2-decode-conformance"
 PROFILE = "release-v2-thin"
 WORKER = ROOT / "target" / PROFILE / "infinite-viewer-decode-worker"
 APP = ROOT / "target" / PROFILE / "infinite-viewer-gpui"
-BINARY_BUDGET_BYTES = 25_000_000
+# Decision D14: each binary has its budget; v2-gates.py gates them, this report only states them.
+BINARY_BUDGET_BYTES = {"app": 25_000_000, "decodeWorker": 10_000_000}
 MAX_PIXELS = 250_000_000
 
 SRGB8 = "png8-srgb.png"
