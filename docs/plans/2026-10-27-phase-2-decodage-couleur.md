@@ -1,6 +1,6 @@
 # Phase 2 : décodage et couleur HDR
 
-Date : 27 octobre 2026, à jour au 7 novembre 2026. P2.0 à P2.6 sont faits ; les critères 3 et 4 attendent R1, et D12 et D13 ta décision. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
+Date : 27 octobre 2026, à jour au 7 novembre 2026. P2.0 à P2.6 sont faits ; les critères 3 et 4 attendent R1, et D12 et D13 ta décision. Le critère 7 est tenu. Il suit la [roadmap v2](2026-10-27-v2-roadmap.md)
 et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). L'ordre est « macOS d'abord ».
 
 ## 1. Objectif et sortie
@@ -684,14 +684,17 @@ corpus. Compilé à `7203cb0` puis à la tête, il donne 270 lignes identiques, 
 changé. La sortie de `decode_image_with_cancel` n'est pas couverte : ce chemin lit maintenant le JPEG 2000 qu'il
 refusait.
 
-**Critère 7, pas encore rempli.** Sont passés : formatage, Clippy v2 et V1, 46 suites de tests v2, `cargo test` du
+**Critère 7, tenu le 7 novembre 2026 à `052374f`.** Sont passés : formatage, Clippy v2 et V1, 46 suites de tests v2, `cargo test` du
 workspace hors app, licences, contrôles croisés Linux et Windows, et `npm run verify:local -- --profile fast`.
 
 - **Suite `fast` :** elle passe depuis le 7 novembre 2026. Ses contrôles avaient vieilli : `rust-structure` lisait mal
   le littéral `'"'`, `sqlite` attendait la migration 26 alors que le dépôt en a 28 depuis le 17 octobre, et deux
   manifestes TOML n'étaient pas formatés. Elle demande Python 3.11 ou plus avec `requirements-dev.txt`, et les
   `node_modules` de chaque workspace. Depuis un worktree, le `.venv` et ces dossiers viennent du dépôt principal.
-- **Reste ouvert :** `npm run quality:v2`, le profil vert, attend une machine au repos.
+- **Profil vert :** `npm run quality:v2` passe 10 étapes sur 10, en une seule exécution, avec une charge de 4 à 6 sur
+  10 cœurs. Premier rendu p50 163 ms et p95 221 ms, mémoire au repos 56,3 Mio, app 21 537 880 o, worker 8 379 288 o.
+  Redimensionnement : 236 images sur 236 dans la transaction. Les relevés sont sous
+  `artifacts/v2/phase2-2026-11-06/`.
 
 ## 4. Ordre et parallélisme
 
