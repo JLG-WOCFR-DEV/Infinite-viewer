@@ -685,12 +685,13 @@ changé. La sortie de `decode_image_with_cancel` n'est pas couverte : ce chemin 
 refusait.
 
 **Critère 7, pas encore rempli.** Sont passés : formatage, Clippy v2 et V1, 46 suites de tests v2, `cargo test` du
-workspace hors app, licences, contrôles croisés Linux et Windows. Restent ouverts :
+workspace hors app, licences, contrôles croisés Linux et Windows, et `npm run verify:local -- --profile fast`.
 
-- `npm run quality:v2` : le profil vert attend une machine au repos.
-- `npm run verify:local -- --profile fast` : il s'arrête à son premier groupe, sur des contrôles sans lien avec ce lot.
-  `rust-structure` bute sur `autotest.rs:488`, `sqlite` attend la migration 26 alors que le dépôt en a 28 depuis le
-  17 octobre, et `PIL` et `jsonschema` ne sont pas installés.
+- **Suite `fast` :** elle passe depuis le 7 novembre 2026. Ses contrôles avaient vieilli : `rust-structure` lisait mal
+  le littéral `'"'`, `sqlite` attendait la migration 26 alors que le dépôt en a 28 depuis le 17 octobre, et deux
+  manifestes TOML n'étaient pas formatés. Elle demande Python 3.11 ou plus avec `requirements-dev.txt`, et les
+  `node_modules` de chaque workspace. Depuis un worktree, le `.venv` et ces dossiers viennent du dépôt principal.
+- **Reste ouvert :** `npm run quality:v2`, le profil vert, attend une machine au repos.
 
 ## 4. Ordre et parallélisme
 

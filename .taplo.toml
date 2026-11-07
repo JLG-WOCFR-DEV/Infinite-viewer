@@ -1,5 +1,12 @@
 include = [ "**/*.toml" ]
-exclude = [ "target/**", "**/target/**", "node_modules/**", "artifacts/**", ".cache/**" ]
+exclude = [
+  "target/**",
+  "**/target/**",
+  "node_modules/**",
+  "artifacts/**",
+  ".cache/**",
+  "third_party/gpui-pre-apple/**", # Vendored crate: its generated manifest stays as published.
+]
 
 [formatting]
 align_entries = false

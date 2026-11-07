@@ -10,6 +10,7 @@ const checks = [
   ['workspace-manifests', 'python3', ['scripts/validate-workspace-manifests.py']],
   ['typescript-syntax', 'node', ['scripts/validate-typescript-syntax.mjs']],
   ['rust-structure', 'python3', ['scripts/validate-rust-structure.py']],
+  ['rust-structure-regression', 'python3', ['scripts/test-rust-structure.py']],
   ['sqlite', 'python3', ['scripts/validate-sqlite.py']],
   ['media', 'python3', ['scripts/validate-media-fixtures.py']],
   ['media-validator-regression', 'python3', ['scripts/test-media-fixtures.py']],

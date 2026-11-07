@@ -400,6 +400,32 @@ def assert_v26_structure(connection: sqlite3.Connection) -> None:
     }
 
 
+def assert_v28_structure(connection: sqlite3.Connection) -> None:
+    # Migration 27 only marks a format boundary and changes no table.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(viewer_session)")}
+    assert columns == {
+        "singleton",
+        "format",
+        "generation",
+        "destination",
+        "request_hash",
+        "committed_revision",
+        "checksum",
+    }
+    strict = {row[1] for row in connection.execute("PRAGMA table_list") if row[5] == 1}
+    assert {"viewer_session", "viewer_session_clock"} <= strict
+    # No row is the legacy state, and the clock starts at generation 0.
+    assert connection.execute("SELECT COUNT(*) FROM viewer_session").fetchone() == (0,)
+    assert connection.execute("SELECT singleton, generation FROM viewer_session_clock").fetchall() == [(1, 0)]
+    assert not list(connection.execute("PRAGMA foreign_key_list(viewer_session)"))
+    try:
+        connection.execute("INSERT INTO viewer_session_clock VALUES(2, 0)")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("viewer_session_clock must stay a singleton")
+
+
 def assert_v16_structure(connection: sqlite3.Connection) -> None:
     root_columns = {row[1]: row for row in connection.execute("PRAGMA table_info(roots)")}
     scan_columns = {row[1]: row for row in connection.execute("PRAGMA table_info(active_root_scans)")}
@@ -623,7 +649,7 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 26, latest_version
+    assert latest_version == 28, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
     assert_v11_structure(connection)
@@ -637,6 +663,7 @@ def main() -> None:
     assert_v23_structure(connection)
     assert_v25_structure(connection)
     assert_v26_structure(connection)
+    assert_v28_structure(connection)
     for name in ["board_spatial_documents", "board_spatial_entries", "board_spatial_index"]:
         assert connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() == (1,)
     assert connection.execute("SELECT rtreecheck('board_spatial_index')").fetchone() == ("ok",)
@@ -880,7 +907,7 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 26, latest_version
+    assert latest_version == 28, latest_version
     operation_id = uuid.uuid4().bytes
     connection.execute(
         """INSERT INTO rename_operations(

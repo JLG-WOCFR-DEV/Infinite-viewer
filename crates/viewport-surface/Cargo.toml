@@ -74,7 +74,13 @@ objc2-core-graphics = { version = "0.3.2", optional = true, features = [
   "CGEventTypes",
   "CGRemoteOperation",
 ] }
-objc2-foundation = { version = "0.3.2", features = [ "NSArray", "NSGeometry", "NSString", "NSThread", "NSValue" ] }
+objc2-foundation = { version = "0.3.2", features = [
+  "NSArray",
+  "NSGeometry",
+  "NSString",
+  "NSThread",
+  "NSValue",
+] }
 objc2-quartz-core = { version = "0.3.2", features = [
   "CALayer",
   "CAMetalLayer",

@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST_ROOTS = (ROOT / "apps", ROOT / "crates")
 PAIRS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = set(PAIRS.values())
+# One character or escape between quotes. A lifetime or a label has no closing quote, so it does not match.
+CHAR_LITERAL = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])'")
 
 
 class StructureError(RuntimeError):
@@ -231,6 +233,11 @@ def scan(path: Path) -> None:
                 raw_hashes = len(match.group(1))
                 state = "raw-string"
                 i += len(match.group(0))
+                continue
+        if char == "'":
+            literal = CHAR_LITERAL.match(source, i)
+            if literal:
+                i = literal.end()
                 continue
 
         if char in PAIRS:
