@@ -65,6 +65,41 @@ Les tailles sont des estimations en jours d'agent.
 - **Fait quand.** Un test d'intégration avec le vrai worker décode une fixture. Le worker tué en plein décodage
   donne une erreur, et le décodage suivant réussit. Aucun type de pixels n'apparaît dans `shell.rs`. L'alias
   `cargo v2-build` construit aussi le worker.
+- **État au 10 novembre 2026 : fait**, commit `f69971c`.
+  - `apps/viewer-gpui/src/image_service.rs` garde le client du worker et les pixels du dernier décodage. Le
+    worker démarre à la première demande, jamais au lancement, et chaque demande passe par
+    `cx.background_executor()`.
+  - Si le worker est mort, la demande suivante le relance une fois. Un lancement raté rend
+    `ViewerError::WorkerUnavailable`. La demande pendant laquelle il meurt rend `ViewerError::WorkerDied` et n'est
+    pas rejouée, car le fichier peut être ce qui l'a tué. Les autres échecs ont leur variante : `Undecodable`,
+    `DecodeTimedOut` et `ImageTransport`.
+  - Le chrome reçoit `ImageState` : nom du fichier, dimensions, codec, profondeur, puis « en cours », « prêt » ou
+    l'erreur. Un test lit `shell.rs` et y refuse `DecodedImage`, `decoded_image`, `media_transport` et les types
+    voisins. Chaque demande porte un ticket : seule la dernière garde ses pixels et atteint la barre d'état.
+  - `--decode <fichier>` est la commande de diagnostic, sans raccourci. La barre d'état montre l'état dans un
+    `Label` nommé par son texte (`status-image`).
+  - Six tests d'intégration lancent le vrai binaire du worker, que `cargo v2-test` construit avec ses points
+    d'arrêt. La fixture AVIF 256 × 48 en 10 bits du dépôt est décodée. Un worker tué à mi-écriture donne
+    `WorkerDied`, et la demande suivante réussit sur un worker relancé. Un test sans fenêtre suit le décodage de
+    « en cours » à « prêt ». Huit passages de suite sont verts.
+  - L'instantané AX gagne une ligne, le `Label` de l'image, car son test pose maintenant un état décodé. Le
+    parcours de focus macOS et le dump `NSAccessibility` ne devraient pas changer : le nouvel élément n'est pas
+    focusable, et sans `--decode` la barre d'état est inchangée. Ils n'ont pas été régénérés, car ils viennent de
+    `npm run quality:v2`.
+  - Passent : `cargo fmt`, `cargo v2-clippy`, le Clippy du V1, `cargo v2-test`, les deux
+    `scripts/v2-cross-clippy.sh`, `npm run format:check` et la suite `fast` (7 groupes sur 7, arbre propre).
+    `cargo v2-build` produit les deux binaires côte à côte.
+  - Reste ouvert :
+    - Le temps de premier rendu, la mémoire au repos et la taille du binaire `release-v2-thin` ne sont pas
+      remesurés. Le worker ne démarre pas avant une demande, mais l'app lie maintenant `media-transport` et
+      `decoded-image`. Le binaire `release` simple (ni LTO thin, ni strip) fait 30,47 Mo, contre 30,37 Mo pour un
+      build du 7 novembre à un autre commit. Ce n'est qu'une indication, pas une mesure du budget. Le prochain
+      `npm run quality:v2` tranchera.
+    - Le parcours de focus et le dump AX macOS sont à confirmer par ce même passage.
+    - Une demande bloque un fil du pool de GPUI pendant le décodage, jusqu'à 2 minutes pour 100 MP. A5 et son
+      décodage d'avance pourront demander un fil dédié.
+    - Le fichier de session (`decode-worker.session`, dans le dossier de données) n'a pas de test avec deux
+      crashs simultanés de l'app et du worker. Le transport le couvre déjà de son côté.
 
 #### A2. Brancher le cache d'aperçus — 1 j
 
