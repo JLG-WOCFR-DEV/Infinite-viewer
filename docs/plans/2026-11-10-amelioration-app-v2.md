@@ -255,6 +255,53 @@ Les tailles sont des estimations en jours d'agent.
   un nom accessible. La photo suivante est décodée d'avance, dans la limite du budget de B1.
 - **Fait quand.** Tests sans fenêtre du parcours et de l'état d'erreur. Instantané AX et parcours de focus mis à
   jour, chaque différence expliquée. Le temps d'ouverture d'un JPEG de 24 MP est mesuré (sortie 5).
+- **État au 10 novembre 2026 : fait en partie**, commit `33d0e4a`. Deux points du lot ne sont pas faits : le
+  décodage d'avance et « Ouvrir avec » du Finder.
+  - **Ouvrir.** ⌘O ouvre le panneau système, pour un fichier ou un dossier. Un fichier ou un dossier déposé sur
+    la fenêtre s'ouvre. Le dernier argument de la ligne de commande aussi ; `--decode` reste accepté. Un dossier
+    s'ouvre sur sa première image.
+  - **Parcourir.** La photo s'affiche tout de suite ; son dossier est listé ensuite, hors du fil de
+    l'interface. ← et → vont à la précédente et à la suivante, et s'arrêtent aux deux bouts. Un déplacement
+    demandé avant la fin du listage est appliqué à son arrivée. La barre d'état donne la place : « 3 / 57 ».
+  - **Le parcours réutilise `viewer-session`,** le crate de session du V1, sans le modifier : listage du dossier,
+    ordre, navigation. Les fichiers cachés, les dossiers et ce qui n'est pas une image candidate sont écartés ;
+    un fichier ouvert exprès est gardé quel que soit son nom.
+  - **Écart avec « triées comme le Finder ».** L'ordre est la politique versionnée du V1 : les nombres sont
+    comparés comme des nombres (`IMG_2` avant `IMG_10`), mais le texte octet par octet, donc les majuscules
+    passent avant les minuscules. Le Finder ignore la casse. Voir D21.
+  - **Écart avec « extensions prises dans la liste de `media-decode` ».** Cette liste n'existe pas : `media-decode`
+    reconnaît les formats par leur contenu. Les extensions sont celles de `viewer-session`, sans codec lié.
+  - **Titre et accessibilité.** Le titre de la fenêtre porte le nom du fichier. Le viewport s'appelle « Photo :
+    nom » pour les technologies d'assistance, ou « Photo illisible : nom ».
+  - **Erreurs.** Un fichier illisible, un dossier sans image ou un dossier illisible le disent à la place de la
+    photo, dans un libellé nommé. Le dossier reste parcourable depuis un fichier illisible.
+  - **Tests.** 6 tests du parcours, 6 tests du shell sans fenêtre avec le vrai worker : place dans le dossier,
+    suivante et précédente au clavier, fichier illisible, panneau d'ouverture et son annulation, dossier vide,
+    déplacement demandé avant le listage.
+  - **Instantanés.** L'instantané AX sans fenêtre change d'une ligne : le viewport s'appelle « Photo :
+    Plage.avif » quand il montre une photo. L'instantané macOS (27 nœuds) et le parcours de focus (18 étapes) de
+    la vraie app sont rejoués et n'ont aucun écart ; les deux autotests passent.
+  - **Temps d'ouverture (sortie 5), premier rapport sans budget.** `scripts/v2-gates.py measure-open` ouvre dix
+    fois le JPEG généré de 24 MP du banc. De la commande aux premiers pixels sur le GPU, build `release` :
+
+    | Cas                             | p50    | p95    | p99    | Maximum |
+    | ------------------------------- | ------ | ------ | ------ | ------- |
+    | Décodage à chaque ouverture     | 334 ms | 356 ms | 362 ms | 363 ms  |
+    | Aperçu en cache, montré d'abord | 49 ms  | 52 ms  | 54 ms  | 54 ms   |
+
+    Le rapport est `artifacts/v2/local-gates/open-time-macos.json`. La présentation qui suit et l'écran n'y sont
+    pas. La machine était chargée.
+
+  - **Non fait.**
+    - **Décodage d'avance de la photo suivante.** Il dépend du budget mémoire de B1, qui n'existe pas, et le
+      service d'images ne garde que la dernière demande. `viewer-session` sait déjà quelles photos précharger.
+    - **« Ouvrir avec » du Finder.** Il faut un bundle qui déclare ses types de documents : c'est du packaging
+      (phase 7). Le binaire de développement n'en a pas.
+  - Reste ouvert :
+    - Un dépôt de plusieurs fichiers n'ouvre que le premier.
+    - Le panneau d'ouverture ne filtre pas les types de fichiers.
+    - Pendant le listage d'un très gros dossier, la place n'est pas encore affichée ; ce temps n'est pas mesuré.
+    - Le profil vert complet n'a pas été rejoué depuis A1.
 
 #### A6. Parcourir une source du catalogue — 1 j
 
@@ -396,15 +443,16 @@ C4 et E : après A6, avant la phase 5
 
 ## 6. Décisions attendues
 
-| #   | Décision                                           | Proposition                                                                                                  |
-| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes       |
-| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                        |
-| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                            |
-| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                              |
-| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil |
-| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                      |
-| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                               |
+| #   | Décision                                           | Proposition                                                                                                                       |
+| --- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                            |
+| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                             |
+| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                                                 |
+| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                   |
+| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                      |
+| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                           |
+| D21 | Ordre des photos d'un dossier                      | Garder la politique du V1 tant que le V1 existe ; ignorer la casse comme le Finder demande une politique v2 dans `viewer-session` |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                    |
 
 ## 7. Risques
 
