@@ -48,6 +48,12 @@ mod actions {
             CloseOverlay,
             /// Shows where the diagnostic log is and the catalogue state.
             ShowDiagnostics,
+            /// Asks for an image or a folder to open.
+            OpenImage,
+            /// Shows the next photo of the folder.
+            NextPhoto,
+            /// Shows the previous photo of the folder.
+            PreviousPhoto,
             /// Enlarges the photo by one step.
             ZoomIn,
             /// Reduces the photo by one step.
@@ -588,6 +594,9 @@ fn binding(help_id: &str, keystroke: &str, context: Option<&str>) -> Option<KeyB
         "diagnostics" => KeyBinding::new(keystroke, ShowDiagnostics, context),
         "sidebar" | "calibration-sidebar" => KeyBinding::new(keystroke, ToggleSidebar, context),
         "theme" => KeyBinding::new(keystroke, ToggleTheme, context),
+        "open-image" => KeyBinding::new(keystroke, OpenImage, context),
+        "next" => KeyBinding::new(keystroke, NextPhoto, context),
+        "previous" => KeyBinding::new(keystroke, PreviousPhoto, context),
         "zoom-in" => KeyBinding::new(keystroke, ZoomIn, context),
         "zoom-out" => KeyBinding::new(keystroke, ZoomOut, context),
         "fit" => KeyBinding::new(keystroke, FitPhoto, context),

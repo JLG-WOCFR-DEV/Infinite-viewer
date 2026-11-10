@@ -36,6 +36,9 @@ thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit" }
+# The V1's pure session crate: folder listing, natural order and navigation (lot A5).
+native-path-key = { package = "infinite-viewer-native-path-key", path = "../../crates/native-path-key" }
+viewer-session = { package = "infinite-viewer-viewer-session", path = "../../crates/viewer-session" }
 viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../../crates/viewport-engine" }
 viewport-renderer = { package = "infinite-viewer-viewport-renderer", path = "../../crates/viewport-renderer" }
 # `transactional-host`: the workspace patches GPUI's renderer for D5 (third_party/gpui-pre-apple).

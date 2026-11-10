@@ -8,6 +8,7 @@ use std::error::Error as StdError;
 use catalog_store::CatalogError;
 use media_transport::TransportError;
 use thiserror::Error;
+use viewer_session::EnumerateError;
 
 /// A failure the preview reports to the person using it.
 #[derive(Debug, Error)]
@@ -42,6 +43,12 @@ pub enum ViewerError {
     /// The worker answered, but its image could not be received (a region check failed, or no slot came free).
     #[error("the decoded image cannot be received")]
     ImageTransport(#[source] TransportError),
+    /// A folder was opened and none of its files is an image candidate.
+    #[error("the opened folder holds no image candidate")]
+    NoPhotoInFolder,
+    /// A folder was opened and could not be listed.
+    #[error("the opened folder cannot be listed")]
+    FolderUnreadable(#[source] EnumerateError),
 }
 
 impl ViewerError {
@@ -109,6 +116,10 @@ impl ViewerError {
             Self::DecodeTimedOut(_) => "Le décodage a pris trop de temps et a été abandonné.",
             Self::ImageTransport(_) => {
                 "L’image décodée n’a pas pu être reçue. Le journal de diagnostic donne le détail."
+            }
+            Self::NoPhotoInFolder => "Ce dossier ne contient aucune image.",
+            Self::FolderUnreadable(_) => {
+                "Ce dossier ne peut pas être lu. Le journal de diagnostic donne le détail."
             }
         }
     }

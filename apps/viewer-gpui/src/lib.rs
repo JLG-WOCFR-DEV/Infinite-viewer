@@ -13,6 +13,7 @@ pub mod image_service;
 pub mod keymap;
 pub mod logging;
 pub mod menus;
+pub mod photo_session;
 pub mod shell;
 pub mod viewport_host;
 

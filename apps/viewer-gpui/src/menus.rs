@@ -7,9 +7,9 @@ use ui_kit::{App, Menu, MenuItem};
 
 use crate::identity::APP_NAME;
 use crate::keymap::{
-    About, ActualSize, FitPhoto, FocusSearch, OpenPalette, Quit, ReadBack, ShowDiagnostics, ShowShortcutHelp,
-    ToggleAnimation, ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme, ZoomIn,
-    ZoomOut,
+    About, ActualSize, FitPhoto, FocusSearch, NextPhoto, OpenImage, OpenPalette, PreviousPhoto, Quit,
+    ReadBack, ShowDiagnostics, ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFullscreen,
+    TogglePopover, ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
 };
 
 /// The menus, top level first.
@@ -21,7 +21,11 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quitter Infinite Viewer Preview", Quit),
         ]),
-        Menu::new("Fichier").items([MenuItem::action("Journal de diagnostic", ShowDiagnostics)]),
+        Menu::new("Fichier").items([
+            MenuItem::action("Ouvrir une image…", OpenImage),
+            MenuItem::separator(),
+            MenuItem::action("Journal de diagnostic", ShowDiagnostics),
+        ]),
         Menu::new("Présentation").items([
             MenuItem::action("Barre latérale", ToggleSidebar),
             MenuItem::action("Basculer clair / sombre", ToggleTheme),
@@ -38,6 +42,9 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Mire : relecture de la frame", ReadBack),
         ]),
         Menu::new("Aller").items([
+            MenuItem::action("Image suivante", NextPhoto),
+            MenuItem::action("Image précédente", PreviousPhoto),
+            MenuItem::separator(),
             MenuItem::action("Filtrer les sources", FocusSearch),
             MenuItem::action("Palette de commandes", OpenPalette),
         ]),

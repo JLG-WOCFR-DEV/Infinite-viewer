@@ -4,7 +4,7 @@ TextInput "Filtrer les sources"
 Button "Commandes"
 Button "Thème sombre" checked=false
 Navigation "Sources"
-Image "Viewport : mire de calibration HDR"
+Image "Photo : Plage.avif"
 Grid "Sources"
 Row
 ColumnHeader "Source"

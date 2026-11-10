@@ -24,6 +24,8 @@ fn every_variant() -> Vec<ViewerError> {
         ViewerError::Undecodable(TransportError::Decode("bad header".to_owned())),
         ViewerError::DecodeTimedOut(TransportError::LeaseExpired),
         ViewerError::ImageTransport(TransportError::Corrupted),
+        ViewerError::NoPhotoInFolder,
+        ViewerError::FolderUnreadable(viewer_session::EnumerateError::NotAFile),
     ]
 }
 

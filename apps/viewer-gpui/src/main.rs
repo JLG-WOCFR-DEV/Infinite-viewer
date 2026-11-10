@@ -9,6 +9,83 @@ use infinite_viewer_gpui::shell::{self, ShellOptions};
 use infinite_viewer_gpui::{catalog, logging};
 use ui_kit::theme;
 
+/// Options that take a value, which is therefore not a path to open.
+const VALUE_OPTIONS: [&str; 6] = [
+    "--theme",
+    "--dump-ax",
+    "--dump-ax-focus",
+    "--decode",
+    "--measure-open",
+    "--runs",
+];
+
+fn value_of<'a>(arguments: &'a [String], option: &str) -> Option<&'a String> {
+    arguments
+        .iter()
+        .position(|argument| argument == option)
+        .and_then(|index| arguments.get(index + 1))
+}
+
+/// The last argument, when it is a path: not an option, and not the value of the option before it.
+fn positional(arguments: &[String]) -> Option<&String> {
+    let last = arguments.last().filter(|argument| !argument.starts_with("--"))?;
+    let before = arguments
+        .len()
+        .checked_sub(2)
+        .and_then(|index| arguments.get(index));
+    (!before.is_some_and(|option| VALUE_OPTIONS.contains(&option.as_str()))).then_some(last)
+}
+
+/// Opens `path` `runs` times, one after the other, then prints the time from each opening to its first pixels on
+/// the GPU and quits. A failed opening ends the measure and is said in the output.
+fn measure_openings(
+    cx: &ui_kit::App,
+    shell: ui_kit::Entity<infinite_viewer_gpui::shell::Shell>,
+    path: std::path::PathBuf,
+    runs: usize,
+) {
+    use infinite_viewer_gpui::image_service::ImageState;
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        let pause = |milliseconds| executor.timer(std::time::Duration::from_millis(milliseconds));
+        // The first paint creates the layer, which the measure needs.
+        pause(1500).await;
+        let mut failure = None;
+        for run in 0..runs {
+            let path = path.clone();
+            shell.update(cx, |shell, cx| shell.open_path(path, cx));
+            loop {
+                pause(2).await;
+                let (measured, failed) = shell.read_with(cx, |shell, _| {
+                    (
+                        shell.open_timings().len() > run,
+                        matches!(shell.image(), ImageState::Failed { .. }),
+                    )
+                });
+                if measured {
+                    break;
+                }
+                if failed {
+                    failure = Some("the file could not be opened");
+                    break;
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+            // Let the full image and its preview's write finish before the next opening.
+            pause(400).await;
+        }
+        let timings = shell.read_with(cx, |shell, _| shell.open_timings().to_vec());
+        println!(
+            "{}",
+            serde_json::json!({ "open_to_first_pixels_ms": timings, "error": failure })
+        );
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 fn main() {
     let started = Instant::now();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -38,13 +115,22 @@ fn main() {
         .position(|argument| argument == "--dump-ax-focus")
         .and_then(|index| arguments.get(index + 1))
         .map(std::path::PathBuf::from);
-    // `--decode <file>`: decode one file in the worker and show its state in the status bar (lot A1 diagnostic,
-    // until the viewport shows images). It has no key binding.
-    let decode = arguments
+    // A file or a folder to open: the last argument when it is not an option nor an option's value, or
+    // `--decode <file>`, the spelling of lot A1.
+    let open = arguments
         .iter()
         .position(|argument| argument == "--decode")
         .and_then(|index| arguments.get(index + 1))
+        .or_else(|| positional(&arguments))
         .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.into()));
+    // `--measure-open <file> [--runs N]`: open the file N times, print the time from each opening to its first
+    // pixels on the GPU as JSON, then quit. `--no-preview-cache` measures the decode every time.
+    let measure_open = value_of(&arguments, "--measure-open")
+        .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.into()));
+    let runs = value_of(&arguments, "--runs")
+        .and_then(|runs| runs.parse::<usize>().ok())
+        .unwrap_or(10);
+    let preview_cache = !arguments.iter().any(|argument| argument == "--no-preview-cache");
     let paths = Paths::resolve(|name| std::env::var_os(name));
     let log_problem = logging::init(paths.as_ref().ok().map(|paths| paths.logs.as_path()));
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting {APP_NAME}");
@@ -70,7 +156,7 @@ fn main() {
             .map(|paths| paths.data.join("decode-worker.session"));
         // Nor does the preview cache open here: its directory is read on the first request.
         let images = ImageService::beside_executable(session_file);
-        let images = match paths.as_ref() {
+        let images = match paths.as_ref().filter(|_| preview_cache) {
             Some(paths) => images.with_previews(PreviewOptions::at(&paths.previews)),
             None => images,
         };
@@ -83,8 +169,11 @@ fn main() {
         let Some((window, shell)) = shell::open(cx, options) else {
             return;
         };
-        if let Some(path) = decode.clone() {
-            shell.update(cx, |shell, cx| shell.open_image(path, cx));
+        if let Some(path) = open.clone() {
+            shell.update(cx, |shell, cx| shell.open_path(path, cx));
+        }
+        if let Some(path) = measure_open.clone() {
+            measure_openings(cx, shell.clone(), path, runs);
         }
         if measure_startup {
             let _ = window.update(cx, |_, window, _| {

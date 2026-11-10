@@ -4,9 +4,9 @@ use ui_kit::{Action, PaletteEntry};
 
 use crate::identity::APP_NAME;
 use crate::keymap::{
-    self, About, ActualSize, FitPhoto, FocusSearch, OpenPalette, Quit, ReadBack, ShowDiagnostics,
-    ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFit, ToggleFullscreen, TogglePopover,
-    ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
+    self, About, ActualSize, FitPhoto, FocusSearch, NextPhoto, OpenImage, OpenPalette, PreviousPhoto, Quit,
+    ReadBack, ShowDiagnostics, ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFit,
+    ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
 };
 
 /// One command.
@@ -20,6 +20,24 @@ pub struct Command {
 
 /// The commands, in palette order.
 pub const COMMANDS: &[Command] = &[
+    Command {
+        shortcut_id: Some("open-image"),
+        label: "Ouvrir une image…",
+        keywords: "open fichier dossier file folder",
+        action: || Box::new(OpenImage),
+    },
+    Command {
+        shortcut_id: Some("next"),
+        label: "Image suivante",
+        keywords: "next suivant dossier",
+        action: || Box::new(NextPhoto),
+    },
+    Command {
+        shortcut_id: Some("previous"),
+        label: "Image précédente",
+        keywords: "previous précédent dossier",
+        action: || Box::new(PreviousPhoto),
+    },
     Command {
         shortcut_id: Some("find"),
         label: "Filtrer les sources",

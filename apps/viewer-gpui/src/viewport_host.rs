@@ -372,6 +372,16 @@ impl ViewportHost {
         self.shown.is_some()
     }
 
+    /// The request whose pixels are on the GPU: its preview or its full image.
+    #[must_use]
+    pub fn shown_request(&self) -> Option<Ticket> {
+        let shown = self.shown.as_ref()?;
+        self.viewed
+            .as_ref()
+            .filter(|(_, image)| Arc::ptr_eq(image, &shown.image))
+            .map(|(request, _)| *request)
+    }
+
     /// Says that the image is shown reduced, for the status bar: `affichée à 8 000 × 5 333 px`. `None` when the
     /// image is shown whole or nothing is shown.
     #[must_use]

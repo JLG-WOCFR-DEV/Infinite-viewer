@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use ui_kit::TestSupportExt as _;
@@ -37,8 +37,10 @@ use crate::keymap::{
     ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar,
     ToggleTheme, VIEWER_CONTEXT, WriteReport,
 };
-use crate::keymap::{ActualSize, FitPhoto, ToggleFit, ZoomIn, ZoomOut};
+use crate::keymap::{ActualSize, FitPhoto, NextPhoto, OpenImage, PreviousPhoto, ToggleFit, ZoomIn, ZoomOut};
+use crate::photo_session::PhotoSession;
 use crate::viewport_host::{Fallback, ViewportHost};
+use viewer_session::NavigateCommand;
 use viewport_engine::{PHOTO_ZOOM_STEP_LOG2, PhotoViewCommand};
 
 pub const SIDEBAR_WIDTH: f32 = 240.0;
@@ -224,6 +226,16 @@ pub struct Shell {
     startup_problem: Option<ViewerError>,
     images: ImageService,
     image: ImageState,
+    /// The opened photo and its folder's photos (lot A5).
+    photos: Option<PhotoSession>,
+    /// Counts the openings, so that a folder listed late never replaces a later opening.
+    openings: u64,
+    /// The request being opened and when it was asked, until its first pixels are on the GPU.
+    opening: Option<(image_service::Ticket, Instant)>,
+    /// Milliseconds from each opening to its first pixels on the GPU, preview or full image.
+    open_timings: Vec<f64>,
+    /// The window title as last set, so that it is set only when it changes.
+    title: SharedString,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -330,6 +342,11 @@ impl Shell {
             startup_problem: options.startup_problem,
             images,
             image: ImageState::Idle,
+            photos: None,
+            openings: 0,
+            opening: None,
+            open_timings: Vec::new(),
+            title: SharedString::from(APP_NAME),
             _subscriptions: subscriptions,
         }
     }
@@ -378,6 +395,7 @@ impl Shell {
     /// looked up beside the decode and shown until the full image arrives (lot A2).
     pub fn open_image(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         let ticket = self.images.begin();
+        self.opening = Some((ticket, Instant::now()));
         let file_name = image_service::file_name(&path);
         self.image = ImageState::Decoding {
             file_name: file_name.clone(),
@@ -453,11 +471,198 @@ impl Shell {
             let frame = prepare.await;
             let _ = this.update(cx, |this, cx| {
                 if this.host.accept(frame) {
+                    this.note_first_pixels();
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// Records the time from the opening to its first pixels on the GPU, once per opening: the cached preview
+    /// when there is one, the full image otherwise.
+    fn note_first_pixels(&mut self) {
+        let Some((request, started)) = self.opening else {
+            return;
+        };
+        if self.host.shown_request() != Some(request) {
+            return;
+        }
+        self.opening = None;
+        let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
+        tracing::info!(target: "images", milliseconds, "first pixels on the GPU");
+        self.open_timings.push(milliseconds);
+    }
+
+    /// Milliseconds from each opening to its first pixels on the GPU, in the order they were opened.
+    #[must_use]
+    pub fn open_timings(&self) -> &[f64] {
+        &self.open_timings
+    }
+
+    /// Opens a photo and, behind it, its folder (lot A5): the photo is decoded at once, and its folder is listed
+    /// off the UI thread so that previous and next know where to go. A folder opens on its first photo.
+    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.openings += 1;
+        let opening = self.openings;
+        if path.is_dir() {
+            self.open_folder(path, opening, cx);
+            return;
+        }
+        self.photos = PhotoSession::open(&path);
+        self.open_image(path.clone(), cx);
+        if self.photos.is_none() {
+            return;
+        }
+        let listing = cx
+            .background_executor()
+            .spawn(async move { PhotoSession::list(&path) });
+        cx.spawn(async move |this, cx| {
+            let listing = listing.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.openings != opening {
+                    return;
+                }
+                let moved = match (listing, this.photos.as_mut()) {
+                    (Ok(listing), Some(photos)) => photos.apply_listing(listing),
+                    (Err(error), _) => {
+                        tracing::warn!(target: "images", %error, "the folder cannot be listed");
+                        None
+                    }
+                    (Ok(_), None) => None,
+                };
+                // Previous or next was asked before the folder was known.
+                if let Some(next) = moved {
+                    this.open_image(next, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_folder(&mut self, folder: PathBuf, opening: u64, cx: &mut Context<'_, Self>) {
+        self.photos = None;
+        let file_name = image_service::file_name(&folder);
+        self.set_image(
+            ImageState::Decoding {
+                file_name: file_name.clone(),
+            },
+            cx,
+        );
+        let first = cx
+            .background_executor()
+            .spawn(async move { PhotoSession::first_in_folder(&folder) });
+        cx.spawn(async move |this, cx| {
+            let first = first.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.openings != opening {
+                    return;
+                }
+                let error = match first {
+                    Ok(Some(photo)) => {
+                        this.open_path(photo, cx);
+                        return;
+                    }
+                    Ok(None) => ViewerError::NoPhotoInFolder,
+                    Err(error) => ViewerError::FolderUnreadable(error),
+                };
+                let causes = crate::error::causes(&error);
+                tracing::warn!(target: "images", %error, %causes, "the folder cannot be opened");
+                // Nothing of this opening will reach the screen: supersede what the service holds.
+                let _ = this.images.begin();
+                this.set_image(ImageState::Failed { file_name, error }, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Goes to another photo of the opened one's folder. At an end of the folder, nothing happens.
+    pub fn go(&mut self, command: NavigateCommand, cx: &mut Context<'_, Self>) {
+        let next = self.photos.as_mut().and_then(|photos| photos.navigate(command));
+        if let Some(path) = next {
+            self.open_image(path, cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks for an image or a folder with the system's panel, and opens the answer.
+    pub fn prompt_open(cx: &Context<'_, Self>) {
+        let chosen = cx.prompt_for_paths(ui_kit::gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Ouvrir".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = this.update(cx, |this, cx| this.open_path(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Where the shown photo stands in its folder: `3 / 57`. `None` until the folder is listed.
+    #[must_use]
+    pub fn position_label(&self) -> Option<String> {
+        self.photos
+            .as_ref()
+            .and_then(PhotoSession::position)
+            .map(crate::photo_session::Position::label)
+    }
+
+    /// What assistive technology calls the viewport: the photo it shows, or why it shows none.
+    fn viewport_label(&self, unavailable: bool) -> SharedString {
+        match &self.image {
+            _ if unavailable => SharedString::from("Viewport : couche HDR indisponible"),
+            ImageState::Preview(info) | ImageState::Ready(info) => {
+                SharedString::from(format!("Photo : {}", info.file_name))
+            }
+            ImageState::Failed { file_name, .. } => {
+                SharedString::from(format!("Photo illisible : {file_name}"))
+            }
+            ImageState::Idle | ImageState::Decoding { .. } => {
+                SharedString::from("Viewport : mire de calibration HDR")
+            }
+        }
+    }
+
+    /// The window title: the photo's name before the app's.
+    fn window_title(&self) -> SharedString {
+        let name = match &self.image {
+            ImageState::Idle => return SharedString::from(APP_NAME),
+            ImageState::Decoding { file_name } | ImageState::Failed { file_name, .. } => file_name,
+            ImageState::Preview(info) | ImageState::Ready(info) => &info.file_name,
+        };
+        SharedString::from(format!("{name} — {APP_NAME}"))
+    }
+
+    fn on_open_image(&mut self, _: &OpenImage, _: &mut Window, cx: &mut Context<'_, Self>) {
+        Self::prompt_open(cx);
+        self.ran("Ouvrir", cx);
+    }
+
+    fn on_next_photo(&mut self, _: &NextPhoto, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.go(NavigateCommand::Next, cx);
+    }
+
+    fn on_previous_photo(&mut self, _: &PreviousPhoto, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.go(NavigateCommand::Previous, cx);
+    }
+
+    /// Files dropped on the window: the first one is opened.
+    fn on_drop_paths(
+        &mut self,
+        paths: &ui_kit::gpui::ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(path) = paths.paths().first() {
+            self.open_path(path.clone(), cx);
+        }
     }
 
     #[must_use]
@@ -1040,17 +1245,17 @@ impl Shell {
                 })
         });
         let unavailable = self.host.is_unavailable();
+        let failure = match &self.image {
+            ImageState::Failed { error, .. } => Some(error.user_message()),
+            _ => None,
+        };
         let palette = theme::palette(cx);
         // The viewport region paints nothing, so GPUI leaves alpha 0 here and the layer shows. Without a layer it
         // paints the window background instead: a transparent region would show the desktop (X11) or garbage.
         div()
             .id("viewport")
             .role(Role::Image)
-            .aria_label(if unavailable {
-                "Viewport : couche HDR indisponible"
-            } else {
-                "Viewport : mire de calibration HDR"
-            })
+            .aria_label(self.viewport_label(unavailable))
             .track_focus(&self.pane_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_viewport_press))
             .on_mouse_move(cx.listener(Self::on_viewport_move))
@@ -1089,6 +1294,7 @@ impl Shell {
                         "Couche HDR indisponible : la mire n’est pas affichée. La raison est dans la barre d’état.",
                     ))
             })
+            .when_some(failure, |this, message| this.child(failure_notice(message, palette)))
             .when(self.host.is_native() && !unavailable, |this| {
                 this.child(div().absolute().top(px(6.0)).left(px(6.0)).child(overlay_label(
                     "label-ramp",
@@ -1170,6 +1376,9 @@ impl Shell {
             .when_some(self.image.status_line(), |this, image| {
                 this.child(status_item("status-image", image.into()))
             })
+            .when_some(self.position_label(), |this, position| {
+                this.child(status_item("status-position", position.into()))
+            })
             .when_some(self.host.reduction_note(), |this, note| {
                 this.child(status_item("status-image-scale", note.into()))
             })
@@ -1188,6 +1397,29 @@ impl Shell {
             })
             .test_support()
     }
+}
+
+/// Why no photo is shown, where the photo would be, in a box that reads over any background.
+fn failure_notice(message: &'static str, palette: theme::Palette) -> impl IntoElement {
+    div()
+        .absolute()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .px_4()
+                .py_3()
+                .rounded_md()
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.panel)
+                .text_sm()
+                .text_color(palette.foreground)
+                // One `Label` node named by the sentence, as in the status bar.
+                .child(status_item("viewport-error", message.into())),
+        )
 }
 
 /// One status bar item: a single `Label` node named by its text, so assistive technology reads it once.
@@ -1211,7 +1443,12 @@ fn overlay_label(id: &'static str, content: impl Into<SharedString>) -> impl Int
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let title = self.window_title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let palette = theme::palette(cx);
         div()
             .id("shell")
@@ -1227,6 +1464,10 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_toggle_calibration))
+            .on_action(cx.listener(Self::on_open_image))
+            .on_action(cx.listener(Self::on_next_photo))
+            .on_action(cx.listener(Self::on_previous_photo))
+            .on_drop(cx.listener(Self::on_drop_paths))
             .on_action(cx.listener(Self::on_fit_photo))
             .on_action(cx.listener(Self::on_actual_size))
             .on_action(cx.listener(Self::on_toggle_fit))

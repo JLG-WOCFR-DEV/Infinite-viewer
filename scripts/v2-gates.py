@@ -6,6 +6,7 @@
     python3 scripts/v2-gates.py ax-snapshot [--update]   # same build, macOS only
     python3 scripts/v2-gates.py ax-focus [--update]      # same build, macOS only: what VoiceOver announces on ⌘F, Tab
     python3 scripts/v2-gates.py measure        # needs a product release build (no features)
+    python3 scripts/v2-gates.py measure-open   # opening time of a generated 24 MP JPEG; published, not gated
 
 Every run uses a fresh data directory and no catalogue, so the window is the same on every machine. Reports go to
 `artifacts/v2/local-gates/`, named after the platform (`autotest-gate-wayland.json`), and never record a local path,
@@ -55,6 +56,12 @@ RESIZE_FRAMES_MIN = 200
 HIT_GRID_POINTS = 400
 # The scripted view commands of the autotest's `view` phase (lot A4): nearly all must change the view and present.
 VIEW_COMMANDS_MIN = 100
+# The image `measure-open` opens (lot A5, exit criterion 5 of the improvement plan): the generated 24 MP JPEG of the
+# decode bench. `v2-decode-conformance bench-sources` writes it; it is generated data, never a photo.
+OPEN_IMAGE_SIZE = (6000, 4000)
+OPEN_IMAGE_ID = "jpeg8-srgb"
+OPEN_RUNS = 10
+CONFORMANCE = ROOT / "target" / "release" / f"v2-decode-conformance{EXE_SUFFIX}"
 # The image the `autotest-image` run opens: generated, and larger than the viewport on any display, so that the
 # fit is below 100 % and the photo can be moved at 100 %.
 AUTOTEST_IMAGE_SIZE = (3000, 2000)
@@ -917,8 +924,83 @@ def run_measure() -> int:
     return 0 if passed else 1
 
 
+def open_image() -> Path:
+    """The 24 MP JPEG to open, generated once under `target/`."""
+    width, height = OPEN_IMAGE_SIZE
+    directory = ROOT / "target" / "v2-decode-bench" / f"{width}x{height}"
+    index = directory / "sources.json"
+    if not index.exists():
+        require_binary(CONFORMANCE)
+        subprocess.run(
+            [str(CONFORMANCE), "bench-sources", str(directory), "--width", str(width), "--height", str(height)],
+            cwd=ROOT,
+            check=True,
+        )
+    for entry in json.loads(index.read_text(encoding="utf-8")):
+        if entry["id"] == OPEN_IMAGE_ID:
+            return directory / entry["file"]
+    raise SystemExit(f"the bench sources hold no {OPEN_IMAGE_ID}")
+
+
+def measure_openings(image: Path, runs: int, preview_cache: bool) -> tuple[list[float], str | None, float]:
+    """Opens `image` `runs` times in one launch of the app. Answers the times from each opening to its first pixels
+    on the GPU, what the app said went wrong, and the launch's duration."""
+    arguments = [str(BINARY), "--theme", "light", "--measure-open", str(image), "--runs", str(runs)]
+    if not preview_cache:
+        arguments.append("--no-preview-cache")
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory() as data:
+        result = subprocess.run(
+            arguments, env=isolated_environment(Path(data)), cwd=ROOT, capture_output=True, text=True, timeout=600,
+            check=False,
+        )
+    duration = time.perf_counter() - started
+    for line in reversed(result.stdout.splitlines()):
+        if line.startswith("{") and "open_to_first_pixels_ms" in line:
+            report = json.loads(line)
+            return [float(value) for value in report["open_to_first_pixels_ms"]], report.get("error"), duration
+    return [], f"the app exited with {result.returncode} and printed no measure", duration
+
+
+def run_measure_open() -> int:
+    """Published, not gated: no budget exists yet for the opening time."""
+    require_binary(BINARY, WORKER)
+    platform_name = host_platform()
+    image = open_image()
+    # Without the preview cache every opening waits for the decode. With it, the first opening writes the preview
+    # and each later one shows it first: that first opening is left out.
+    decoded, decode_error, decode_s = measure_openings(image, OPEN_RUNS, preview_cache=False)
+    cached, cache_error, cache_s = measure_openings(image, OPEN_RUNS + 1, preview_cache=True)
+    errors = [error for error in (decode_error, cache_error) if error]
+    width, height = OPEN_IMAGE_SIZE
+    report = {
+        "schema": "infinite-viewer/v2/local-gates/open-time@1",
+        "platform": platform_name,
+        **provenance(),
+        "machine": machine(),
+        "load": machine_load(),
+        "cargo_profile": PROFILE,
+        "image": {"id": OPEN_IMAGE_ID, "width": width, "height": height, "megapixels": width * height / 1e6,
+                  "bytes": image.stat().st_size, "generated": True},
+        "note": "milliseconds from the open command to the first pixels on the GPU, measured inside the app; the "
+                "present that follows and the display are not in it",
+        "decode_every_time_ms": summary(decoded, "ms", decode_s),
+        "cached_preview_first_ms": summary(cached[1:], "ms", cache_s),
+        "errors": errors,
+    }
+    write_json(OUT / f"open-time-{platform_name}.json", report)
+    for name in ("decode_every_time_ms", "cached_preview_first_ms"):
+        measured = report[name]
+        print(f"{name}: p50 {measured['p50']}, p95 {measured['p95']}, p99 {measured['p99']}, max {measured['max']} "
+              f"({measured['count']} openings)")
+    for error in errors:
+        print(f"FAIL measure-open: {error}")
+    return 1 if errors or len(decoded) < OPEN_RUNS or len(cached) < OPEN_RUNS + 1 else 0
+
+
 def main(arguments: list[str]) -> int:
-    if not arguments or arguments[0] not in ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure"):
+    modes = ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure", "measure-open")
+    if not arguments or arguments[0] not in modes:
         print(__doc__)
         return 2
     if arguments[0] in ("ax-snapshot", "ax-focus") and sys.platform != "darwin":
@@ -932,6 +1014,8 @@ def main(arguments: list[str]) -> int:
         return run_ax_snapshot("--update" in arguments)
     if arguments[0] == "ax-focus":
         return run_ax_focus("--update" in arguments)
+    if arguments[0] == "measure-open":
+        return run_measure_open()
     return run_measure()
 
 
