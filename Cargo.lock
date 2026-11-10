@@ -5145,7 +5145,10 @@ dependencies = [
 name = "infinite-viewer-gpui"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "infinite-viewer-catalog-store",
+ "infinite-viewer-decoded-image",
+ "infinite-viewer-media-transport",
  "infinite-viewer-ui-kit",
  "infinite-viewer-viewport-surface",
  "serde",

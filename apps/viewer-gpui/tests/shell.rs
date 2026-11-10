@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use infinite_viewer_gpui::catalog;
 use infinite_viewer_gpui::error::ViewerError;
+use infinite_viewer_gpui::image_service::{ImageInfo, ImageState};
 use infinite_viewer_gpui::shell::help_rows;
 use infinite_viewer_gpui::viewport_host::ViewportHost;
+use media_transport::TransportError;
 use ui_kit::gpui;
 use ui_kit::testing::{TestAppContext, TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use ui_kit::theme::{self, Mode};
@@ -232,4 +234,77 @@ fn a_refused_layer_leaves_an_opaque_viewport_that_says_so(cx: &mut TestAppContex
             "the status bar gives the reason: {status}"
         );
     });
+}
+
+fn status_image(cx: &mut TestAppContext, window: ui_kit::AnyWindowHandle) -> Option<String> {
+    support::draw(cx, window);
+    cx.update_window(window, |_, window, _| {
+        window
+            .try_find("status-image")
+            .and_then(|item| item.label().map(ToOwned::to_owned))
+    })
+    .ok()
+    .flatten()
+}
+
+/// Lot A1: the status bar shows the image service's semantic state, named for assistive technology.
+#[gpui::test]
+fn status_bar_reports_the_image_state(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx);
+    assert_eq!(status_image(cx, window), None, "nothing before a request");
+    shell.update(cx, |shell, cx| {
+        let state = ImageState::Decoding {
+            file_name: "Plage.exr".to_owned(),
+        };
+        shell.set_image(state, cx);
+    });
+    assert_eq!(
+        status_image(cx, window).as_deref(),
+        Some("Plage.exr · décodage en cours…")
+    );
+    shell.update(cx, |shell, cx| {
+        let info = ImageInfo {
+            file_name: "Plage.exr".to_owned(),
+            width: 6000,
+            height: 4000,
+            codec: "openexr".to_owned(),
+            bits_per_sample: 16,
+            float_samples: true,
+        };
+        shell.set_image(ImageState::Ready(info), cx);
+    });
+    assert_eq!(
+        status_image(cx, window).as_deref(),
+        Some("Plage.exr · 6\u{202f}000 × 4\u{202f}000 px · OpenEXR 16 bits flottants · prêt")
+    );
+    let _ = cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("status-image").role(), Some(Role::Label));
+    });
+    shell.update(cx, |shell, cx| {
+        let state = ImageState::Failed {
+            file_name: "Plage.exr".to_owned(),
+            error: ViewerError::WorkerDied(TransportError::WorkerExited),
+        };
+        shell.set_image(state, cx);
+    });
+    assert_eq!(
+        status_image(cx, window).as_deref(),
+        Some("Plage.exr · Le décodeur s’est arrêté sur ce fichier ; il redémarre à la prochaine ouverture.")
+    );
+}
+
+/// `AGENTS.md`: image pixels never enter chrome state. The shell names no type that carries them.
+#[test]
+fn the_shell_names_no_pixel_type() {
+    let shell = include_str!("../src/shell.rs");
+    for name in [
+        "decoded_image",
+        "DecodedImage",
+        "SampleBuffer",
+        "GainMap",
+        "media_transport",
+        "DecodeClient",
+    ] {
+        assert!(!shell.contains(name), "shell.rs names `{name}`");
+    }
 }

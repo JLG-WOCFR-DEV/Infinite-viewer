@@ -13,6 +13,7 @@ mod support;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use infinite_viewer_gpui::image_service::{ImageInfo, ImageState};
 use ui_kit::AppContext as _;
 use ui_kit::gpui;
 use ui_kit::testing::{ElementSnapshot, TestAppContext, TestQueryExt as _};
@@ -41,7 +42,19 @@ fn describe(element: &ElementSnapshot) -> String {
 #[gpui::test]
 fn the_shell_matches_its_accessibility_snapshot(cx: &mut TestAppContext) {
     let (window, shell) = support::open_shell(cx);
-    shell.update(cx, |shell, cx| shell.set_catalog(Ok(support::summary()), cx));
+    shell.update(cx, |shell, cx| {
+        shell.set_catalog(Ok(support::summary()), cx);
+        // Lot A1: a decoded image's state, as `--decode` shows it.
+        let info = ImageInfo {
+            file_name: "Plage.avif".to_owned(),
+            width: 4032,
+            height: 3024,
+            codec: "avif".to_owned(),
+            bits_per_sample: 10,
+            float_samples: false,
+        };
+        shell.set_image(ImageState::Ready(info), cx);
+    });
     support::draw(cx, window);
     let actual = cx
         .update_window(window, |_, window, _| {

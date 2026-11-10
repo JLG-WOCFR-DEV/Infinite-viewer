@@ -1,6 +1,7 @@
 //! Infinite Viewer v2 preview (ADR 0035): a GPUI chrome built with `ui-kit` over the native HDR viewport layer,
 //! calling the Rust core directly. Phase 1 skeleton (lot P1.6): chrome, menus, shortcuts, the catalogue read-only,
-//! a rotating diagnostic log and typed errors.
+//! a rotating diagnostic log and typed errors. Lot A1: the image service, which starts the decode worker on the
+//! first request.
 
 #[cfg(feature = "autotest")]
 pub mod autotest;
@@ -8,6 +9,7 @@ pub mod catalog;
 pub mod commands;
 pub mod error;
 pub mod identity;
+pub mod image_service;
 pub mod keymap;
 pub mod logging;
 pub mod menus;

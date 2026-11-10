@@ -5,8 +5,12 @@
 //! chrome surface paints its own background. When the layer is refused (X11, a driver failure), the region paints
 //! the window background and says so. Phase 1 draws the calibration pattern in the layer, driven by the
 //! calibration commands (manual checks M1–M7).
+//!
+//! The shell asks the image service for a decode and shows its semantic state in the status bar (lot A1). It never
+//! names a pixel type: the pixels stay in the service.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,6 +31,7 @@ use crate::catalog::{CatalogSummary, SourceSummary, counted, group_digits};
 use crate::commands::{self, COMMANDS};
 use crate::error::ViewerError;
 use crate::identity::{APP_NAME, Paths};
+use crate::image_service::{self, ImageService, ImageState};
 use crate::keymap::{
     self, About, CloseOverlay, FocusSearch, OpenPalette, PANE_CONTEXT, ReadBack, ShowDiagnostics,
     ShowShortcutHelp, ToggleAnimation, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
@@ -69,6 +74,8 @@ pub struct ShellOptions {
     pub paths: Option<Paths>,
     /// A problem found before the window opened (the log directory, for instance), shown in the status bar.
     pub startup_problem: Option<ViewerError>,
+    /// Decodes images. Without one, the shell uses the worker beside its executable.
+    pub images: Option<ImageService>,
 }
 
 /// Rows of the sources table, filtered by the toolbar field.
@@ -213,6 +220,8 @@ pub struct Shell {
     last_command: SharedString,
     paths: Option<Paths>,
     startup_problem: Option<ViewerError>,
+    images: ImageService,
+    image: ImageState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,6 +318,10 @@ impl Shell {
             last_command: SharedString::default(),
             paths: options.paths,
             startup_problem: options.startup_problem,
+            images: options
+                .images
+                .unwrap_or_else(|| ImageService::beside_executable(None)),
+            image: ImageState::Idle,
             _subscriptions: subscriptions,
         }
     }
@@ -350,6 +363,52 @@ impl Shell {
             CatalogState::Ready(summary) => summary.status_line(),
             CatalogState::Failed(error) => error.user_message().to_owned(),
         }
+    }
+
+    /// Asks the image service to decode `path`, off the UI thread; the status bar follows the request. The first
+    /// request starts the worker. A later request supersedes this one.
+    pub fn open_image(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        let ticket = self.images.begin();
+        let file_name = image_service::file_name(&path);
+        self.image = ImageState::Decoding {
+            file_name: file_name.clone(),
+        };
+        let images = self.images.clone();
+        let decode = cx
+            .background_executor()
+            .spawn(async move { images.decode(ticket, &path) });
+        cx.spawn(async move |this, cx| {
+            let result = decode.await;
+            // The window may have closed meanwhile: nothing is left to show then.
+            let _ = this.update(cx, |this, cx| {
+                if this.images.is_latest(ticket) {
+                    let state = match result {
+                        Ok(info) => ImageState::Ready(info),
+                        Err(error) => ImageState::Failed { file_name, error },
+                    };
+                    this.set_image(state, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Shows `state` in the status bar.
+    pub fn set_image(&mut self, state: ImageState, cx: &mut Context<'_, Self>) {
+        self.image = state;
+        cx.notify();
+    }
+
+    #[must_use]
+    pub const fn image(&self) -> &ImageState {
+        &self.image
+    }
+
+    /// The image service, which the viewport host will read pixels from (lot A3).
+    #[must_use]
+    pub const fn images(&self) -> &ImageService {
+        &self.images
     }
 
     /// Names of the sources the sidebar lists, after filtering.
@@ -542,6 +601,7 @@ impl Shell {
 
     fn on_diagnostics(&mut self, _: &ShowDiagnostics, window: &mut Window, cx: &mut Context<'_, Self>) {
         let mut lines = vec![self.catalog_status()];
+        lines.extend(self.image.status_line());
         if let Some(paths) = &self.paths {
             // Shown to the person on screen, never written to the log.
             lines.push(format!("Journal : {}", paths.logs.display()));
@@ -918,6 +978,9 @@ impl Shell {
             .text_xs()
             .text_color(palette.muted_foreground)
             .child(status_item("status-catalog", catalog.into()))
+            .when_some(self.image.status_line(), |this, image| {
+                this.child(status_item("status-image", image.into()))
+            })
             .when_some(problem, |this, problem| {
                 this.child(status_item("status-problem", problem.into()))
             })

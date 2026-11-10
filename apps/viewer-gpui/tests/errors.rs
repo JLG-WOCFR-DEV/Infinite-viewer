@@ -2,6 +2,7 @@
 
 use catalog_store::CatalogError;
 use infinite_viewer_gpui::error::ViewerError;
+use media_transport::TransportError;
 
 fn every_variant() -> Vec<ViewerError> {
     vec![
@@ -18,7 +19,27 @@ fn every_variant() -> Vec<ViewerError> {
         },
         ViewerError::CatalogUnreadable(CatalogError::Fts5Disabled),
         ViewerError::Chrome("theme".into()),
+        ViewerError::WorkerUnavailable(TransportError::Spawn(std::io::Error::other("denied"))),
+        ViewerError::WorkerDied(TransportError::WorkerExited),
+        ViewerError::Undecodable(TransportError::Decode("bad header".to_owned())),
+        ViewerError::DecodeTimedOut(TransportError::LeaseExpired),
+        ViewerError::ImageTransport(TransportError::Corrupted),
     ]
+}
+
+#[test]
+fn decode_failures_are_classified() {
+    let died = ViewerError::from_decode(TransportError::WorkerExited, false);
+    assert!(matches!(died, ViewerError::WorkerDied(_)));
+    // Whatever the error, a worker that is gone afterwards died during the decode.
+    let gone = ViewerError::from_decode(TransportError::Corrupted, false);
+    assert!(matches!(gone, ViewerError::WorkerDied(_)));
+    let undecodable = ViewerError::from_decode(TransportError::Decode("bad".to_owned()), true);
+    assert!(matches!(undecodable, ViewerError::Undecodable(_)));
+    let late = ViewerError::from_decode(TransportError::LeaseExpired, true);
+    assert!(matches!(late, ViewerError::DecodeTimedOut(_)));
+    let transport = ViewerError::from_decode(TransportError::Corrupted, true);
+    assert!(matches!(transport, ViewerError::ImageTransport(_)));
 }
 
 #[test]

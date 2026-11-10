@@ -9,7 +9,8 @@ bench-ci = "run -p atlas-bench --release -- --profile ci --gate"
 v2-check = "check --all-targets --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-color-management -p infinite-viewer-media-decode -p infinite-viewer-media-transport -p infinite-viewer-decode-worker -p infinite-viewer-preview-cache -p infinite-viewer-v2-conformance"
 v2-clippy = "clippy --all-targets --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-color-management -p infinite-viewer-media-decode -p infinite-viewer-media-transport -p infinite-viewer-decode-worker -p infinite-viewer-preview-cache -p infinite-viewer-v2-conformance -- -D warnings"
 v2-test = "test --all-features -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-color-management -p infinite-viewer-media-decode -p infinite-viewer-media-transport -p infinite-viewer-decode-worker -p infinite-viewer-preview-cache -p infinite-viewer-v2-conformance"
-v2-build = "build --release -p infinite-viewer-gpui"
+# The worker is built too: `ClientOptions::beside_executable` looks for it next to the app (lot A1).
+v2-build = "build --release -p infinite-viewer-gpui -p infinite-viewer-decode-worker"
 
 [env]
 RUST_BACKTRACE = { value = "1", force = false }

@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use infinite_viewer_gpui::error::ViewerError;
 use infinite_viewer_gpui::identity::{APP_NAME, Paths};
+use infinite_viewer_gpui::image_service::ImageService;
 use infinite_viewer_gpui::shell::{self, ShellOptions};
 use infinite_viewer_gpui::{catalog, logging};
 use ui_kit::theme;
@@ -37,6 +38,13 @@ fn main() {
         .position(|argument| argument == "--dump-ax-focus")
         .and_then(|index| arguments.get(index + 1))
         .map(std::path::PathBuf::from);
+    // `--decode <file>`: decode one file in the worker and show its state in the status bar (lot A1 diagnostic,
+    // until the viewport shows images). It has no key binding.
+    let decode = arguments
+        .iter()
+        .position(|argument| argument == "--decode")
+        .and_then(|index| arguments.get(index + 1))
+        .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.into()));
     let paths = Paths::resolve(|name| std::env::var_os(name));
     let log_problem = logging::init(paths.as_ref().ok().map(|paths| paths.logs.as_path()));
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting {APP_NAME}");
@@ -56,14 +64,22 @@ fn main() {
             return;
         }
         let catalog_path = paths.as_ref().map(|paths| paths.catalog.clone());
+        // The worker starts on the first request, not here: launching it would delay the first frame.
+        let session_file = paths
+            .as_ref()
+            .map(|paths| paths.data.join("decode-worker.session"));
         let options = ShellOptions {
             native_viewport: true,
             paths,
             startup_problem,
+            images: Some(ImageService::beside_executable(session_file)),
         };
         let Some((window, shell)) = shell::open(cx, options) else {
             return;
         };
+        if let Some(path) = decode.clone() {
+            shell.update(cx, |shell, cx| shell.open_image(path, cx));
+        }
         if measure_startup {
             let _ = window.update(cx, |_, window, _| {
                 window.on_next_frame(move |_, cx| {

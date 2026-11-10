@@ -5,8 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use catalog_store::{AssetRecord, CatalogStore, CatalogStoreConfig, RootRecord};
 use infinite_viewer_gpui::catalog::{CatalogSummary, SourceSummary};
+use infinite_viewer_gpui::image_service::ImageService;
 use infinite_viewer_gpui::shell::{Shell, ShellOptions};
 use ui_kit::testing::{TestAppContext, TestWindowExt as _};
 use ui_kit::theme::Mode;
@@ -17,6 +19,11 @@ use uuid::Uuid;
 
 /// Initialises the app as `main` does (theme, key bindings, menus) and opens the shell without a native layer.
 pub fn open_shell(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
+    open_shell_with(cx, ShellOptions::default())
+}
+
+/// [`open_shell`] with `options`.
+pub fn open_shell_with(cx: &mut TestAppContext, options: ShellOptions) -> (AnyWindowHandle, Entity<Shell>) {
     cx.update(|cx| {
         if let Err(error) = infinite_viewer_gpui::init(Mode::Light, cx) {
             panic!("init: {error}");
@@ -25,15 +32,15 @@ pub fn open_shell(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
         cx.set_reduce_motion(true);
     });
     let opened = cx.update(|cx| {
-        let options = WindowOptions {
+        let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
                 size: size(px(1200.0), px(780.0)),
             })),
             ..WindowOptions::default()
         };
-        ui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Shell::new(window, cx, ShellOptions::default()))
+        ui_kit::open_window(window_options, cx, |window, cx| {
+            cx.new(|cx| Shell::new(window, cx, options))
         })
     });
     let (window, shell) = match opened {
@@ -111,6 +118,55 @@ pub fn fixture_catalog(directory: &Path, marker: &str) -> PathBuf {
         if let Err(error) = store.upsert_asset(&asset) {
             panic!("fixture asset: {error}");
         }
+    }
+    path
+}
+
+/// The real decode worker, built beside this test's executable. `cargo v2-test` builds it with `--all-features`, so
+/// with its fault points (`decode-worker` feature `fault-injection`).
+pub fn worker() -> PathBuf {
+    let worker = std::env::current_exe()
+        .ok()
+        .and_then(|test| Some(test.parent()?.parent()?.to_path_buf()))
+        .map(|directory| {
+            directory.join(format!(
+                "infinite-viewer-decode-worker{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+        });
+    match worker {
+        Some(worker) if worker.is_file() => worker,
+        _ => panic!(
+            "the decode worker is not built beside the tests: run `cargo v2-test`, or build \
+             `infinite-viewer-decode-worker` with `--features fault-injection` first"
+        ),
+    }
+}
+
+/// An image service on the real worker, every launch with `arguments`.
+pub fn service(arguments: &'static [&'static str]) -> ImageService {
+    ImageService::new(move |_| {
+        let mut options = media_transport::ClientOptions::new(worker());
+        options.worker_arguments = arguments.iter().map(|&argument| argument.to_owned()).collect();
+        Ok(options)
+    })
+}
+
+/// An AVIF from the repository: 256 × 48, 10 bits, HLG.
+pub const AVIF_NAME: &str = "ffmpeg-av1-hlg-10bit-420-256x48.avif";
+
+/// Writes the [`AVIF_NAME`] fixture into `directory` and returns its path.
+pub fn avif_fixture(directory: &Path) -> PathBuf {
+    let encoded = include_str!("../../../../tests/fixtures/ffmpeg-av1-hlg-10bit-420-256x48.avif.b64");
+    let bytes = match base64::engine::general_purpose::STANDARD
+        .decode(encoded.split_whitespace().collect::<String>())
+    {
+        Ok(bytes) => bytes,
+        Err(error) => panic!("fixture: {error}"),
+    };
+    let path = directory.join(AVIF_NAME);
+    if let Err(error) = std::fs::write(&path, bytes) {
+        panic!("fixture: {error}");
     }
     path
 }

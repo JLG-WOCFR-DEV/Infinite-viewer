@@ -20,3 +20,4 @@ Cell
 Cell
 Status "Barre d’état"
 Label "1 294 photos · 3 sources · catalogue en lecture seule"
+Label "Plage.avif · 4 032 × 3 024 px · AVIF 10 bits · prêt"

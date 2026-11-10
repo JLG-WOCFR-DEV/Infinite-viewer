@@ -26,6 +26,9 @@ workspace = true
 
 [dependencies]
 catalog-store = { package = "infinite-viewer-catalog-store", path = "../../crates/catalog-store" }
+decoded-image = { package = "infinite-viewer-decoded-image", path = "../../crates/decoded-image" }
+# The worker's client: it links no codec (the app never depends on `media-decode`).
+media-transport = { package = "infinite-viewer-media-transport", path = "../../crates/media-transport" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -38,6 +41,7 @@ viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../..
 ] }
 
 [dev-dependencies]
+base64.workspace = true
 tempfile.workspace = true
 ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit", features = [ "test-support" ] }
 uuid.workspace = true
