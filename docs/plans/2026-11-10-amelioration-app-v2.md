@@ -203,6 +203,49 @@ Les tailles sont des estimations en jours d'agent.
 - **Fait quand.** Tests du moteur : le point sous le curseur ne bouge pas pendant un zoom. Test sans fenêtre : les
   commandes changent le libellé de zoom. Autotest : les gates de redimensionnement tiennent avec une image
   affichée. Un premier rapport JSON donne la latence entre l'entrée et l'affichage, sans budget pour l'instant.
+- **État au 10 novembre 2026 : fait**, commit `c40969a`. M7 n'est toujours pas fait.
+  - **La vue vit dans le moteur.** `viewport-engine` gagne `PhotoView`, bâti sur sa caméra et son contrôleur :
+    ajuster, 100 %, zoom autour d'un point, déplacement. C'est un ajout pur : rien du V1 ne change. L'hôte du
+    viewport la détient ; le chrome lui envoie des commandes (`PhotoViewCommand`) et affiche le zoom qu'elle rend.
+  - **Règles de la vue.**
+    - L'ajustement montre la photo entière, sans jamais l'agrandir au-delà de 100 %, et suit la taille de la
+      fenêtre. 100 % vaut un pixel de la source pour un pixel physique, quelle que soit l'échelle de l'écran.
+    - Le zoom va de l'ajustement à 800 %. La photo ne peut pas sortir du viewport : elle reste centrée sur un axe
+      où elle est plus petite que lui, et le couvre sur les autres.
+    - Quand l'image complète remplace son aperçu, ce qui est à l'écran ne bouge pas. Une autre photo est ajustée.
+  - **Gestes et commandes.** Glisser déplace ; le double-clic va de l'ajustement à 100 % sous le pointeur, et
+    retour ; la molette et le pincement zooment sous le pointeur ; le défilement à deux doigts déplace, et zoome
+    avec ⌘ ou Ctrl. Les raccourcis du registre du V1 sont branchés : `+` et `-`, ⌘0, ⌘1 et `Z`. Les commandes
+    sont dans la palette et le menu Présentation.
+  - **Barre d'état.** « ajusté · 20 % » ou « zoom 141 % ».
+  - **Présentation.** Une commande qui déplace la photo présente une image tout de suite, sans attendre la
+    peinture de GPUI. Le renderer reçoit le rectangle de la photo (`ImagePass::set_placement`).
+  - **Tests.**
+    - Moteur, 12 tests : le point sous le curseur ne bouge pas pendant un zoom ni au double-clic ; bornes du
+      zoom et du déplacement ; 100 % exact aux échelles 1 et 2 ; passage de l'aperçu à l'image sans saut.
+    - Renderer, 1 test GPU de plus : l'image est dessinée où la caméra la place, agrandie ou en partie hors champ.
+    - App sans fenêtre, 3 tests avec le vrai worker : les commandes changent le libellé ; l'ajustement suit la
+      fenêtre ; double-clic, molette et défilement pilotent la vue.
+  - **Autotest avec une image.** `scripts/v2-gates.py autotest-image` rejoue le scénario de la phase 1 avec une
+    image générée de 3000 × 2000 sur la couche, puis envoie 122 commandes à la caméra. Il est dans le profil
+    `v2`, sur macOS seulement pour l'instant : la mémoire partagée du worker est POSIX. Passage du 10 novembre,
+    machine chargée (charge 20 sur 10 cœurs), **13 contrôles sur 13** :
+    - redimensionnement : 236 images sur 236 dans la transaction, 113 sur 113 pour la mise en page seule ;
+    - 0 événement reçu par la couche, test de clic 400 sur 400 ;
+    - image affichée, et 122 commandes présentées.
+  - **Premier rapport de latence, sans budget.** De la commande au retour de la présentation, mesuré dans l'app :
+    p50 0,20 ms, p95 0,41 ms, p99 1,5 ms, maximum 3,2 ms, sur 122 commandes. Ce n'est pas le délai jusqu'à
+    l'écran : ni la remise de l'événement par l'OS ni le compositeur n'y sont. Le rapport est
+    `artifacts/v2/local-gates/autotest-image-gate-macos.json`.
+  - Reste ouvert :
+    - Pas d'inertie après un glisser, ni d'animation entre ajuster et 100 % : le contrôleur du moteur sait les
+      faire, mais rien ne lui donne encore de tic d'horloge.
+    - Un glisser qui sort du viewport s'arrête au bord : GPUI ne livre les mouvements qu'au-dessus de l'élément.
+    - L'agrandissement au-delà de 100 % est lissé (filtrage linéaire), pas en pixels nets.
+    - Le pincement n'a pas de test : le harnais ne le simule pas.
+    - L'autotest ne vérifie pas les pixels de l'image, seulement qu'elle est sur la couche.
+    - Après un redimensionnement, le libellé de zoom suit avec une image de retard.
+    - Le profil vert complet n'a pas été rejoué depuis A1.
 
 #### A5. Ouvrir et parcourir un dossier — 2 j
 
