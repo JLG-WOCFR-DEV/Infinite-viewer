@@ -147,6 +147,17 @@ Les tailles sont des estimations en jours d'agent.
   le `.venv`. `scripts/validate-local.mjs` contrôle d'abord la version de Python et les modules, et s'arrête sur
   une ligne claire. Rien n'est téléchargé.
 - **Fait quand.** Dans un worktree neuf, le script puis `npm run verify:local -- --profile fast` passent.
+- **État au 10 novembre 2026 : fait**, commit `c6c8288`. Dans un worktree neuf coupé de ce commit,
+  `sh scripts/setup-worktree.sh` a lié les cinq `node_modules`, puis la suite `fast` a passé 7 groupes sur 7, sans
+  PATH modifié, par `portly temp`, arbre propre. Le script refuse un `package-lock.json` différent de celui du dépôt
+  principal et ne télécharge rien. Les contrôles Python suivent une seule règle, dans
+  `scripts/python-environment.mjs` : `INFINITE_VIEWER_PYTHON` ou `ATLAS_PYTHON`, puis le `.venv` du checkout, puis
+  celui du dépôt principal, puis `python3`. `validate-local.mjs` et `run-local-gates.mjs` vérifient une fois
+  Python 3.11 ou plus, `jsonschema` et `PIL`, et s'arrêtent sur une ligne qui cite `requirements-dev.txt`. Le
+  `python3` 3.9 de Portly, forcé en essai, donne bien cette seule ligne. Deux tests de régression,
+  `python-environment` et `setup-worktree`, sont dans `validate-local.mjs`. Les liens sont ignorés par `.gitignore`.
+  Reste ouvert : les liens ajoutés à la main dans `.git/info/exclude` le 7 novembre sont devenus inutiles, mais
+  ce fichier est partagé par tous les worktrees, et ce lot n'y a pas touché.
 
 #### C2. Les gates disent ce qu'ils ont couvert — 1 j
 
@@ -222,7 +233,9 @@ C4 et E : après A6, avant la phase 5
 - **Commandes longues :** `portly temp '<commande>' --path <chemin absolu> --timeout 30m`, puis `portly wait`. Les
   tâches temporaires n'héritent pas de l'environnement : passer `--corpus` ou `INFINITE_VIEWER_V2_CORPUS` dans la
   commande.
-- **Suite `fast` :** `PATH=<dépôt principal>/.venv/bin:$PATH npm run verify:local -- --profile fast`, jusqu'à C1.
+- **Suite `fast` :** dans un worktree neuf, `sh scripts/setup-worktree.sh` une fois, puis
+  `npm run verify:local -- --profile fast`. Le PATH n'a plus à être modifié : la suite prend le `.venv` du checkout
+  ou du dépôt principal.
 - **Profil vert :** `npm run quality:v2`, seulement quand l'utilisateur dit que la machine est au repos. Un test
   instable reste rouge.
 - **Avant de commiter un lot :** `cargo fmt`, `cargo v2-clippy`, Clippy du V1, `cargo v2-test`, les deux
