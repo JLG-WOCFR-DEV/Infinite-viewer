@@ -2,7 +2,7 @@
 
 Date : 10 novembre 2026. Branche `claude/phase1-plan`, à `9171bb9`. Ce plan suit la
 [roadmap v2](2026-10-27-v2-roadmap.md) et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). Il est écrit
-pour être exécuté par des sessions Opus, un lot par session.
+pour être exécuté par des sessions Opus, un lot par session. D15 est décidée : les lots C1 et A1 peuvent commencer.
 
 ## 1. Constat
 
@@ -34,7 +34,7 @@ cet ordre, l'app ne montre rien d'utile avant la phase 5.
 
 Ce plan propose d'abord une **tranche verticale** : ouvrir une photo, l'afficher juste en HDR, zoomer, passer à la
 suivante. Elle prend dans les phases 3, 4 et 5 le strict nécessaire, et laisse le reste à sa place. C'est la
-décision D15.
+décision D15, **prise le 10 novembre 2026**.
 
 **Sortie du plan.** Sur macOS, avec le build `release-v2-thin` :
 
@@ -232,15 +232,15 @@ C4 et E : après A6, avant la phase 5
 
 ## 6. Décisions attendues
 
-| #   | Décision                                           | Proposition                                                                             |
-| --- | -------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| D15 | Tranche verticale avant le renderer complet        | Oui : la piste A passe avant les tuiles, BC7 et les 100 000 vignettes                   |
-| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport   |
-| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1       |
-| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                         |
-| D19 | Opérateur de compression des hautes lumières       | Courbe EETF de la BT.2390 vers la marge de l'écran ; à valider à l'œil avec M1 à M6     |
-| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée » |
-| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                          |
+| #   | Décision                                           | Proposition                                                                                            |
+| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes |
+| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                  |
+| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                      |
+| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                        |
+| D19 | Opérateur de compression des hautes lumières       | Courbe EETF de la BT.2390 vers la marge de l'écran ; à valider à l'œil avec M1 à M6                    |
+| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                         |
 
 ## 7. Risques
 
