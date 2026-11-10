@@ -150,6 +150,49 @@ Les tailles sont des estimations en jours d'agent.
 - **Fait quand.** Des tests de rendu hors écran, avec la relecture existante (`render_offscreen`, `analyse`),
   vérifient les mires PQ, HLG et sRGB de `v2-conformance` aux seuils de la sortie du plan. Avec une marge de 1,0,
   aucune valeur ne dépasse 1,0. Le gate « readback deeper than 8 bits » passe encore.
+- **État au 10 novembre 2026 : fait**, commit `8d2aab3`. **M7 n'a pas été fait avant ce lot** : la passe de rendu
+  n'en dépend pas, mais la façon d'héberger la couche reste à confirmer par M7.
+  - `crates/viewport-renderer` a deux parties. `prepare` est du calcul CPU, hors du fil de l'interface : il
+    applique la gain map pour la marge de l'écran, réduit l'image au budget de texture et prémultiplie l'alpha.
+    `ImagePass` téléverse la texture `Rgba16Float`, calcule ses mipmaps sur le GPU et dessine.
+  - L'image est ajustée entière et centrée dans le viewport, jamais agrandie, sur un fond de la couleur du
+    thème. La caméra vient au lot A4.
+  - **Hautes lumières (D19, appliquée telle que proposée, à valider à l'œil).** Courbe EETF de la BT.2390, du
+    pic de l'image vers le pic de l'écran, sur la plus grande composante Rec.2020 : la teinte est gardée. Une
+    image qui tient dans la marge de l'écran passe sans aucun changement. Le pic de l'image est celui que sa
+    description de travail déclare.
+  - **Écart avec le critère « aucune valeur ne dépasse 1,0 ».** Il tient dans l'espace de travail Rec.2020, pas
+    dans l'espace de sortie. Une couleur saturée hors sRGB a une composante au-dessus de 1,0 en sRGB étendu sans
+    être plus lumineuse, et un écran à large gamut la montre telle quelle. Limiter dans l'espace de sortie
+    assombrissait ces couleurs : la mire ProPhoto sortait à ΔE 2,9. Les sorties SDR (`Srgb`, `DisplayP3`)
+    écrêtent toujours à [0, 1].
+  - **Gain map.** Appliquée par la référence CPU de `decoded-image` pour la marge courante. Le shell redemande la
+    préparation quand la marge change ; il la relit toutes les 500 ms.
+  - **Budget de texture.** 64 MP et le plus grand côté que l'appareil alloue. Au-delà, l'image est réduite par
+    moyenne de surface et la barre d'état dit « affichée réduite à … px ».
+  - **Ce que la couche montre.** La mire tant que rien n'a été ouvert, comme en phase 1 ; l'image dès ses premiers
+    pixels, aperçu compris ; l'image précédente pendant qu'une nouvelle se décode ; le fond seul si une ouverture
+    échoue sans aperçu. La commande « Mire : afficher ou masquer » remet la mire par-dessus une image. La
+    relecture de l'autotest dessine toujours la mire.
+  - **Tests.** Huit tests de rendu hors écran sur le vrai GPU, lus en retour, et six tests de préparation :
+    - les 8 mires de `v2-conformance`, décodées par la référence et dessinées à 1:1, gardent les seuils du
+      critère 3 (ΔE2000 sous 1, erreur de luminance sous 1 %) ;
+    - une rampe de 0 à 8 fois le blanc suit la référence BT.2390 de `color-core` à 1 % près, pour des marges de
+      1 à 16, sans jamais dépasser le pic de l'écran ni décroître ;
+    - une gain map suit la référence CPU pour trois marges ;
+    - les encodages de sortie (PQ, sRGB et P3 étendus ou non), l'alpha prémultiplié, les mipmaps, le centrage.
+  - **Dans la vraie app.** Lancée sur une fixture avec gain map, son journal montre le décodage, l'écriture de
+    l'aperçu puis « image uploaded » dans la couche native. Je n'ai pas regardé l'écran : aucun test automatique
+    ne vérifie encore les pixels de la vraie fenêtre. Le lot A4 doit rejouer l'autotest avec une image affichée.
+  - Reste ouvert :
+    - La logique de l'hôte (image remplacée, résultat périmé, repli) n'a pas de test sans fenêtre : elle a besoin
+      de la couche native. À couvrir par l'autotest d'A4.
+    - Le téléversement se fait sur le fil de l'interface : 192 Mo pour 24 MP. Non mesuré.
+    - La préparation copie les pixels une fois (octets pour le GPU) : un pic transitoire de la taille de l'image.
+    - Les couleurs hors du gamut d'une sortie SDR sont écrêtées par canal. `color-core` a un `soft_clip` qui
+      désature au lieu d'écrêter ; il n'est pas branché.
+    - Sans image ouverte, le viewport montre encore la mire. Un état vide de produit reste à dessiner, avec A5.
+    - Le profil vert n'a pas été rejoué depuis A1 : l'app lie maintenant le renderer.
 
 #### A4. Caméra et gestes — 2 j
 
@@ -296,6 +339,8 @@ C4 et E : après A6, avant la phase 5
 - **Commandes longues :** `portly temp '<commande>' --path <chemin absolu> --timeout 30m`, puis `portly wait`. Les
   tâches temporaires n'héritent pas de l'environnement : passer `--corpus` ou `INFINITE_VIEWER_V2_CORPUS` dans la
   commande.
+- **Journaux :** `portly wait` ne rend que les 500 dernières lignes. Le code de sortie fait foi ; pour compter ou
+  relire des tests, rediriger la sortie de la commande vers un fichier.
 - **Suite `fast` :** dans un worktree neuf, `sh scripts/setup-worktree.sh` une fois, puis
   `npm run verify:local -- --profile fast`. Le PATH n'a plus à être modifié : la suite prend le `.venv` du checkout
   ou du dépôt principal.
@@ -308,15 +353,15 @@ C4 et E : après A6, avant la phase 5
 
 ## 6. Décisions attendues
 
-| #   | Décision                                           | Proposition                                                                                            |
-| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes |
-| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                  |
-| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                      |
-| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                        |
-| D19 | Opérateur de compression des hautes lumières       | Courbe EETF de la BT.2390 vers la marge de l'écran ; à valider à l'œil avec M1 à M6                    |
-| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                |
-| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                         |
+| #   | Décision                                           | Proposition                                                                                                  |
+| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes       |
+| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                        |
+| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                            |
+| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                              |
+| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil |
+| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                      |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                               |
 
 ## 7. Risques
 
