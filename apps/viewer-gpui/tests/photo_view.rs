@@ -1,0 +1,149 @@
+//! The camera from the chrome's side (lot A4), without a window server and with the real decode worker: commands,
+//! the double-click and the scroll reach the engine's view, and the status bar shows the zoom it reports.
+//! Shared memory is POSIX only for now (`media-transport`), hence Unix only.
+#![cfg(unix)]
+#![allow(clippy::panic, reason = "GPUI test functions report failure by panicking")]
+
+mod support;
+
+use infinite_viewer_gpui::keymap::{ActualSize, FitPhoto, ToggleFit, ZoomIn, ZoomOut};
+use infinite_viewer_gpui::shell::{Shell, ShellOptions};
+use ui_kit::AppContext as _;
+use ui_kit::gpui::{self, ScrollDelta};
+use ui_kit::testing::{TestAppContext, TestWindowExt as _};
+use ui_kit::{AnyWindowHandle, Entity, point, px, size};
+
+fn temporary() -> tempfile::TempDir {
+    match tempfile::tempdir() {
+        Ok(directory) => directory,
+        Err(error) => panic!("tempdir: {error}"),
+    }
+}
+
+/// A window whose viewport, beside the 240 px sidebar, is narrower than the 256 px photo even on a display of
+/// scale 2, which is what the test platform gives.
+const NARROW: ui_kit::Size<ui_kit::Pixels> = size(px(340.0), px(400.0));
+const NARROWER: ui_kit::Size<ui_kit::Pixels> = size(px(320.0), px(400.0));
+
+/// The viewport's width in physical pixels, which is what 100 % counts.
+fn physical_width(cx: &mut TestAppContext, window: AnyWindowHandle, shell: &Entity<Shell>) -> f32 {
+    let scale = cx.update_window(window, |_, window, _| window.scale_factor());
+    let width = shell.read_with(cx, |shell, _| {
+        shell.host.bounds().map(|bounds| f32::from(bounds.size.width))
+    });
+    match (scale, width) {
+        (Ok(scale), Some(width)) => width * scale,
+        _ => panic!("the viewport was painted"),
+    }
+}
+
+/// The status bar's zoom item, once the frames have settled: a window resize changes the view while the viewport
+/// is painted, and the chrome shows the new zoom on the frame after.
+fn zoom(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    support::draw(cx, window);
+    support::draw(cx, window);
+    cx.update_window(window, |_, window, _| {
+        window
+            .try_find("status-zoom")
+            .and_then(|item| item.label().map(ToOwned::to_owned))
+    })
+    .ok()
+    .flatten()
+}
+
+/// A shell on the real worker showing the 256 × 48 AVIF fixture.
+fn shell_with_a_photo(
+    cx: &mut TestAppContext,
+    directory: &std::path::Path,
+) -> (AnyWindowHandle, Entity<Shell>) {
+    let path = support::avif_fixture(directory);
+    let options = ShellOptions {
+        images: Some(support::service(&[])),
+        ..ShellOptions::default()
+    };
+    let (window, shell) = support::open_shell_with(cx, options);
+    assert_eq!(zoom(cx, window), None, "no zoom without a photo");
+    shell.update(cx, |shell, cx| shell.open_image(path, cx));
+    (window, shell)
+}
+
+#[gpui::test]
+fn zoom_commands_change_the_zoom_label(cx: &mut TestAppContext) {
+    let directory = temporary();
+    let (window, _shell) = shell_with_a_photo(cx, directory.path());
+    // The photo is smaller than the viewport: the fit shows it at 100 %, never enlarged.
+    assert_eq!(zoom(cx, window).as_deref(), Some("ajusté · 100 %"));
+    cx.dispatch_action(window, ZoomIn);
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 141 %"));
+    cx.dispatch_action(window, ZoomIn);
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 200 %"));
+    cx.dispatch_action(window, ZoomOut);
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 141 %"));
+    cx.dispatch_action(window, ActualSize);
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 100 %"));
+    cx.dispatch_action(window, FitPhoto);
+    assert_eq!(zoom(cx, window).as_deref(), Some("ajusté · 100 %"));
+    // Nothing smaller than the fit.
+    cx.dispatch_action(window, ZoomOut);
+    assert_eq!(zoom(cx, window).as_deref(), Some("ajusté · 100 %"));
+    // Eight times is the limit: sixteen half-stops would be 256 times.
+    for _ in 0..16 {
+        cx.dispatch_action(window, ZoomIn);
+    }
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 800 %"));
+    cx.dispatch_action(window, ToggleFit);
+    assert_eq!(zoom(cx, window).as_deref(), Some("ajusté · 100 %"));
+}
+
+/// In a window narrower than the photo, the fit is below 100 %, follows the window, and the toggle goes to 100 %
+/// and back.
+#[gpui::test]
+fn the_fit_follows_the_window_and_the_toggle_goes_to_actual_size(cx: &mut TestAppContext) {
+    let directory = temporary();
+    let (window, shell) = shell_with_a_photo(cx, directory.path());
+    assert_eq!(zoom(cx, window).as_deref(), Some("ajusté · 100 %"));
+    cx.simulate_window_resize(window, NARROW);
+    let fitted = zoom(cx, window).unwrap_or_default();
+    let width = physical_width(cx, window, &shell);
+    assert!(width < 256.0, "the viewport is narrower than the photo: {width}");
+    assert_eq!(fitted, format!("ajusté · {:.0} %", width / 256.0 * 100.0));
+
+    cx.dispatch_action(window, ToggleFit);
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 100 %"));
+    // Not fitted: the zoom no longer follows the window.
+    cx.simulate_window_resize(window, NARROWER);
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 100 %"));
+    cx.dispatch_action(window, ToggleFit);
+    let narrower = zoom(cx, window).unwrap_or_default();
+    assert!(
+        narrower.starts_with("ajusté · ") && narrower != fitted,
+        "{narrower}"
+    );
+}
+
+/// The pointer: a double-click goes to 100 % and back, a wheel zooms, and a trackpad scroll moves the photo
+/// without changing the zoom.
+#[gpui::test]
+fn the_pointer_drives_the_view(cx: &mut TestAppContext) {
+    let directory = temporary();
+    let (window, _shell) = shell_with_a_photo(cx, directory.path());
+    assert_eq!(zoom(cx, window).as_deref(), Some("ajusté · 100 %"));
+    cx.simulate_window_resize(window, NARROW);
+    let fitted = zoom(cx, window).unwrap_or_default();
+    assert_ne!(fitted, "ajusté · 100 %");
+
+    let _ = cx.update_window(window, |_, window, cx| window.double_click("viewport", cx));
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 100 %"));
+    // A trackpad scroll gives pixels: it pans.
+    let _ = cx.update_window(window, |_, window, cx| {
+        window.scroll("viewport", ScrollDelta::Pixels(point(px(-30.0), px(0.0))), cx);
+    });
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 100 %"));
+    // A wheel gives lines: two notches are half a stop.
+    let _ = cx.update_window(window, |_, window, cx| {
+        window.scroll("viewport", ScrollDelta::Lines(point(0.0, 2.0)), cx);
+    });
+    assert_eq!(zoom(cx, window).as_deref(), Some("zoom 141 %"));
+    let _ = cx.update_window(window, |_, window, cx| window.double_click("viewport", cx));
+    assert_eq!(zoom(cx, window), Some(fitted));
+}

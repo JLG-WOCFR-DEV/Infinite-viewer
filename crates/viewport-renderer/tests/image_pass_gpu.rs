@@ -417,3 +417,51 @@ fn the_image_is_centred_over_the_background() -> TestResult {
     assert!(!pass.has_image());
     Ok(())
 }
+
+/// The camera's placement: the image enlarged twice at a chosen place, then partly outside the target. Pixels
+/// inside the rectangle show the image, the others the background.
+#[test]
+fn the_image_is_drawn_where_the_camera_places_it() -> TestResult {
+    let Some(gpu) = device() else {
+        return Ok(());
+    };
+    let (device, queue) = &gpu;
+    let source = image(4, 2, &[[0.25, 0.5, 0.75, 1.0]; 8], 1.0)?;
+    let mut pass = ImagePass::new(device, queue);
+    pass.set_background([1.0, 1.0, 1.0]);
+    pass.set_image(device, queue, &prepare(&source, 1.0, NO_LIMIT)?);
+    let expected = mul_vec(
+        &conversion(Primaries::Rec2020, Primaries::Srgb),
+        [0.25, 0.5, 0.75],
+    );
+    for placement in [
+        [3.0_f32, 1.0, 8.0, 4.0],
+        [-4.0, -2.0, 8.0, 4.0],
+        [9.0, 5.0, 8.0, 4.0],
+    ] {
+        pass.set_placement(Some(placement));
+        let snapshot = pass.render_offscreen(device, queue, (12, 8), LINEAR, 1.0)?;
+        let [left, top, width, height] = placement;
+        for y in 0..8_u16 {
+            for x in 0..12_u16 {
+                let centre = (f32::from(x) + 0.5, f32::from(y) + 0.5);
+                let inside =
+                    centre.0 >= left && centre.0 < left + width && centre.1 >= top && centre.1 < top + height;
+                let wanted = if inside { expected } else { [1.0; 3] };
+                let shown = rgb_at(&snapshot, u32::from(x), u32::from(y));
+                for channel in 0..3 {
+                    assert!(
+                        close(shown[channel], wanted[channel], 0.0, 2e-3),
+                        "{placement:?} at ({x}, {y}): {shown:?}"
+                    );
+                }
+            }
+        }
+    }
+    // Without a placement the image is fitted again.
+    pass.set_placement(None);
+    let fitted = pass.render_offscreen(device, queue, (12, 8), LINEAR, 1.0)?;
+    assert!(close(rgb_at(&fitted, 5, 3)[1], expected[1], 0.0, 2e-3));
+    assert!(close(rgb_at(&fitted, 1, 1)[1], 1.0, 0.0, 2e-3));
+    Ok(())
+}

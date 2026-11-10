@@ -364,20 +364,39 @@ export function v2Steps(platform, benchmarkEnvironment) {
           ),
         ]
       : [];
+  // Lot A4: the same scenario with an image on the layer, and the camera's presents. macOS only for now: the
+  // decode worker's shared memory is POSIX only, and the order is « macOS first ».
+  const imageAutotest =
+    platform === 'darwin'
+      ? [
+          pythonStep(
+            'v2-autotest-image',
+            'v2 viewport layer autotest with an image and the camera',
+            ['scripts/v2-gates.py', 'autotest-image'],
+            {
+              dependsOn: ['v2-build-autotest'],
+            },
+          ),
+        ]
+      : [];
   return [
     ...steps,
+    // The decode worker is built beside the app: the image run opens a file through it.
     cargoStep('v2-build-autotest', 'v2 release build with the autotest probes', [
       'build',
       '--locked',
       '--release',
       '-p',
       'infinite-viewer-gpui',
+      '-p',
+      'infinite-viewer-decode-worker',
       '--features',
-      'autotest',
+      'infinite-viewer-gpui/autotest',
     ]),
     pythonStep('v2-autotest', 'v2 viewport layer autotest', ['scripts/v2-gates.py', 'autotest'], {
       dependsOn: ['v2-build-autotest'],
     }),
+    ...imageAutotest,
     ...accessibilitySnapshot,
     cargoStep('v2-build-release', 'v2 product build (thin LTO)', [
       'build',

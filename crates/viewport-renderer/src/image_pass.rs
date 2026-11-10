@@ -104,6 +104,8 @@ pub struct ImagePass {
     image: Option<Loaded>,
     /// sRGB-encoded, as a theme gives it.
     background: [f32; 3],
+    /// Where the camera puts the image, in target pixels; fitted when there is none.
+    placement: Option<[f32; 4]>,
 }
 
 impl ImagePass {
@@ -164,7 +166,14 @@ impl ImagePass {
             empty,
             image: None,
             background: [0.0; 3],
+            placement: None,
         }
+    }
+
+    /// Where the image is drawn, in target pixels from the top-left corner: `[x, y, width, height]`. It may be
+    /// larger than the target or partly outside it. `None` fits the image in the target ([`fit_rect`]).
+    pub const fn set_placement(&mut self, rect: Option<[f32; 4]>) {
+        self.placement = rect;
     }
 
     /// Uploads `prepared` with its mipmaps; it is what the next frames draw.
@@ -235,7 +244,12 @@ impl ImagePass {
             clippy::cast_precision_loss,
             reason = "texture and swap-chain edges are at most 16384, exact in f32"
         )]
-        let rect = fit_rect(loaded.size, (target.width, target.height)).map(|edge| edge as f32);
+        let fitted = fit_rect(loaded.size, (target.width, target.height)).map(|edge| edge as f32);
+        // The camera's placement applies to an image only: without one, the empty rectangle draws nothing.
+        let rect = self
+            .placement
+            .filter(|rect| self.image.is_some() && rect.iter().all(|edge| edge.is_finite()))
+            .unwrap_or(fitted);
         let linear = self.background.map(|channel| srgb_eotf(f64::from(channel)));
         let background = atlas_color_core::matrix::mul_vec(&conversion(Primaries::Srgb, primaries), linear);
         #[allow(clippy::cast_possible_truncation, reason = "a colour of order 1")]

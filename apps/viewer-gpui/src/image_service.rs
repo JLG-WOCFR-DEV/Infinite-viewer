@@ -143,6 +143,16 @@ impl ImageState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket(u64);
 
+/// The latest request's pixels, for the viewport host. Never for the chrome.
+#[derive(Clone, Debug)]
+pub struct CurrentImage {
+    /// The request these pixels answer: the same for a file's cached preview and for its full image.
+    pub request: Ticket,
+    pub image: Arc<DecodedImage>,
+    /// The cached preview, shown until the full image arrives.
+    pub preview: bool,
+}
+
 /// Where the preview cache lives and what it may hold (decision D13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewOptions {
@@ -407,10 +417,20 @@ impl ImageService {
     /// The latest request's pixels, for the viewport host (lot A3). Never for the chrome.
     #[must_use]
     pub fn current_image(&self) -> Option<Arc<DecodedImage>> {
+        self.current().map(|current| current.image)
+    }
+
+    /// The latest request's pixels with the request they answer, for the viewport host. Never for the chrome.
+    #[must_use]
+    pub fn current(&self) -> Option<CurrentImage> {
         lock(&self.inner.current)
             .as_ref()
             .filter(|current| self.is_latest(current.ticket))
-            .map(|current| Arc::clone(&current.image))
+            .map(|current| CurrentImage {
+                request: current.ticket,
+                image: Arc::clone(&current.image),
+                preview: current.preview,
+            })
     }
 
     /// Whether [`Self::current_image`] is the cached preview, still waiting for the full image.

@@ -5151,6 +5151,7 @@ dependencies = [
  "infinite-viewer-media-transport",
  "infinite-viewer-preview-cache",
  "infinite-viewer-ui-kit",
+ "infinite-viewer-viewport-engine",
  "infinite-viewer-viewport-renderer",
  "infinite-viewer-viewport-surface",
  "serde",

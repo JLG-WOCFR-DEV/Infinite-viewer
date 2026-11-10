@@ -9,8 +9,8 @@
 //!   Rec.2020 component, which keeps the hue. The frame is encoded for the surface's colour space at the very
 //!   end; colours outside an SDR surface's gamut are clipped there, which a later lot may soften.
 //!
-//! Until the camera of lot A4, the image is fitted in the viewport ([`fit_rect`]). Tiles, and so a true 1:1 above
-//! the texture budget, belong to phase 3.
+//! The image is fitted in the viewport ([`fit_rect`]) unless the camera places it
+//! ([`ImagePass::set_placement`], lot A4). Tiles, and so a true 1:1 above the texture budget, belong to phase 3.
 //!
 //! This crate does not depend on GPUI.
 

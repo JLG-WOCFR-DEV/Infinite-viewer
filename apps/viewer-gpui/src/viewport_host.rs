@@ -4,12 +4,18 @@
 //! `viewport-renderer`. The host reads the pixels from the image service itself: they never pass through the
 //! chrome. Preparing an image for the GPU is CPU work, so the host only describes it ([`ImageJob`]); the shell
 //! runs it off the UI thread and hands the result back ([`ViewportHost::accept`]).
+//!
+//! The camera lives here too (lot A4), as `viewport-engine`'s [`PhotoView`]: the chrome sends it semantic commands
+//! ([`ViewportHost::apply_view`]) and shows the zoom it reports. A command that changes the view presents a frame
+//! at once, without waiting for GPUI's next paint.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use decoded_image::DecodedImage;
 use serde::Serialize;
 use ui_kit::{Bounds, Pixels, Window};
+use viewport_engine::{PhotoView, PhotoViewCommand};
 use viewport_renderer::{ImagePass, Limits, PreparedImage, RenderError, prepare};
 use viewport_surface::{
     CalibrationPattern, DrawFrame, FrameRecord, LogicalRect, ReadbackReport, SurfaceError, ViewportSurface,
@@ -17,10 +23,12 @@ use viewport_surface::{
 };
 
 use crate::catalog::group_digits;
-use crate::image_service::ImageService;
+use crate::image_service::{CurrentImage, ImageService, Ticket};
 
 /// Frames kept for the autotest report; older ones are dropped.
 const MAX_FRAMES: usize = 200_000;
+/// View command timings kept for the latency report.
+const MAX_COMMAND_TIMINGS: usize = 10_000;
 
 /// One recorded frame with the phase it belongs to.
 #[derive(Clone, Debug, Serialize)]
@@ -131,11 +139,20 @@ pub struct ViewportHost {
     preparing: Option<(Arc<DecodedImage>, f32)>,
     /// sRGB-encoded colour around the image.
     background: [f32; 3],
+    /// The camera on the open photo.
+    view: PhotoView,
+    /// The request and the image the camera frames.
+    viewed: Option<(Ticket, Arc<DecodedImage>)>,
+    /// Where the image on the GPU is drawn. While that image is not yet the one the camera frames, it stays
+    /// where it was.
+    placement: Option<[f32; 4]>,
+    /// Milliseconds from a view command to the end of the present it caused.
+    command_timings: Vec<f64>,
 }
 
 impl ViewportHost {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             native: true,
             layer: None,
@@ -152,6 +169,10 @@ impl ViewportHost {
             shown: None,
             preparing: None,
             background: [0.0; 3],
+            view: PhotoView::new(),
+            viewed: None,
+            placement: None,
+            command_timings: Vec::new(),
         }
     }
 
@@ -177,8 +198,10 @@ impl ViewportHost {
     /// It needs the layer, for the device's limits and the display's headroom: before the first paint it answers
     /// `None`, and the caller asks again later.
     pub fn sync_image(&mut self, fallback: Fallback) -> Option<ImageJob> {
+        let current = self.images.as_ref().and_then(ImageService::current);
+        self.frame(current.as_ref(), fallback);
         let layer = self.layer.as_mut()?;
-        let Some(image) = self.images.as_ref().and_then(ImageService::current_image) else {
+        let Some(image) = current.map(|current| current.image) else {
             let content = match fallback {
                 Fallback::Keep => return None,
                 Fallback::Calibration => Content::Calibration,
@@ -213,6 +236,92 @@ impl ViewportHost {
             headroom,
             limits: Limits::of_device(layer.surface.device()),
         })
+    }
+
+    /// Points the camera at the service's current image. The same request at another resolution (a preview, then
+    /// its full image) keeps what is on screen where it is; another photo is fitted. It needs no layer.
+    fn frame(&mut self, current: Option<&CurrentImage>, fallback: Fallback) {
+        let Some(current) = current else {
+            if fallback != Fallback::Keep {
+                self.view.set_photo(None, false);
+                self.viewed = None;
+            }
+            return;
+        };
+        let (same_request, same_image) = self.viewed.as_ref().map_or((false, false), |(request, image)| {
+            (*request == current.request, Arc::ptr_eq(image, &current.image))
+        });
+        if !same_image {
+            let size = [current.image.width(), current.image.height()];
+            self.view.set_photo(Some(size), same_request);
+            self.viewed = Some((current.request, Arc::clone(&current.image)));
+        }
+    }
+
+    /// Applies a view command, and presents the result at once when it moved the photo. Answers whether the view
+    /// changed: its zoom, its place, or a drag starting or ending, which moves nothing yet.
+    pub fn apply_view(&mut self, command: PhotoViewCommand) -> bool {
+        let started = Instant::now();
+        let before = self.view.photo_rect_px();
+        if !self.view.apply(command) {
+            return false;
+        }
+        if self.view.photo_rect_px() != before
+            && self.present_async()
+            && self.command_timings.len() < MAX_COMMAND_TIMINGS
+        {
+            self.command_timings
+                .push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        true
+    }
+
+    /// Whether a drag of the photo is in progress.
+    pub const fn is_dragging_view(&self) -> bool {
+        self.view.is_dragging()
+    }
+
+    /// The zoom for the status bar: `ajusté · 20 %`, `zoom 141 %`. `None` when no photo is open.
+    #[must_use]
+    pub fn zoom_label(&self) -> Option<String> {
+        let percent = self.view.zoom_percent()?;
+        let percent = if percent < 10.0 {
+            format!("{percent:.1}").replace('.', ",")
+        } else {
+            format!("{percent:.0}")
+        };
+        Some(if self.view.is_fitted() {
+            format!("ajusté · {percent} %")
+        } else {
+            format!("zoom {percent} %")
+        })
+    }
+
+    /// The zoom in percent of source pixels, for the autotest report.
+    #[must_use]
+    pub fn zoom_percent(&self) -> Option<f64> {
+        self.view.zoom_percent()
+    }
+
+    /// Milliseconds from each view command to the end of the present it caused, in the order they ran.
+    #[must_use]
+    pub fn command_timings(&self) -> &[f64] {
+        &self.command_timings
+    }
+
+    /// Where the image on the GPU is drawn. The camera decides once that image is the one it frames; until then
+    /// (the next photo is still being prepared) the image stays where it was.
+    fn place(&mut self) -> Option<[f32; 4]> {
+        let framed = match (&self.shown, &self.viewed) {
+            (Some(shown), Some((_, viewed))) => Arc::ptr_eq(&shown.image, viewed),
+            _ => false,
+        };
+        if framed {
+            self.placement = self.view.photo_rect_px();
+        } else if self.shown.is_none() {
+            self.placement = None;
+        }
+        self.placement
     }
 
     /// Uploads a prepared image and shows it. A result that a later request superseded is dropped. Answers
@@ -307,7 +416,7 @@ impl ViewportHost {
 
     /// A host that never creates the native layer, for headless UI tests.
     #[must_use]
-    pub const fn headless() -> Self {
+    pub fn headless() -> Self {
         let mut host = Self::new();
         host.native = false;
         host
@@ -315,11 +424,18 @@ impl ViewportHost {
 
     /// Called from GPUI's paint of the viewport element: creates the layer on first use, then presents
     /// transactionally when the geometry changed or a repaint was requested.
-    pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &Window) {
+    ///
+    /// Answers whether the camera's view changed with the viewport's size: the chrome rendered its zoom before
+    /// this paint, so it must render again.
+    pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &Window) -> bool {
         self.bounds = Some(bounds);
         self.paints += 1;
+        let view_changed = self.view.set_viewport(
+            [f32::from(bounds.size.width), f32::from(bounds.size.height)],
+            window.scale_factor(),
+        );
         if !self.native {
-            return;
+            return view_changed;
         }
         if self.layer.is_none() && self.error.is_none() {
             match ViewportSurface::create(window) {
@@ -342,9 +458,11 @@ impl ViewportHost {
         let rect = logical(bounds);
         let force = std::mem::take(&mut self.force);
         let calibration = self.shows_calibration();
+        let placement = self.place();
         let Some(layer) = self.layer.as_mut() else {
-            return;
+            return view_changed;
         };
+        layer.images.set_placement(placement);
         let record = layer.surface.present_transactional(
             rect,
             window.scale_factor(),
@@ -352,14 +470,17 @@ impl ViewportHost {
             content(&mut layer.pattern, &mut layer.images, calibration),
         );
         self.push(record);
+        view_changed
     }
 
     /// Engine-owned asynchronous present at the current geometry. Returns false when there is no layer.
     pub fn present_async(&mut self) -> bool {
         let calibration = self.shows_calibration();
+        let placement = self.place();
         let Some(layer) = self.layer.as_mut() else {
             return false;
         };
+        layer.images.set_placement(placement);
         let record = layer
             .surface
             .present_async(content(&mut layer.pattern, &mut layer.images, calibration));

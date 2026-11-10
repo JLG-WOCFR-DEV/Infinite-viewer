@@ -334,7 +334,22 @@ for (const platform of ['darwin', 'linux', 'win32']) {
       `${id} runs on macOS only; Narrator and Orca passes stay manual (${platform})`,
     );
   }
+  assert(
+    ids.includes('v2-autotest-image') === (platform === 'darwin'),
+    `the autotest with an image runs on macOS only for now (${platform})`,
+  );
   const step = (id) => v2Plan.steps.find((candidate) => candidate.id === id);
+  assert(
+    platform !== 'darwin' ||
+      (step('v2-autotest-image').dependsOn?.includes('v2-build-autotest') &&
+        ids.indexOf('v2-autotest-image') > ids.indexOf('v2-autotest')),
+    `the autotest with an image must use the autotest build, after the plain autotest (${platform})`,
+  );
+  assert(
+    step('v2-build-autotest').args?.includes('infinite-viewer-decode-worker') &&
+      step('v2-build-autotest').args?.includes('infinite-viewer-gpui/autotest'),
+    `the autotest build must make the decode worker beside the app, without its fault points (${platform})`,
+  );
   assert(
     step('v2-autotest').dependsOn?.includes('v2-build-autotest') &&
       (platform !== 'darwin' ||

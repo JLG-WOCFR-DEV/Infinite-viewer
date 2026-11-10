@@ -48,6 +48,16 @@ mod actions {
             CloseOverlay,
             /// Shows where the diagnostic log is and the catalogue state.
             ShowDiagnostics,
+            /// Enlarges the photo by one step.
+            ZoomIn,
+            /// Reduces the photo by one step.
+            ZoomOut,
+            /// Shows the whole photo.
+            FitPhoto,
+            /// Shows the photo at 100 %.
+            ActualSize,
+            /// Goes from the fit to 100 % and back.
+            ToggleFit,
             /// Calibration: shows or hides the pattern over the open image.
             ToggleCalibration,
             /// Calibration: starts or stops the engine-owned animation.
@@ -578,6 +588,11 @@ fn binding(help_id: &str, keystroke: &str, context: Option<&str>) -> Option<KeyB
         "diagnostics" => KeyBinding::new(keystroke, ShowDiagnostics, context),
         "sidebar" | "calibration-sidebar" => KeyBinding::new(keystroke, ToggleSidebar, context),
         "theme" => KeyBinding::new(keystroke, ToggleTheme, context),
+        "zoom-in" => KeyBinding::new(keystroke, ZoomIn, context),
+        "zoom-out" => KeyBinding::new(keystroke, ZoomOut, context),
+        "fit" => KeyBinding::new(keystroke, FitPhoto, context),
+        "actual" => KeyBinding::new(keystroke, ActualSize, context),
+        "toggle-inspect" => KeyBinding::new(keystroke, ToggleFit, context),
         "quit" => KeyBinding::new(keystroke, Quit, context),
         "calibration-animation" => KeyBinding::new(keystroke, ToggleAnimation, context),
         "calibration-popover" => KeyBinding::new(keystroke, TogglePopover, context),

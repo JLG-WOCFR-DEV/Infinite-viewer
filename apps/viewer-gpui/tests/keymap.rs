@@ -216,10 +216,16 @@ fn the_skeleton_binds_what_it_implements() {
         "sidebar",
         "theme",
         "quit",
+        // Lot A4: the camera.
+        "zoom-in",
+        "zoom-out",
+        "fit",
+        "actual",
+        "toggle-inspect",
     ] {
         assert!(keymap::is_bound(help_id), "{help_id} should be bound");
     }
-    for help_id in ["open-folder", "rename", "trash", "preferences", "zoom-in"] {
+    for help_id in ["open-folder", "rename", "trash", "preferences", "fill"] {
         assert!(!keymap::is_bound(help_id), "{help_id} has no feature yet");
     }
 }

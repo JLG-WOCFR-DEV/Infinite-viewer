@@ -6,6 +6,9 @@
 //! Phases: readback, input routing and hit tests, engine-owned animation (asynchronous presents), a layout-only
 //! sidebar sweep, a programmatic window resize sweep, a real live-resize drag, and a popup over the viewport. Every
 //! step that resizes the window or posts events runs outside a GPUI update, because it re-enters GPUI.
+//!
+//! With `VIEWPORT_SURFACE_AUTOTEST_IMAGE=<file>` (lot A4), the file is opened first, so the same phases run with an
+//! image on the layer, and a last phase sends the camera scripted commands and times their presents.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +18,7 @@ use serde_json::json;
 #[cfg(target_os = "macos")]
 use ui_kit::{App, Entity};
 use ui_kit::{Context, Window, WindowVisibility};
+use viewport_engine::PhotoViewCommand;
 use viewport_surface::{Driver, FrameRecord, PhaseSummary, summarise};
 
 use crate::shell::Shell;
@@ -166,6 +170,7 @@ pub fn write_report_to(shell: &Shell, label: &str, out: &Path) -> String {
             .collect::<Vec<_>>(),
         "popup_frames_rendered": *shell.popup_frames.borrow(),
         "readback": shell.host.readback(),
+        "image": image_report(shell),
         "phases": summaries,
         "notes": shell.notes(),
     });
@@ -184,6 +189,24 @@ pub fn write_report_to(shell: &Shell, label: &str, out: &Path) -> String {
     }
     format!("{label}.json")
 }
+
+/// The image of the scenario, when `VIEWPORT_SURFACE_AUTOTEST_IMAGE` names one (lot A4): whether the layer shows
+/// it, and the time from each scripted view command to the end of the present it caused. That time is measured
+/// inside the app, from the command to the present call's return: it is not the delay to the photons.
+fn image_report(shell: &Shell) -> serde_json::Value {
+    json!({
+        "requested": std::env::var_os(IMAGE_ENV).is_some(),
+        "shown": shell.host.shows_image(),
+        "calibration_drawn": shell.host.shows_calibration(),
+        "zoom_percent": shell.host.zoom_percent(),
+        "command_to_present_ms": viewport_surface::distribution(shell.host.command_timings().to_vec(), "ms"),
+    })
+}
+
+/// An image to open before the scenario, so that every phase runs with it on the layer.
+const IMAGE_ENV: &str = "VIEWPORT_SURFACE_AUTOTEST_IMAGE";
+/// Scripted view commands of the `view` phase.
+const VIEW_COMMANDS: u16 = 120;
 
 /// Runs the scenario, then writes the report and quits (unless `VIEWPORT_SURFACE_KEEP_OPEN` is set).
 #[allow(
@@ -245,6 +268,30 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
             cx.notify();
         });
         sleep(200).await;
+
+        // 0. With an image named, open it and wait for the layer to show it: the phases below then run on it.
+        if let Some(path) = std::env::var_os(IMAGE_ENV).map(PathBuf::from) {
+            let _ = this.update(cx, |shell, cx| {
+                enter(shell, &driver, "image");
+                shell.open_image(path, cx);
+            });
+            let mut shown = false;
+            for _ in 0..100 {
+                sleep(100).await;
+                shown = this
+                    .update(cx, |shell, _| shell.host.shows_image())
+                    .unwrap_or(false);
+                if shown {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |shell, cx| {
+                shell.note(format!("image shown in the layer: {shown}"));
+                shell.host.request_repaint();
+                cx.notify();
+            });
+            sleep(300).await;
+        }
 
         // 1. Static frame and readback.
         let _ = this.update(cx, |shell, cx| {
@@ -366,6 +413,36 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         });
         let _ = this.update_in(cx, |shell, window, cx| shell.toggle_popup(window, cx));
         sleep(300).await;
+
+        // 7. The camera: scripted view commands, each presented at once by the host.
+        if this
+            .update(cx, |shell, _| shell.host.shows_image())
+            .unwrap_or(false)
+        {
+            let _ = this.update(cx, |shell, cx| {
+                enter(shell, &driver, "view");
+                shell.view_command(PhotoViewCommand::ActualSize { anchor: None }, cx);
+            });
+            sleep(100).await;
+            for step in 0..VIEW_COMMANDS {
+                // Zoom in and out about a point, then pan back and forth: every command changes the view.
+                let forward = (step / 10) % 2 == 0;
+                let command = if step % 2 == 0 {
+                    PhotoViewCommand::ZoomBy {
+                        anchor: Some([120.0, 90.0]),
+                        delta_log2: if forward { 0.05 } else { -0.05 },
+                    }
+                } else {
+                    PhotoViewCommand::PanBy {
+                        delta: if forward { [3.0, 2.0] } else { [-3.0, -2.0] },
+                    }
+                };
+                let _ = this.update(cx, |shell, cx| shell.view_command(command, cx));
+                sleep(16).await;
+            }
+            let _ = this.update(cx, |shell, cx| shell.view_command(PhotoViewCommand::Fit, cx));
+            sleep(200).await;
+        }
 
         let _ = this.update(cx, |shell, cx| {
             enter(shell, &driver, "done");

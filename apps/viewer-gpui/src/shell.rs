@@ -37,7 +37,9 @@ use crate::keymap::{
     ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar,
     ToggleTheme, VIEWER_CONTEXT, WriteReport,
 };
+use crate::keymap::{ActualSize, FitPhoto, ToggleFit, ZoomIn, ZoomOut};
 use crate::viewport_host::{Fallback, ViewportHost};
+use viewport_engine::{PHOTO_ZOOM_STEP_LOG2, PhotoViewCommand};
 
 pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// Interval of the engine-owned present loop while the pattern animates.
@@ -507,8 +509,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn paint_viewport(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
-        self.host.paint(bounds, window);
+    /// Answers whether the camera's view changed with the viewport, so that the chrome renders its zoom again.
+    fn paint_viewport(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+        let view_changed = self.host.paint(bounds, window);
         // Window-level taps: every pointer event GPUI dispatches during this frame.
         let inside = move |position: ui_kit::Point<Pixels>| bounds.contains(&position);
         let input = self.input.clone();
@@ -551,6 +554,7 @@ impl Shell {
                 input.pointer_in_viewport += u64::from(inside(event.position));
             }
         });
+        view_changed
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<'_, Self>) {
@@ -702,6 +706,119 @@ impl Shell {
     fn on_toggle_calibration(&mut self, _: &ToggleCalibration, _: &mut Window, cx: &mut Context<'_, Self>) {
         self.host.toggle_calibration();
         self.ran("Mire", cx);
+    }
+
+    /// Sends the camera a command (lot A4). The camera lives in the viewport host, which presents the new view
+    /// at once; the chrome only shows the zoom the host reports.
+    pub fn view_command(&mut self, command: PhotoViewCommand, cx: &mut Context<'_, Self>) {
+        if self.host.apply_view(command) {
+            cx.notify();
+        }
+    }
+
+    /// A window position in logical pixels from the viewport's top-left corner.
+    fn viewport_point(&self, position: ui_kit::Point<Pixels>) -> Option<[f32; 2]> {
+        let origin = self.host.bounds()?.origin;
+        Some([f32::from(position.x - origin.x), f32::from(position.y - origin.y)])
+    }
+
+    fn on_fit_photo(&mut self, _: &FitPhoto, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command(PhotoViewCommand::Fit, cx);
+    }
+
+    fn on_actual_size(&mut self, _: &ActualSize, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command(PhotoViewCommand::ActualSize { anchor: None }, cx);
+    }
+
+    fn on_toggle_fit(&mut self, _: &ToggleFit, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command(PhotoViewCommand::ToggleFit { anchor: None }, cx);
+    }
+
+    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let command = PhotoViewCommand::ZoomBy {
+            anchor: None,
+            delta_log2: PHOTO_ZOOM_STEP_LOG2,
+        };
+        self.view_command(command, cx);
+    }
+
+    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let command = PhotoViewCommand::ZoomBy {
+            anchor: None,
+            delta_log2: -PHOTO_ZOOM_STEP_LOG2,
+        };
+        self.view_command(command, cx);
+    }
+
+    /// A press in the viewport: a double-click goes from the fit to 100 % about the pointer and back, and any
+    /// other press starts a drag of the photo.
+    fn on_viewport_press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        window.focus(&self.pane_focus, cx);
+        let Some(position) = self.viewport_point(event.position) else {
+            return;
+        };
+        let command = if event.click_count >= 2 {
+            PhotoViewCommand::ToggleFit {
+                anchor: Some(position),
+            }
+        } else {
+            PhotoViewCommand::DragStart { position }
+        };
+        self.view_command(command, cx);
+    }
+
+    fn on_viewport_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.host.is_dragging_view() {
+            return;
+        }
+        if let Some(position) = self.viewport_point(event.position) {
+            self.view_command(PhotoViewCommand::DragTo { position }, cx);
+        }
+    }
+
+    fn on_viewport_release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command(PhotoViewCommand::DragEnd, cx);
+    }
+
+    /// A trackpad scroll moves the photo; a wheel, or a scroll with ⌘ or Ctrl held, zooms about the pointer.
+    fn on_viewport_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(position) = self.viewport_point(event.position) else {
+            return;
+        };
+        let (delta, precise) = match event.delta {
+            ui_kit::gpui::ScrollDelta::Pixels(delta) => ([f32::from(delta.x), f32::from(delta.y)], true),
+            ui_kit::gpui::ScrollDelta::Lines(delta) => ([delta.x, delta.y], false),
+        };
+        let command = if precise && !event.modifiers.platform && !event.modifiers.control {
+            PhotoViewCommand::PanBy { delta }
+        } else {
+            // A wheel notch is a quarter of a stop; 200 px of trackpad travel is one stop.
+            let stops = if precise {
+                delta[1] / 200.0
+            } else {
+                delta[1] * 0.25
+            };
+            PhotoViewCommand::ZoomBy {
+                anchor: Some(position),
+                delta_log2: f64::from(stops),
+            }
+        };
+        self.view_command(command, cx);
+    }
+
+    /// A pinch zooms about its centre. GPUI gives the change as a ratio: 0.1 is 10 % larger.
+    fn on_viewport_pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(position) = self.viewport_point(event.position) else {
+            return;
+        };
+        let ratio = f64::from(1.0 + event.delta);
+        if ratio > 0.0 {
+            let command = PhotoViewCommand::ZoomBy {
+                anchor: Some(position),
+                delta_log2: ratio.log2(),
+            };
+            self.view_command(command, cx);
+        }
     }
 
     fn on_toggle_fullscreen(
@@ -906,7 +1023,6 @@ impl Shell {
 
     fn viewport(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let entity = cx.entity();
-        let pane_focus = self.pane_focus.clone();
         let readback = self.host.readback().and_then(|readback| {
             readback
                 .surface
@@ -936,9 +1052,12 @@ impl Shell {
                 "Viewport : mire de calibration HDR"
             })
             .track_focus(&self.pane_focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&pane_focus, cx);
-            })
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_viewport_press))
+            .on_mouse_move(cx.listener(Self::on_viewport_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_viewport_release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_viewport_release))
+            .on_scroll_wheel(cx.listener(Self::on_viewport_scroll))
+            .on_pinch(cx.listener(Self::on_viewport_pinch))
             .flex_1()
             .h_full()
             .relative()
@@ -946,7 +1065,13 @@ impl Shell {
                 canvas(
                     |_, _, _| {},
                     move |bounds, (), window, cx| {
-                        entity.update(cx, |this, _| this.paint_viewport(bounds, window));
+                        let view_changed = entity.update(cx, |this, _| this.paint_viewport(bounds, window));
+                        if view_changed {
+                            // The chrome rendered its zoom before this paint. Ask for another frame once this
+                            // one is done, rather than from inside the paint.
+                            let entity = entity.clone();
+                            cx.defer(move |cx| entity.update(cx, |_, cx| cx.notify()));
+                        }
                     },
                 )
                 .absolute()
@@ -1048,6 +1173,9 @@ impl Shell {
             .when_some(self.host.reduction_note(), |this, note| {
                 this.child(status_item("status-image-scale", note.into()))
             })
+            .when_some(self.host.zoom_label(), |this, zoom| {
+                this.child(status_item("status-zoom", zoom.into()))
+            })
             .when_some(problem, |this, problem| {
                 this.child(status_item("status-problem", problem.into()))
             })
@@ -1099,6 +1227,11 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_toggle_calibration))
+            .on_action(cx.listener(Self::on_fit_photo))
+            .on_action(cx.listener(Self::on_actual_size))
+            .on_action(cx.listener(Self::on_toggle_fit))
+            .on_action(cx.listener(Self::on_zoom_in))
+            .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_toggle_animation))
             .on_action(cx.listener(Self::on_toggle_popover))
             .on_action(cx.listener(Self::on_read_back))

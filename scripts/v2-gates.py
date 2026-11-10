@@ -2,6 +2,7 @@
 """Local v2 gates that drive the real app: layer autotest, NSAccessibility snapshot, startup benchmark.
 
     python3 scripts/v2-gates.py autotest       # needs a `--features autotest` release build and an unlocked session
+    python3 scripts/v2-gates.py autotest-image # same, with an image on the layer and the decode worker built beside
     python3 scripts/v2-gates.py ax-snapshot [--update]   # same build, macOS only
     python3 scripts/v2-gates.py ax-focus [--update]      # same build, macOS only: what VoiceOver announces on ⌘F, Tab
     python3 scripts/v2-gates.py measure        # needs a product release build (no features)
@@ -26,10 +27,12 @@ import platform
 import re
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +53,11 @@ SEARCH_FIELD = ("AXTextField", "Filtrer les sources")
 RESIZE_ATOMIC_MIN = 0.99
 RESIZE_FRAMES_MIN = 200
 HIT_GRID_POINTS = 400
+# The scripted view commands of the autotest's `view` phase (lot A4): nearly all must change the view and present.
+VIEW_COMMANDS_MIN = 100
+# The image the `autotest-image` run opens: generated, and larger than the viewport on any display, so that the
+# fit is below 100 % and the photo can be moved at 100 %.
+AUTOTEST_IMAGE_SIZE = (3000, 2000)
 ASYNC_PRESENTS_MIN = 120
 BUDGETS = {
     "first_frame_p50_ms": 250.0,
@@ -250,6 +258,48 @@ def check(name: str, ok: bool, value, expectation: str) -> dict:
     return {"check": name, "ok": bool(ok), "value": value, "expected": expectation}
 
 
+def gradient_png(width: int, height: int) -> bytes:
+    """An 8-bit RGB PNG: red rises to the right, green downwards. No photo is needed to drive the camera."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    red = bytes(x * 255 // max(width - 1, 1) for x in range(width))
+    rows = bytearray()
+    for y in range(height):
+        row = bytearray(3 * width)
+        row[0::3] = red
+        row[1::3] = bytes([y * 255 // max(height - 1, 1)]) * width
+        row[2::3] = bytes([96]) * width
+        rows += b"\x00" + row
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 1)) + chunk(b"IEND", b"")
+
+
+def evaluate_image(report: dict) -> tuple[list[dict], dict]:
+    """Gated checks and published figures of the image an `autotest-image` run opened (lot A4).
+
+    The latency is published without a budget: it is the time from a view command to the return of the present it
+    caused, measured inside the app."""
+    image = report.get("image") or {}
+    latency = image.get("command_to_present_ms") or {}
+    checks = [
+        check(
+            "image shown in the layer",
+            image.get("requested") is True and image.get("shown") is True and image.get("calibration_drawn") is False,
+            {key: image.get(key) for key in ("requested", "shown", "calibration_drawn")},
+            "requested, shown, and the calibration pattern not drawn over it",
+        ),
+        check(
+            "view commands presented",
+            (latency.get("samples") or 0) >= VIEW_COMMANDS_MIN,
+            latency.get("samples"),
+            f">= {VIEW_COMMANDS_MIN}",
+        ),
+    ]
+    return checks, {"command_to_present_ms": latency, "zoom_percent": image.get("zoom_percent")}
+
+
 def machine_load() -> dict:
     """The one-minute load average against the core count: GPUI's frame pacing slips on a busy machine. Windows has
     no load average: `busy` is then unknown (None)."""
@@ -395,16 +445,25 @@ def window_events(report: dict) -> list[str]:
     return events
 
 
-def run_autotest() -> int:
-    require_binary()
+def run_autotest(with_image: bool = False) -> int:
+    """The scripted scenario on the real app. With `with_image`, a fixture is opened first, so every phase runs with
+    an image on the layer, and the camera phase is gated too (lot A4)."""
+    name = "autotest-image" if with_image else "autotest"
+    if with_image:
+        require_binary(BINARY, WORKER)
+    else:
+        require_binary()
     platform_name = host_platform()
-    out = OUT / f"autotest-{platform_name}"
+    out = OUT / f"{name}-{platform_name}"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as data:
-        environment = isolated_environment(
-            Path(data), {"VIEWPORT_SURFACE_AUTOTEST": "1", "VIEWPORT_SURFACE_OUT": str(out)}
-        )
+        extra = {"VIEWPORT_SURFACE_AUTOTEST": "1", "VIEWPORT_SURFACE_OUT": str(out)}
+        if with_image:
+            image = Path(data) / "autotest-gradient.png"
+            image.write_bytes(gradient_png(*AUTOTEST_IMAGE_SIZE))
+            extra["VIEWPORT_SURFACE_AUTOTEST_IMAGE"] = str(image)
+        environment = isolated_environment(Path(data), extra)
         started = time.perf_counter()
         process = subprocess.run([str(BINARY), "--theme", "light"], env=environment, cwd=ROOT, timeout=180, check=False)
         duration = time.perf_counter() - started
@@ -415,7 +474,11 @@ def run_autotest() -> int:
         return 1
     report = json.loads(report_path.read_text(encoding="utf-8"))
     checks, published = evaluate_autotest(report, platform_name)
-    passed = report_checks(f"autotest ({platform_name})", checks)
+    if with_image:
+        image_checks, image_published = evaluate_image(report)
+        checks += image_checks
+        published["image"] = image_published
+    passed = report_checks(f"{name} ({platform_name})", checks)
     load = machine_load()
     if not passed and published["hidden_phases"]:
         print(f"note: the window was not visible on screen when these phases began: {', '.join(published['hidden_phases'])}. "
@@ -428,7 +491,7 @@ def run_autotest() -> int:
         print(f"note: the machine was busy (load {load['loadavg_1m']} on {load['cores']} cores); a red frame-pacing "
               "check may come from that load. It stays red: rerun on an idle machine before concluding.")
     write_json(
-        OUT / f"autotest-gate-{platform_name}.json",
+        OUT / f"{name}-gate-{platform_name}.json",
         {
             "schema": "infinite-viewer/v2/local-gates/autotest@1",
             "platform": platform_name,
@@ -855,7 +918,7 @@ def run_measure() -> int:
 
 
 def main(arguments: list[str]) -> int:
-    if not arguments or arguments[0] not in ("autotest", "ax-snapshot", "ax-focus", "measure"):
+    if not arguments or arguments[0] not in ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure"):
         print(__doc__)
         return 2
     if arguments[0] in ("ax-snapshot", "ax-focus") and sys.platform != "darwin":
@@ -863,6 +926,8 @@ def main(arguments: list[str]) -> int:
         return 2
     if arguments[0] == "autotest":
         return run_autotest()
+    if arguments[0] == "autotest-image":
+        return run_autotest(with_image=True)
     if arguments[0] == "ax-snapshot":
         return run_ax_snapshot("--update" in arguments)
     if arguments[0] == "ax-focus":

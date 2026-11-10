@@ -4,8 +4,9 @@ use ui_kit::{Action, PaletteEntry};
 
 use crate::identity::APP_NAME;
 use crate::keymap::{
-    self, About, FocusSearch, OpenPalette, Quit, ReadBack, ShowDiagnostics, ShowShortcutHelp,
-    ToggleAnimation, ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
+    self, About, ActualSize, FitPhoto, FocusSearch, OpenPalette, Quit, ReadBack, ShowDiagnostics,
+    ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFit, ToggleFullscreen, TogglePopover,
+    ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
 };
 
 /// One command.
@@ -42,6 +43,36 @@ pub const COMMANDS: &[Command] = &[
         label: "Plein écran",
         keywords: "fullscreen",
         action: || Box::new(ToggleFullscreen),
+    },
+    Command {
+        shortcut_id: Some("fit"),
+        label: "Ajuster la photo",
+        keywords: "fit zoom entière whole",
+        action: || Box::new(FitPhoto),
+    },
+    Command {
+        shortcut_id: Some("actual"),
+        label: "Photo à 100 %",
+        keywords: "zoom taille réelle actual pixels",
+        action: || Box::new(ActualSize),
+    },
+    Command {
+        shortcut_id: Some("toggle-inspect"),
+        label: "Ajuster / 100 %",
+        keywords: "zoom inspect bascule",
+        action: || Box::new(ToggleFit),
+    },
+    Command {
+        shortcut_id: Some("zoom-in"),
+        label: "Agrandir",
+        keywords: "zoom in plus",
+        action: || Box::new(ZoomIn),
+    },
+    Command {
+        shortcut_id: Some("zoom-out"),
+        label: "Réduire",
+        keywords: "zoom out moins",
+        action: || Box::new(ZoomOut),
     },
     Command {
         shortcut_id: Some("help"),

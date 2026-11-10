@@ -52,6 +52,35 @@ def broken(path, value):
 
 
 assert failed(GOOD) == [], failed(GOOD)
+
+# Lot A4: an `autotest-image` run also gates the image on the layer and the camera's presents.
+IMAGE = {
+    "requested": True,
+    "shown": True,
+    "calibration_drawn": False,
+    "zoom_percent": 100.0,
+    "command_to_present_ms": {"samples": 120, "p50": 1.2, "p95": 2.5, "p99": 4.0, "max": 6.1, "unit": "ms"},
+}
+
+
+def image_failures(**changes):
+    checks, _ = gates.evaluate_image({"image": IMAGE | changes})
+    return [item["check"] for item in checks if not item["ok"]]
+
+
+assert image_failures() == []
+png = gates.gradient_png(5, 3)
+assert png.startswith(b"\x89PNG\r\n\x1a\n") and png[12:16] == b"IHDR" and png.endswith(b"IEND\xaeB`\x82")
+assert png[16:24] == (5).to_bytes(4, "big") + (3).to_bytes(4, "big"), "the header carries the size"
+assert gates.evaluate_image({"image": IMAGE})[1]["command_to_present_ms"]["p95"] == 2.5
+assert image_failures(shown=False) == ["image shown in the layer"]
+assert image_failures(calibration_drawn=True) == ["image shown in the layer"], "the pattern must not hide the image"
+assert image_failures(requested=False) == ["image shown in the layer"]
+assert image_failures(command_to_present_ms={"samples": 99}) == ["view commands presented"]
+assert [item["check"] for item in gates.evaluate_image(GOOD)[0] if not item["ok"]] == [
+    "image shown in the layer",
+    "view commands presented",
+], "a report without an image fails closed"
 _, published = gates.evaluate_autotest(GOOD)
 assert published["layout_only_atomic"] == "110/110"
 assert published["requested_transactions"]["layout_only"] == 110
