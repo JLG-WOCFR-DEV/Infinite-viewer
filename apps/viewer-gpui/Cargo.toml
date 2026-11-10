@@ -36,6 +36,7 @@ thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit" }
+uuid.workspace = true
 # The V1's pure session crate: folder listing, natural order and navigation (lot A5).
 native-path-key = { package = "infinite-viewer-native-path-key", path = "../../crates/native-path-key" }
 viewer-session = { package = "infinite-viewer-viewer-session", path = "../../crates/viewer-session" }
@@ -50,4 +51,3 @@ viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../..
 base64.workspace = true
 tempfile.workspace = true
 ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit", features = [ "test-support" ] }
-uuid.workspace = true

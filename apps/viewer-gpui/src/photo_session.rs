@@ -1,4 +1,5 @@
-//! The photos beside the one that was opened (lot A5): previous and next in its folder.
+//! The photos beside the one that was opened (lot A5): previous and next in its folder, or among the photos of
+//! a catalogue source (lot A6).
 //!
 //! The state machine is `viewer-session`'s, written for the V1's Photo view and reused as it is: the opened file is
 //! shown at once, its folder is listed afterwards and off the UI thread, and a navigation asked meanwhile is
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use native_path_key::NativePathKey;
 use viewer_session::{
-    DirectFolderListing, EnumerateError, EnumerationCancellation, NavigateCommand, SessionId, SessionItem,
+    DirectFolderListing, EnumerateError, EnumerationCancellation, NavigateCommand, SessionItem,
     SourceCapabilityId, SourceRef, ViewerSession, enumerate_direct_folder, enumerate_direct_siblings,
 };
 
@@ -31,10 +32,18 @@ impl Position {
     }
 }
 
-/// The opened photo and, once listed, the photos of its folder.
+/// The photos previous and next walk: the opened photo's folder, or a catalogue source's photos (lot A6).
 #[derive(Debug, Clone)]
 pub struct PhotoSession {
-    session: ViewerSession,
+    photos: Photos,
+}
+
+#[derive(Debug, Clone)]
+enum Photos {
+    /// The opened photo and, once listed, the photos of its folder.
+    Folder(Box<ViewerSession>),
+    /// Photos in an order given once, as a catalogue source lists them.
+    List { paths: Vec<PathBuf>, index: usize },
 }
 
 impl PhotoSession {
@@ -52,14 +61,16 @@ impl PhotoSession {
             file_name,
         };
         Some(Self {
-            session: ViewerSession::open_file(item, capability_id),
+            photos: Photos::Folder(Box::new(ViewerSession::open_file(item, capability_id))),
         })
     }
 
-    /// Tells this session from one opened later, whose listing must not be applied here.
+    /// A session on `paths` in the order given, on its first photo. `None` when there is none.
     #[must_use]
-    pub const fn id(&self) -> SessionId {
-        self.session.id()
+    pub fn of_list(paths: Vec<PathBuf>) -> Option<Self> {
+        (!paths.is_empty()).then_some(Self {
+            photos: Photos::List { paths, index: 0 },
+        })
     }
 
     /// The folder's photos, read from the disk. **Blocks**: call it off the UI thread.
@@ -85,25 +96,40 @@ impl PhotoSession {
     }
 
     /// Applies the folder's listing. Answers the photo to open when a navigation asked before the listing
-    /// arrived moved away from the opened one.
+    /// arrived moved away from the opened one. A list of photos has no listing to wait for.
     pub fn apply_listing(&mut self, listing: DirectFolderListing) -> Option<PathBuf> {
         let before = self.requested_path();
-        if let Err(error) = self.session.apply_direct_listing(listing) {
+        let Photos::Folder(session) = &mut self.photos else {
+            return None;
+        };
+        if let Err(error) = session.apply_direct_listing(listing) {
             tracing::warn!(target: "images", %error, "the folder listing cannot be applied");
             return None;
         }
         self.requested_path().filter(|path| Some(path) != before.as_ref())
     }
 
-    /// Moves to another photo of the folder. Answers the photo to open, or `None` when there is nowhere to go
-    /// (an end of the folder) or the folder is not listed yet: the move is then kept for
-    /// [`Self::apply_listing`].
+    /// Moves to another photo. Answers the photo to open, or `None` when there is nowhere to go (an end of the
+    /// photos) or the folder is not listed yet: the move is then kept for [`Self::apply_listing`].
     pub fn navigate(&mut self, command: NavigateCommand) -> Option<PathBuf> {
         let before = self.requested_path();
-        let revision = self.session.content_revision();
-        if let Err(error) = self.session.navigate(revision, command) {
-            tracing::warn!(target: "images", %error, "navigation refused");
-            return None;
+        match &mut self.photos {
+            Photos::Folder(session) => {
+                let revision = session.content_revision();
+                if let Err(error) = session.navigate(revision, command) {
+                    tracing::warn!(target: "images", %error, "navigation refused");
+                    return None;
+                }
+            }
+            Photos::List { paths, index } => {
+                let last = paths.len().saturating_sub(1);
+                *index = match command {
+                    NavigateCommand::Previous => index.saturating_sub(1),
+                    NavigateCommand::Next => index.saturating_add(1).min(last),
+                    NavigateCommand::First => 0,
+                    NavigateCommand::Last => last,
+                };
+            }
         }
         self.requested_path().filter(|path| Some(path) != before.as_ref())
     }
@@ -111,30 +137,49 @@ impl PhotoSession {
     /// The photo the session wants shown.
     #[must_use]
     pub fn requested_path(&self) -> Option<PathBuf> {
-        let requested = self.session.requested_item_id()?;
-        self.session
-            .items()
-            .iter()
-            .find(|item| item.item_id == requested)
-            .and_then(|item| item.path_key.to_path_buf().ok())
+        match &self.photos {
+            Photos::Folder(session) => {
+                let requested = session.requested_item_id()?;
+                session
+                    .items()
+                    .iter()
+                    .find(|item| item.item_id == requested)
+                    .and_then(|item| item.path_key.to_path_buf().ok())
+            }
+            Photos::List { paths, index } => paths.get(*index).cloned(),
+        }
     }
 
-    /// Where the requested photo stands in its folder, once the folder is listed.
+    /// Where the requested photo stands among the photos; for a folder, once it is listed.
     #[must_use]
     pub fn position(&self) -> Option<Position> {
-        let snapshot = self.session.snapshot();
-        Some(Position {
-            index: snapshot.index?,
-            total: snapshot.total?,
-        })
+        match &self.photos {
+            Photos::Folder(session) => {
+                let snapshot = session.snapshot();
+                Some(Position {
+                    index: snapshot.index?,
+                    total: snapshot.total?,
+                })
+            }
+            Photos::List { paths, index } => Some(Position {
+                index: u64::try_from(index.saturating_add(1)).ok()?,
+                total: u64::try_from(paths.len()).ok()?,
+            }),
+        }
     }
 
     #[must_use]
     pub fn can_go(&self, command: NavigateCommand) -> bool {
-        let snapshot = self.session.snapshot();
+        let (previous, next) = match &self.photos {
+            Photos::Folder(session) => {
+                let snapshot = session.snapshot();
+                (snapshot.can_previous, snapshot.can_next)
+            }
+            Photos::List { paths, index } => (*index > 0, index.saturating_add(1) < paths.len()),
+        };
         match command {
-            NavigateCommand::Previous | NavigateCommand::First => snapshot.can_previous,
-            NavigateCommand::Next | NavigateCommand::Last => snapshot.can_next,
+            NavigateCommand::Previous | NavigateCommand::First => previous,
+            NavigateCommand::Next | NavigateCommand::Last => next,
         }
     }
 }

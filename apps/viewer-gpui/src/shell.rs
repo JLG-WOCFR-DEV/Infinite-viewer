@@ -21,7 +21,7 @@ use ui_kit::theme::{self, Mode};
 use ui_kit::{
     AnyWindowHandle, App, Bounds, ButtonStyle, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
     KeyUpEvent, MenuBar, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
-    Render, Role, ScrollWheelEvent, SharedString, Subscription, Table, TableColumn, TableSource,
+    Render, Role, ScrollWheelEvent, SharedString, Subscription, Table, TableColumn, TableEvent, TableSource,
     TextFieldEvent, TextFieldState, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
     button, canvas, decorative_text, div, point, px, relative, rgb, rgba, size, text, text_field,
     text_with_id, toggle_button,
@@ -116,6 +116,12 @@ impl SourceRows {
             .filter(|(_, source)| ui_kit::palette::fold(&source.name).contains(&query))
             .map(|(index, _)| index)
             .collect();
+    }
+
+    /// The source on the visible row `row`.
+    #[must_use]
+    pub fn visible_source(&self, row: usize) -> Option<&SourceSummary> {
+        self.visible.get(row).and_then(|&index| self.all.get(index))
     }
 
     /// Names of the visible sources, in order.
@@ -272,14 +278,21 @@ impl Shell {
         let pane_focus = cx.focus_handle().tab_stop(true);
         let search = TextFieldState::new("Filtrer les sources…", window, cx);
         let sources = cx.new(|cx| Table::new("sources", "Sources", SourceRows::new(), cx));
-        let subscriptions = vec![search.subscribe(window, cx, |shell, event, _, cx| {
-            if event == TextFieldEvent::Changed {
-                let query = shell.search.value(cx);
-                shell
-                    .sources
-                    .update(cx, |table, cx| table.source_mut(cx).filter(&query));
-            }
-        })];
+        let subscriptions = vec![
+            search.subscribe(window, cx, |shell, event, _, cx| {
+                if event == TextFieldEvent::Changed {
+                    let query = shell.search.value(cx);
+                    shell
+                        .sources
+                        .update(cx, |table, cx| table.source_mut(cx).filter(&query));
+                }
+            }),
+            // Lot A6: choosing a source walks its photos.
+            cx.subscribe(&sources, |shell, _, event: &TableEvent, cx| {
+                let TableEvent::Selected(row) = event;
+                shell.open_source_row(*row, cx);
+            }),
+        ];
         if options.native_viewport {
             // The display headroom moves with brightness, ambient light and display changes, without any layout
             // change: poll it, and retry presents the compositor refused.
@@ -567,11 +580,60 @@ impl Shell {
                     Ok(None) => ViewerError::NoPhotoInFolder,
                     Err(error) => ViewerError::FolderUnreadable(error),
                 };
-                let causes = crate::error::causes(&error);
-                tracing::warn!(target: "images", %error, %causes, "the folder cannot be opened");
-                // Nothing of this opening will reach the screen: supersede what the service holds.
-                let _ = this.images.begin();
-                this.set_image(ImageState::Failed { file_name, error }, cx);
+                this.fail_opening(file_name, error, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// An opening that found nothing to show says why where the photo would be.
+    fn fail_opening(&mut self, file_name: String, error: ViewerError, cx: &mut Context<'_, Self>) {
+        let causes = crate::error::causes(&error);
+        tracing::warn!(target: "images", %error, %causes, "nothing can be opened");
+        // Nothing of this opening will reach the screen: supersede what the service holds.
+        let _ = self.images.begin();
+        self.set_image(ImageState::Failed { file_name, error }, cx);
+    }
+
+    /// Opens the source on the sidebar's visible row `row` (lot A6): its photos are read from the catalogue, off
+    /// the UI thread and without writing, in the order the V1's grid shows them, and the first one is opened.
+    /// Previous and next then walk the source. This is not the Grid: there are no thumbnails.
+    pub fn open_source_row(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        let Some(source) = self.sources.read(cx).source().visible_source(row).cloned() else {
+            return;
+        };
+        let Some(catalog) = self.paths.as_ref().map(|paths| paths.catalog.clone()) else {
+            return;
+        };
+        self.openings += 1;
+        let opening = self.openings;
+        self.photos = None;
+        self.set_image(
+            ImageState::Decoding {
+                file_name: source.name.clone(),
+            },
+            cx,
+        );
+        let photos = cx
+            .background_executor()
+            .spawn(async move { crate::catalog::read_source_photos(&catalog, source.id) });
+        cx.spawn(async move |this, cx| {
+            let photos = photos.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.openings != opening {
+                    return;
+                }
+                let session = match photos.map(PhotoSession::of_list) {
+                    Ok(Some(session)) => session,
+                    Ok(None) => return this.fail_opening(source.name, ViewerError::NoPhotoInFolder, cx),
+                    Err(error) => return this.fail_opening(source.name, error, cx),
+                };
+                let first = session.requested_path();
+                this.photos = Some(session);
+                if let Some(first) = first {
+                    this.open_image(first, cx);
+                }
+                cx.notify();
             });
         })
         .detach();

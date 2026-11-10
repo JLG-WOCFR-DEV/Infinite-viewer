@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use catalog_store::{AssetRecord, CatalogStore, CatalogStoreConfig, RootRecord};
+use catalog_store::{AssetLocationRecord, AssetRecord, CatalogStore, CatalogStoreConfig, RootRecord};
 use infinite_viewer_gpui::catalog::{CatalogSummary, SourceSummary};
 use infinite_viewer_gpui::image_service::ImageService;
 use infinite_viewer_gpui::shell::{Shell, ShellOptions};
@@ -65,14 +65,17 @@ pub fn summary() -> CatalogSummary {
         sources: 3,
         recent_sources: vec![
             SourceSummary {
+                id: Uuid::from_u128(1),
                 name: "Été 2024".to_owned(),
                 photos: 1204,
             },
             SourceSummary {
+                id: Uuid::from_u128(2),
                 name: "Studio".to_owned(),
                 photos: 87,
             },
             SourceSummary {
+                id: Uuid::from_u128(3),
                 name: "Voyages".to_owned(),
                 photos: 3,
             },
@@ -186,6 +189,82 @@ fn fixture(directory: &Path, name: &str, encoded: &str) -> PathBuf {
     let path = directory.join(name);
     if let Err(error) = std::fs::write(&path, bytes) {
         panic!("fixture: {error}");
+    }
+    path
+}
+
+/// The identifier of [`photo_catalog`]'s source.
+pub const ALBUM_SOURCE: u128 = 7;
+
+/// A catalogue owned by a "V1" that has since closed it, whose one source, « Album », holds real photos: three
+/// AVIF files, one file the catalogue lists but the disk has lost, and one photo the catalogue knows is missing.
+/// Answers the catalogue's path.
+pub fn photo_catalog(directory: &Path) -> PathBuf {
+    let album = directory.join("library").join("Album");
+    if let Err(error) = std::fs::create_dir_all(&album) {
+        panic!("album: {error}");
+    }
+    let fixture = avif_fixture(&album);
+    for name in ["b.avif", "c 10.avif", "c 2.avif"] {
+        if let Err(error) = std::fs::copy(&fixture, album.join(name)) {
+            panic!("copy: {error}");
+        }
+    }
+    if let Err(error) = std::fs::remove_file(&fixture) {
+        panic!("remove: {error}");
+    }
+    let path = directory.join("catalog").join("infinite-viewer.sqlite3");
+    let store = match CatalogStore::open(&CatalogStoreConfig::local_default(path.clone())) {
+        Ok(store) => store,
+        Err(error) => panic!("photo catalogue: {error}"),
+    };
+    let root = RootRecord {
+        id: Uuid::from_u128(ALBUM_SOURCE),
+        path: album,
+        volume_id: None,
+        created_at: 1,
+    };
+    if let Err(error) = store.upsert_root(&root) {
+        panic!("photo root: {error}");
+    }
+    let photos = [
+        ("b.avif", false),
+        ("c 10.avif", false),
+        ("c 2.avif", false),
+        ("gone from disk.avif", false),
+        ("known missing.avif", true),
+    ];
+    for (id, (name, missing)) in (20_u128..).zip(photos) {
+        let asset = AssetRecord {
+            id: Uuid::from_u128(id),
+            content_hash: None,
+            media_type: "image/avif".to_owned(),
+            width: Some(256),
+            height: Some(48),
+            captured_at: None,
+            rating: 0,
+            favorite: false,
+            label: None,
+            missing,
+            geometry_revision: 0,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let location = AssetLocationRecord {
+            asset_id: asset.id,
+            root_id: root.id,
+            relative_path: PathBuf::from(name),
+            file_id: None,
+            byte_size: 1,
+            modified_at: 1,
+            last_seen_at: 1,
+        };
+        if let Err(error) = store
+            .upsert_asset(&asset)
+            .and_then(|()| store.upsert_asset_location(&location))
+        {
+            panic!("photo asset: {error}");
+        }
     }
     path
 }
