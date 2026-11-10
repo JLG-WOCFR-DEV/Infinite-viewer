@@ -108,6 +108,34 @@ Les tailles sont des estimations en jours d'agent.
   complète. Sinon décoder, afficher, puis écrire l'aperçu.
 - **Fait quand.** Un test montre que la deuxième ouverture donne des pixels sans attendre le worker. Le budget
   disque est respecté. L'aperçu garde la marge HDR de l'image complète.
+- **État au 10 novembre 2026 : fait**, commit `c79567e`.
+  - Le cache vit dans le dossier de caches de l'OS, pas dans le dossier de données : `~/Library/Caches/<bundle>/previews`
+    sur macOS, `%LOCALAPPDATA%` sur Windows, `$XDG_CACHE_HOME` ou `~/.cache` ailleurs. Il se reconstruit, donc il
+    n'a pas sa place dans les sauvegardes. Avec `INFINITE_VIEWER_PREVIEW_DATA_DIR`, il reste sous ce dossier.
+  - Une demande a trois étapes, toutes hors du fil de l'interface. `ImageService::preview` hache le fichier et lit
+    son aperçu ; `decode` décode l'image complète, en même temps ; `store_previews` écrit l'aperçu une fois l'état
+    « prêt » affiché. Le cache ne s'ouvre qu'à la première demande, jamais au lancement.
+  - Le chrome reçoit un nouvel état, `ImageState::Preview` : « nom · aperçu 2 048 × 1 365 px · encodage · décodage
+    en cours… ». L'image complète le remplace, et un aperçu arrivé après elle est ignoré.
+  - Si le décodage échoue alors qu'un aperçu est affiché, la barre d'état dit l'erreur et l'aperçu reste l'image
+    courante.
+  - Le cache ne fait jamais échouer un décodage. S'il ne peut pas s'ouvrir, se lire ou s'écrire, l'app l'écrit
+    dans son journal et continue sans lui.
+  - Un fichier modifié entre le hachage et la fin du décodage n'est pas mis en cache : la clé ne nommerait plus
+    les bons pixels. La comparaison porte sur la taille et la date du fichier.
+  - `preview-cache` gagne `PreviewKey::of_reader`, qui hache le fichier sans le charger en mémoire, et
+    `PreviewCache::contains`.
+  - Neuf tests d'intégration avec le vrai worker, dans `apps/viewer-gpui/tests/image_previews.rs`. La deuxième
+    ouverture rend les pixels d'un service dont le worker ne peut pas démarrer. Un aperçu réduit à 64 px garde la
+    description de travail (donc la marge HDR), l'encodage de la source et la gain map. Deux aperçus pour un
+    budget d'un seul : le plus ancien part. Trois défauts introduits exprès font échouer quatre de ces tests.
+  - Reste ouvert :
+    - Le hachage lit tout le fichier avant de répondre : pour un TIFF de 1 Gio, l'aperçu arrive après cette
+      lecture. Le temps n'est pas mesuré ; A5 le mesurera avec le temps d'ouverture.
+    - Une demande occupe maintenant deux fils du pool de GPUI, puis un troisième pour l'écriture.
+    - L'aperçu d'une image plus petite que 2048 px est l'image entière : le cache l'écrit quand même.
+    - Le temps de premier rendu, la mémoire au repos et la taille du binaire ne sont pas remesurés : l'app lie
+      maintenant `preview-cache`. Le prochain `npm run quality:v2` tranchera, comme pour A1.
 
 #### A3. Passe d'image dans la couche — 4 j
 
