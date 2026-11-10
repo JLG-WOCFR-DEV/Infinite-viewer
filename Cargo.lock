@@ -5151,6 +5151,7 @@ dependencies = [
  "infinite-viewer-media-transport",
  "infinite-viewer-preview-cache",
  "infinite-viewer-ui-kit",
+ "infinite-viewer-viewport-renderer",
  "infinite-viewer-viewport-surface",
  "serde",
  "serde_json",
@@ -5471,6 +5472,20 @@ dependencies = [
  "glam",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "infinite-viewer-viewport-renderer"
+version = "0.0.1"
+dependencies = [
+ "atlas-color-core",
+ "bytemuck",
+ "infinite-viewer-decoded-image",
+ "infinite-viewer-preview-cache",
+ "infinite-viewer-v2-conformance",
+ "infinite-viewer-viewport-surface",
+ "pollster 0.4.0",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

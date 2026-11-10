@@ -30,7 +30,8 @@ pub use platform::{Driver, HitTestGrid, display_inventory};
 pub use platform::{NativeLayer, forward_accessibility_focus, layer_events};
 pub use raw_window_handle;
 pub use surface::{
-    DrawFrame, FrameTarget, ReadbackError, Snapshot, SurfaceError, SurfaceReport, ViewportSurface,
+    DrawFrame, FrameTarget, ReadbackError, Snapshot, Staging, SurfaceError, SurfaceReport, ViewportSurface,
+    copy_to_buffer, read_staging,
 };
 /// wgpu pinned to the exact version GPUI renders with on Linux, so an X11 fallback can share its device.
 pub use wgpu_v2 as wgpu;

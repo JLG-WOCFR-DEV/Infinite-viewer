@@ -5,7 +5,7 @@ use ui_kit::{Action, PaletteEntry};
 use crate::identity::APP_NAME;
 use crate::keymap::{
     self, About, FocusSearch, OpenPalette, Quit, ReadBack, ShowDiagnostics, ShowShortcutHelp,
-    ToggleAnimation, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
+    ToggleAnimation, ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
 };
 
 /// One command.
@@ -60,6 +60,12 @@ pub const COMMANDS: &[Command] = &[
         label: "Journal de diagnostic",
         keywords: "log diagnostics",
         action: || Box::new(ShowDiagnostics),
+    },
+    Command {
+        shortcut_id: None,
+        label: "Mire : afficher ou masquer",
+        keywords: "calibration hdr image",
+        action: || Box::new(ToggleCalibration),
     },
     Command {
         shortcut_id: Some("calibration-animation"),

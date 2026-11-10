@@ -1,0 +1,27 @@
+[package]
+name = "infinite-viewer-viewport-renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 renderer: draws a decoded image into the viewport layer for the display it is on (lot A3)."
+
+[lib]
+name = "viewport_renderer"
+
+[dependencies]
+atlas-color-core = { path = "../color-core" }
+bytemuck.workspace = true
+infinite-viewer-decoded-image = { path = "../decoded-image" }
+infinite-viewer-preview-cache = { path = "../preview-cache" }
+infinite-viewer-viewport-surface = { path = "../viewport-surface" }
+thiserror.workspace = true
+
+[dev-dependencies]
+infinite-viewer-v2-conformance = { path = "../v2-conformance" }
+pollster.workspace = true
+
+[lints]
+workspace = true

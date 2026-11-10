@@ -23,5 +23,5 @@ export PKG_CONFIG="$root/scripts/v2-stub-pkg-config.sh"
 export PKG_CONFIG_ALLOW_CROSS=1
 # Its own target directory: stub-built C objects never mix with real artefacts.
 exec cargo clippy --locked --target "$target" --target-dir "$root/target/cross-check" --all-targets --all-features \
-  -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-decoded-image -p infinite-viewer-media-transport -p infinite-viewer-preview-cache \
+  -p infinite-viewer-gpui -p infinite-viewer-ui-kit -p infinite-viewer-viewport-surface -p infinite-viewer-viewport-renderer -p infinite-viewer-decoded-image -p infinite-viewer-media-transport -p infinite-viewer-preview-cache \
   -- -D warnings

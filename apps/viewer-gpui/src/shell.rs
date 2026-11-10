@@ -34,10 +34,10 @@ use crate::identity::{APP_NAME, Paths};
 use crate::image_service::{self, ImageService, ImageState};
 use crate::keymap::{
     self, About, CloseOverlay, FocusSearch, OpenPalette, PANE_CONTEXT, ReadBack, ShowDiagnostics,
-    ShowShortcutHelp, ToggleAnimation, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
-    VIEWER_CONTEXT, WriteReport,
+    ShowShortcutHelp, ToggleAnimation, ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar,
+    ToggleTheme, VIEWER_CONTEXT, WriteReport,
 };
-use crate::viewport_host::ViewportHost;
+use crate::viewport_host::{Fallback, ViewportHost};
 
 pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// Interval of the engine-owned present loop while the pattern animates.
@@ -277,6 +277,9 @@ impl Shell {
                             this.host.request_repaint();
                             cx.notify();
                         }
+                        // A gain map follows the headroom; and an image that arrived before the layer existed
+                        // is picked up here.
+                        this.sync_viewport(cx);
                     });
                     if alive.is_err() {
                         break;
@@ -290,12 +293,17 @@ impl Shell {
             crate::autotest::spawn(window, cx);
         }
         window.focus(&pane_focus, cx);
+        let images = options
+            .images
+            .unwrap_or_else(|| ImageService::beside_executable(None));
+        let mut host = if options.native_viewport {
+            ViewportHost::new()
+        } else {
+            ViewportHost::headless()
+        };
+        host.set_images(images.clone());
         Self {
-            host: if options.native_viewport {
-                ViewportHost::new()
-            } else {
-                ViewportHost::headless()
-            },
+            host,
             focus,
             pane_focus,
             search,
@@ -318,9 +326,7 @@ impl Shell {
             last_command: SharedString::default(),
             paths: options.paths,
             startup_problem: options.startup_problem,
-            images: options
-                .images
-                .unwrap_or_else(|| ImageService::beside_executable(None)),
+            images,
             image: ImageState::Idle,
             _subscriptions: subscriptions,
         }
@@ -419,10 +425,37 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows `state` in the status bar.
+    /// Shows `state` in the status bar, and brings the viewport in line with the image service.
     pub fn set_image(&mut self, state: ImageState, cx: &mut Context<'_, Self>) {
         self.image = state;
+        self.sync_viewport(cx);
         cx.notify();
+    }
+
+    /// Shows the image service's current image in the viewport layer (lot A3). The host reads the pixels itself;
+    /// their preparation for the GPU runs off the UI thread, and the layer keeps what it shows meanwhile.
+    fn sync_viewport(&mut self, cx: &Context<'_, Self>) {
+        let background = theme::palette(cx).background.to_rgb();
+        self.host
+            .set_background([background.r, background.g, background.b]);
+        let fallback = match self.image {
+            ImageState::Idle => Fallback::Calibration,
+            ImageState::Decoding { .. } | ImageState::Preview(_) | ImageState::Ready(_) => Fallback::Keep,
+            ImageState::Failed { .. } => Fallback::Blank,
+        };
+        let Some(job) = self.host.sync_image(fallback) else {
+            return;
+        };
+        let prepare = cx.background_executor().spawn(async move { job.run() });
+        cx.spawn(async move |this, cx| {
+            let frame = prepare.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.host.accept(frame) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     #[must_use]
@@ -662,7 +695,13 @@ impl Shell {
 
     fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<'_, Self>) {
         theme::toggle(cx);
+        self.sync_viewport(cx);
         self.ran("Thème", cx);
+    }
+
+    fn on_toggle_calibration(&mut self, _: &ToggleCalibration, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.host.toggle_calibration();
+        self.ran("Mire", cx);
     }
 
     fn on_toggle_fullscreen(
@@ -1006,6 +1045,9 @@ impl Shell {
             .when_some(self.image.status_line(), |this, image| {
                 this.child(status_item("status-image", image.into()))
             })
+            .when_some(self.host.reduction_note(), |this, note| {
+                this.child(status_item("status-image-scale", note.into()))
+            })
             .when_some(problem, |this, problem| {
                 this.child(status_item("status-problem", problem.into()))
             })
@@ -1056,6 +1098,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_close_overlay))
+            .on_action(cx.listener(Self::on_toggle_calibration))
             .on_action(cx.listener(Self::on_toggle_animation))
             .on_action(cx.listener(Self::on_toggle_popover))
             .on_action(cx.listener(Self::on_read_back))

@@ -48,6 +48,8 @@ mod actions {
             CloseOverlay,
             /// Shows where the diagnostic log is and the catalogue state.
             ShowDiagnostics,
+            /// Calibration: shows or hides the pattern over the open image.
+            ToggleCalibration,
             /// Calibration: starts or stops the engine-owned animation.
             ToggleAnimation,
             /// Calibration: opens or closes the popover over the viewport.

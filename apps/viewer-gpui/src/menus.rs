@@ -8,7 +8,7 @@ use ui_kit::{App, Menu, MenuItem};
 use crate::identity::APP_NAME;
 use crate::keymap::{
     About, FocusSearch, OpenPalette, Quit, ReadBack, ShowDiagnostics, ShowShortcutHelp, ToggleAnimation,
-    ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
+    ToggleCalibration, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
 };
 
 /// The menus, top level first.
@@ -26,6 +26,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Basculer clair / sombre", ToggleTheme),
             MenuItem::action("Plein écran", ToggleFullscreen),
             MenuItem::separator(),
+            MenuItem::action("Mire : afficher ou masquer", ToggleCalibration),
             MenuItem::action("Mire : animation", ToggleAnimation),
             MenuItem::action("Mire : popover au-dessus du viewport", TogglePopover),
             MenuItem::action("Mire : relecture de la frame", ReadBack),
