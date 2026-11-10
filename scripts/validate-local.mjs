@@ -1,8 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+
+import { checkPythonEnvironment, resolvePythonExecutable } from './python-environment.mjs';
 
 const checks = [
   ['scaffold', 'node', ['scripts/validate-scaffold.mjs']],
@@ -44,6 +45,8 @@ const checks = [
   ['quality-gates', 'node', ['scripts/validate-quality-gates.mjs']],
   ['local-automation', 'node', ['scripts/validate-local-automation.mjs']],
   ['cargo-machete-contract', 'node', ['--test', 'scripts/test-cargo-machete.mjs']],
+  ['python-environment', 'node', ['--test', 'scripts/test-python-environment.mjs']],
+  ['setup-worktree', 'node', ['--test', 'scripts/test-setup-worktree.mjs']],
 ];
 
 const parsedConcurrency = Number(optionValue('--concurrency') ?? process.env.ATLAS_VALIDATION_CONCURRENCY);
@@ -52,14 +55,17 @@ const concurrency =
     ? parsedConcurrency
     : Math.min(4, availableParallelism());
 const timeoutMs = Number(process.env.ATLAS_VALIDATION_TIMEOUT_MS ?? 180_000);
-const workspacePython =
-  process.platform === 'win32' ? resolve('.venv/Scripts/python.exe') : resolve('.venv/bin/python');
-const pythonExecutable =
-  process.env.INFINITE_VIEWER_PYTHON ??
-  process.env.ATLAS_PYTHON ??
-  (existsSync(workspacePython) ? workspacePython : undefined) ??
-  (process.platform === 'win32' ? 'python' : 'python3');
 const workspaceRoot = process.cwd();
+const python = resolvePythonExecutable({ workspaceRoot });
+const pythonExecutable = python.executable;
+if (checks.some(([, command]) => command === 'python3')) {
+  // One readable line here instead of one stack trace per Python check.
+  const pythonCheck = checkPythonEnvironment(python);
+  if (!pythonCheck.ok) {
+    console.error(pythonCheck.message);
+    process.exit(1);
+  }
+}
 const startedAt = new Date().toISOString();
 const queue = [...checks];
 const results = [];

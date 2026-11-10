@@ -5,6 +5,8 @@ import { arch, cpus, homedir, hostname, platform as hostPlatform, release, total
 import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkPythonEnvironment, resolvePythonExecutable } from './python-environment.mjs';
+
 export const LOCAL_GATE_PROFILES = Object.freeze(['fast', 'quality', 'native', 'performance', 'full', 'v2']);
 
 const workspaceRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -40,13 +42,14 @@ const pythonStep = (id, label, args, options = {}) => ({
   command: 'python',
   args,
   externalNetwork: false,
+  requiresPython: true,
   ...options,
 });
 const always = { alwaysAfterFailure: true };
 
 const fastSteps = Object.freeze([
   npmStep('preflight-sanitize', 'Sanitize existing local evidence', 'sanitize:artifacts'),
-  npmStep('contracts', 'Repository contracts', 'validate:local'),
+  npmStep('contracts', 'Repository contracts', 'validate:local', { requiresPython: true }),
   npmStep('toml', 'TOML formatting and schema', 'toml:check'),
   npmStep('format', 'Frontend formatting', 'format:check'),
   npmStep('lint', 'Frontend lint', 'lint'),
@@ -695,6 +698,15 @@ async function main() {
       'This run can diagnose the working tree, but it is not milestone evidence until it is repeated from a clean commit.',
     );
   }
+  if (plan.steps.some(({ requiresPython }) => requiresPython)) {
+    // Checked once, before any gate, so a wrong interpreter costs one readable line.
+    const pythonCheck = checkPythonEnvironment(resolvePythonExecutable({ workspaceRoot }));
+    if (!pythonCheck.ok) {
+      console.error(pythonCheck.message);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const results = [];
   let gateFailed = false;
 
@@ -1077,14 +1089,7 @@ function validateMachineIdentity(value) {
 }
 
 function localPythonExecutable(environment) {
-  const configured = environment.INFINITE_VIEWER_PYTHON ?? environment.ATLAS_PYTHON;
-  if (configured) return configured;
-  const workspacePython =
-    process.platform === 'win32'
-      ? resolve(workspaceRoot, '.venv/Scripts/python.exe')
-      : resolve(workspaceRoot, '.venv/bin/python');
-  if (existsSync(workspacePython)) return workspacePython;
-  return process.platform === 'win32' ? 'python' : 'python3';
+  return resolvePythonExecutable({ environment, workspaceRoot }).executable;
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';

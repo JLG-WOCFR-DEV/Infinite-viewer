@@ -1,5 +1,11 @@
 # Node
 node_modules/
+# Links made by scripts/setup-worktree.sh: a symbolic link does not match `node_modules/`.
+/node_modules
+/apps/desktop/node_modules
+/packages/ui/node_modules
+/packages/contracts/node_modules
+/tests/e2e/node_modules
 dist/
 .vite/
 *.tsbuildinfo
