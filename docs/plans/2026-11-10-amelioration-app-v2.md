@@ -309,6 +309,27 @@ Les tailles sont des estimations en jours d'agent.
   lecture seule par `catalog-store`. Ce n'est pas la Grille : pas de vignettes.
 - **Fait quand.** Test sans fenêtre avec un catalogue de test. Aucun fichier `-wal` ou `-shm` n'apparaît en plus de
   ceux que la lecture seule crée déjà.
+- **État au 10 novembre 2026 : fait**, commit `49db9ad`.
+  - Choisir une source dans la barre latérale lit ses photos dans le catalogue, hors du fil de l'interface, et
+    ouvre la première. ← et → parcourent la source, et la barre d'état donne la place. Ouvrir ensuite un fichier
+    revient au dossier de ce fichier.
+  - La lecture passe par `CatalogStore::open_read_only` et `list_browse_assets`, par pages de 2000. Les photos
+    que le catalogue sait manquantes sont écartées. Un fichier que le disque a perdu depuis reste listé, et le
+    dit à son ouverture.
+  - **Ordre.** C'est l'ordre de parcours du catalogue, par nom caractère par caractère, celui de la grille du
+    V1 : « c 10 » y passe avant « c 2 ». Le parcours d'un dossier, lui, est naturel. Les deux suivent le V1, mais
+    ne se ressemblent pas : voir D21.
+  - **Aucune écriture.** Un test lit trois fois une source et vérifie qu'aucun fichier n'apparaît à côté du
+    catalogue en plus de ceux que la lecture du résumé y laisse déjà, et que le catalogue reste identique octet
+    pour octet.
+  - **Tests.** 4 tests : la liste d'une source et ses cas limites, l'absence d'écriture, et deux tests du shell
+    sans fenêtre avec le vrai worker (clic sur une source puis parcours ; source vide puis fichier ouvert).
+  - Reste ouvert :
+    - Se déplacer au clavier dans la table des sources ouvre chaque source traversée.
+    - Toute la liste d'une source est gardée en mémoire : un chemin par photo. Non mesuré sur une source de
+      100 000 photos.
+    - La barre latérale ne liste que les sources déjà scannées par le V1 ; les tests la remplissent à la main.
+    - Les contrôles sur la vraie app (autotests, instantanés macOS) n'ont pas été rejoués depuis A5.
 
 ### Piste B : mémoire et vitesse de décodage
 
@@ -443,16 +464,16 @@ C4 et E : après A6, avant la phase 5
 
 ## 6. Décisions attendues
 
-| #   | Décision                                           | Proposition                                                                                                                       |
-| --- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                            |
-| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                             |
-| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                                                 |
-| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                   |
-| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                      |
-| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                           |
-| D21 | Ordre des photos d'un dossier                      | Garder la politique du V1 tant que le V1 existe ; ignorer la casse comme le Finder demande une politique v2 dans `viewer-session` |
-| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                    |
+| #   | Décision                                           | Proposition                                                                                                                                                                                 |
+| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                                                                                      |
+| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                                                                                       |
+| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                                                                                                           |
+| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                                                                             |
+| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                                                                                |
+| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                                                                                     |
+| D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2 |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                                                                              |
 
 ## 7. Risques
 
