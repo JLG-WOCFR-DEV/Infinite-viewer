@@ -1,0 +1,254 @@
+# Plan d'amélioration de l'app v2 : de la mire à la première photo
+
+Date : 10 novembre 2026. Branche `claude/phase1-plan`, à `9171bb9`. Ce plan suit la
+[roadmap v2](2026-10-27-v2-roadmap.md) et l'[ADR 0035](../adr/0035-gpui-chrome-native-hdr-viewport.md). Il est écrit
+pour être exécuté par des sessions Opus, un lot par session.
+
+## 1. Constat
+
+L'app v2 s'ouvre, affiche son chrome, une mire de calibration et le résumé du catalogue. **Elle n'affiche encore
+aucune photo.** Tout ce qu'il faut pour en afficher une existe, mais rien n'est branché :
+
+| Brique                                 | État                                                          |
+| -------------------------------------- | ------------------------------------------------------------- |
+| Décodage f16 Rec.2020 (`media-decode`) | Fait, 46 images du corpus au critère 3                        |
+| Worker et client (`media-transport`)   | Faits et testés ; l'app ne lance pas le worker                |
+| Cache d'aperçus (`preview-cache`)      | Fait ; l'app ne l'ouvre pas                                   |
+| Couche native HDR (`viewport-surface`) | Faite ; elle ne dessine que la mire                           |
+| Caméra et gestes (`viewport-engine`)   | Présents, sans GPUI ni Tauri ; l'app ne les utilise pas       |
+| Renderer du V1 (`renderer-wgpu`)       | wgpu 29 et RGBA 8 bits : pas réutilisable tel quel pour la v2 |
+
+Les mesures de P2.6 montrent trois faiblesses à traiter avant un usage réel :
+
+- **Mémoire :** un décodage de 100 MP monte à 5,0 Gio pour une image de 0,8 Gio. Le worker en fait 2 à la fois, soit
+  environ 10 Gio dans le pire cas. Aucun budget n'existe.
+- **Vitesse :** le PQ coûte 2 à 3 fois le 8 bits dans le même codec à 100 MP (JPEG XL 2,8 s contre 1,5 s, HEIC 3,0 s
+  contre 1,0 s). Le JPEG 2000 16 bits prend 7,1 s.
+- **Outillage :** la suite `fast` ne tourne dans un worktree qu'après une mise en place à la main, et le profil vert
+  ne dit pas si les tests du corpus ont tourné.
+
+## 2. Proposition : une tranche verticale
+
+La roadmap est horizontale : le renderer complet (phase 3), puis le moteur (phase 4), puis le chrome (phase 5). Avec
+cet ordre, l'app ne montre rien d'utile avant la phase 5.
+
+Ce plan propose d'abord une **tranche verticale** : ouvrir une photo, l'afficher juste en HDR, zoomer, passer à la
+suivante. Elle prend dans les phases 3, 4 et 5 le strict nécessaire, et laisse le reste à sa place. C'est la
+décision D15.
+
+**Sortie du plan.** Sur macOS, avec le build `release-v2-thin` :
+
+1. Une photo ouverte depuis le Finder, par glisser-déposer ou par ⌘O s'affiche dans la couche native.
+2. Sur un écran EDR, les hautes lumières dépassent le blanc SDR ; sur un écran SDR, elles sont compressées sans
+   écrêtage dur. Erreur de luminance sous 1 % dans la marge de l'écran, ΔE2000 moyen sous 1 en SDR.
+3. Ajuster, 1:1, zoom au curseur et déplacement fonctionnent, sans état de caméra dans une vue GPUI.
+4. Précédente et suivante parcourent le dossier, ou la source du catalogue choisie.
+5. Le temps entre la commande d'ouverture et les premiers pixels est mesuré et publié (p50, p95, p99, maximum).
+6. Les gates de la phase 1 tiennent toujours : 99 % des images du redimensionnement dans la transaction, 0 événement
+   reçu par la couche, instantané AX et parcours de focus à jour.
+
+**Hors périmètre :** les tuiles et le vrai 1:1 à 100 MP, BC7 et BC6H, la Grille, Compare, l'inspecteur, les
+Moodboards, toute écriture dans le catalogue, Windows et Linux au-delà de `scripts/v2-cross-clippy.sh`.
+
+## 3. Lots
+
+Les tailles sont des estimations en jours d'agent.
+
+### Piste A : voir une photo
+
+#### A1. Lancer le worker depuis l'app — 2 j
+
+- **Travail.** Un service d'images dans `apps/viewer-gpui`, hors de l'état du chrome. Il lance le worker à la
+  première ouverture avec `DecodeClient::spawn(ClientOptions::beside_executable())`, hors du fil de l'interface. Il
+  le relance une fois s'il meurt. Le chrome ne reçoit qu'un état sémantique : nom, dimensions, encodage, en cours,
+  prêt ou erreur typée.
+- **Fait quand.** Un test d'intégration avec le vrai worker décode une fixture. Le worker tué en plein décodage
+  donne une erreur, et le décodage suivant réussit. Aucun type de pixels n'apparaît dans `shell.rs`. L'alias
+  `cargo v2-build` construit aussi le worker.
+
+#### A2. Brancher le cache d'aperçus — 1 j
+
+- **Travail.** Ouvrir `PreviewCache` dans le dossier de données (`identity::Paths`), avec les valeurs de D13. À
+  l'ouverture d'un fichier : si l'aperçu est en cache, l'afficher tout de suite, puis le remplacer par l'image
+  complète. Sinon décoder, afficher, puis écrire l'aperçu.
+- **Fait quand.** Un test montre que la deuxième ouverture donne des pixels sans attendre le worker. Le budget
+  disque est respecté. L'aperçu garde la marge HDR de l'image complète.
+
+#### A3. Passe d'image dans la couche — 4 j
+
+- **Travail.** Nouveau crate `crates/viewport-renderer`, sur `wgpu-v2`, sans GPUI. Une passe `ImagePass` :
+  - texture `Rgba16Float` en Rec.2020 linéaire, avec ses mipmaps ;
+  - passe de sortie selon `SurfaceChoice` et `DisplayHeadroom` : 1,0 vaut le blanc SDR, les valeurs montent jusqu'à
+    la marge de l'écran, et le reste est compressé par l'opérateur de D19 ;
+  - gain map appliquée par `GainMap::apply` avec la marge courante, et refaite quand la marge change ;
+  - texture plafonnée à un nombre de pixels (proposition : 64 MP). Au-delà, l'image est réduite et la barre d'état
+    le dit. Le vrai 1:1 à 100 MP attend les tuiles.
+- La mire reste accessible par la commande de diagnostic, car l'autotest s'en sert.
+- **Fait quand.** Des tests de rendu hors écran, avec la relecture existante (`render_offscreen`, `analyse`),
+  vérifient les mires PQ, HLG et sRGB de `v2-conformance` aux seuils de la sortie du plan. Avec une marge de 1,0,
+  aucune valeur ne dépasse 1,0. Le gate « readback deeper than 8 bits » passe encore.
+
+#### A4. Caméra et gestes — 2 j
+
+- **Travail.** Utiliser `Camera`, `ViewportController`, `fit_camera_to_world_rect` et `zoom_at` de
+  `viewport-engine`. GPUI reçoit les entrées dans l'élément du viewport et envoie des commandes sémantiques au
+  moteur. L'état de la caméra vit dans l'hôte du viewport. Ajuster par défaut, 1:1, zoom au curseur par pincement
+  et molette, déplacement au glisser, double-clic entre ajuster et 1:1. Le chrome affiche le pourcentage de zoom.
+- **Fait quand.** Tests du moteur : le point sous le curseur ne bouge pas pendant un zoom. Test sans fenêtre : les
+  commandes changent le libellé de zoom. Autotest : les gates de redimensionnement tiennent avec une image
+  affichée. Un premier rapport JSON donne la latence entre l'entrée et l'affichage, sans budget pour l'instant.
+
+#### A5. Ouvrir et parcourir un dossier — 2 j
+
+- **Travail.** Ouvrir… (⌘O) par le panneau système, glisser-déposer sur la fenêtre, chemin en argument, « Ouvrir
+  avec » du Finder. Précédente et suivante dans le dossier, triées comme le Finder. Extensions prises dans la liste
+  de `media-decode`. Le titre de la fenêtre porte le nom du fichier. Les erreurs s'affichent dans le viewport, avec
+  un nom accessible. La photo suivante est décodée d'avance, dans la limite du budget de B1.
+- **Fait quand.** Tests sans fenêtre du parcours et de l'état d'erreur. Instantané AX et parcours de focus mis à
+  jour, chaque différence expliquée. Le temps d'ouverture d'un JPEG de 24 MP est mesuré (sortie 5).
+
+#### A6. Parcourir une source du catalogue — 1 j
+
+- **Travail.** Choisir une source dans la barre latérale fait parcourir ses photos par précédente et suivante, en
+  lecture seule par `catalog-store`. Ce n'est pas la Grille : pas de vignettes.
+- **Fait quand.** Test sans fenêtre avec un catalogue de test. Aucun fichier `-wal` ou `-shm` n'apparaît en plus de
+  ceux que la lecture seule crée déjà.
+
+### Piste B : mémoire et vitesse de décodage
+
+#### B1. Budget mémoire du worker — 2 j
+
+- **Travail.** Le worker estime le coût d'un décodage à partir de l'en-tête, avant de décoder. Il admet les
+  décodages selon un budget total au lieu d'un nombre fixe de 2. Un décodage seul passe toujours. Valeur : D17.
+- **Fait quand.** Un test montre que deux images de 100 MP ne se décodent pas en même temps. Le rapport de
+  `scripts/v2-decode-measures.py` est publié avant et après.
+
+#### B2. Réduire le pic par format — 3 j
+
+- **Travail.** Convertir par bandes, directement dans la région partagée, pour que les samples de la source et le
+  f16 ne coexistent plus. `Prepared::convert_row` le permet déjà. Ordre : PNG 16 bits, TIFF flottant, EXR, puis
+  JPEG XL et JPEG 2000 si leur décodeur le permet.
+- **Fait quand.** Le pic à 100 MP est mesuré avant et après par format. Cible proposée : 2 Gio au plus pour PNG
+  16 bits, TIFF et EXR, à confirmer par la mesure. Critère 3 inchangé (46 images), octets du V1 identiques.
+
+#### B3. Vitesse du PQ et du JPEG 2000 — 2 j
+
+- **Travail.** Profiler d'abord. Hypothèse pour le PQ : la conversion vers le linéaire se fait pixel par pixel avec
+  des puissances. Si le profil le confirme, passer par une table ou par du SIMD. Pour le JPEG 2000, voir si le
+  décodeur peut travailler par tuiles en parallèle.
+- **Fait quand.** Benchmark JSON avant et après, sur la même machine. Critère 3 inchangé. Octets du V1 identiques
+  (`v1-preview-hashes`). Sans gain mesuré, le lot se clôt par le profil et une explication.
+
+### Piste C : outillage
+
+#### C1. Environnement reproductible — 0,5 j
+
+- **Travail.** `scripts/setup-worktree.sh` lie les `node_modules` de la racine et des quatre workspaces, et vérifie
+  le `.venv`. `scripts/validate-local.mjs` contrôle d'abord la version de Python et les modules, et s'arrête sur
+  une ligne claire. Rien n'est téléchargé.
+- **Fait quand.** Dans un worktree neuf, le script puis `npm run verify:local -- --profile fast` passent.
+
+#### C2. Les gates disent ce qu'ils ont couvert — 1 j
+
+- **Travail.** Le profil `v2` enregistre le nombre de tests lancés et sautés, et si le corpus était présent. Un
+  test qui dépend du corpus l'annonce quand il est sauté.
+- **Fait quand.** `local-gates-v2.json` porte ces trois valeurs. Un passage sans corpus se voit dans le rapport.
+
+#### C3. Octets du V1 vérifiés dans `fast` — 1 j
+
+- **Travail.** Le critère 2 de la phase 2 n'a été prouvé qu'une fois, à la main. Versionner les hachages de
+  `v1-preview-hashes` sur les fixtures du dépôt, et les comparer dans un test. Couvrir aussi
+  `decode_image_with_cancel`, sauf le JPEG 2000, qu'il lit maintenant.
+- **Fait quand.** Le test échoue si un codec change un octet du V1. Le fichier ne contient que des hachages.
+
+#### C4. Monter gpui-kit de 0.8.0 à 0.9.1 — 1 j, après accord
+
+- **Travail.** Un changement à part, comme le veut l'ADR 0035. Vérifier que le patch D5 s'applique à la version de
+  GPUI que la 0.9.1 épingle. Comparer démarrage, mémoire et taille avant et après.
+- **Fait quand.** Profil vert avant et après, avec les deux rapports bruts. Ce lot télécharge des crates : il
+  attend l'accord explicite.
+
+### Piste D : ce qui te revient
+
+Ces points ne sont pas pour Opus :
+
+- **M7 d'abord**, puis M1 à M6 et la passe VoiceOver A1 à A11. M7 seul peut rouvrir l'architecture, donc il passe
+  avant A3.
+- Le dossier HEIC de R1, pour clore les critères 3 et 4 de la phase 2.
+- D2, D12, D13, et les décisions de la section 6.
+
+### Piste E : spike Native Shell — 3 j au plus, si D16 est oui
+
+GPUI Kit est déjà la base du chrome. La question est d'y ajouter ou d'y substituer Native Shell (NSH), version 0.4.0,
+de la même équipe. NSH dessine avec les vues de chaque OS (AppKit, GTK 4, Win32), et se laisse aussi embarquer dans
+une app GPUI Kit.
+
+Le spike répond à sept questions, sur une branche jamais fusionnée :
+
+1. La couche de `viewport-surface` peut-elle être une vue native enregistrée dans une fenêtre NSH, avec l'EDR ?
+2. Le redimensionnement est-il atomique sans le patch D5 ?
+3. VoiceOver annonce-t-il les contrôles sans l'aide de `forward_accessibility_focus` ?
+4. Démarrage, mémoire au repos et taille : mieux ou moins bien que 163 ms, 56,3 Mio et 21,5 Mo ?
+5. Peut-on écrire le chrome en Rust seul, sans moteur JavaScript dans le binaire ?
+6. Les tests sans fenêtre couvrent-ils ce que couvrent `ui_kit::testing`, l'instantané AX et le parcours de focus ?
+7. Les backends GTK 4 et Win32 compilent-ils depuis le Mac, comme le fait `v2-cross-clippy.sh` ?
+
+**Sortie :** un rapport avec ces sept réponses et une recommandation. Un non à la question 1 ou 5 clôt le spike.
+
+## 4. Ordre et parallélisme
+
+```text
+C1 ──▶ A1 ──▶ A2 ──▶ A3 ──▶ A4 ──▶ A5 ──▶ A6
+        │
+        └──▶ B1 ──▶ B2
+C2, C3 et B3 : à tout moment, un seul lot à la fois par ensemble de fichiers
+C4 et E : après A6, avant la phase 5
+```
+
+- B1 et B2 touchent `decode-worker` et `media-decode` ; A3 et A4 touchent le renderer et l'app. Ils peuvent aller
+  en parallèle, dans des worktrees séparés.
+- B2 et B3 touchent tous deux `media-decode` : l'un après l'autre.
+- Total de la piste A : environ 12 jours d'agent. Pistes B et C : environ 9,5 jours.
+
+## 5. Règles pour l'exécutant
+
+`AGENTS.md` et l'ADR 0035 s'appliquent en entier. S'y ajoutent des règles que ces documents ne portent pas :
+
+- **Rien n'est poussé, rien n'est téléchargé sans accord explicite**, crates compris. Les branches de spike et de
+  Codex ne sont jamais fusionnées.
+- **Le V1 est gelé.** Seules les corrections de crates passent, chacune avec son test de régression. Un lot qui
+  touche un codec partagé prouve que les octets du V1 n'ont pas bougé.
+- **Un budget ne bouge jamais sans les rapports bruts d'avant et d'après, et une décision humaine.**
+- **Commandes longues :** `portly temp '<commande>' --path <chemin absolu> --timeout 30m`, puis `portly wait`. Les
+  tâches temporaires n'héritent pas de l'environnement : passer `--corpus` ou `INFINITE_VIEWER_V2_CORPUS` dans la
+  commande.
+- **Suite `fast` :** `PATH=<dépôt principal>/.venv/bin:$PATH npm run verify:local -- --profile fast`, jusqu'à C1.
+- **Profil vert :** `npm run quality:v2`, seulement quand l'utilisateur dit que la machine est au repos. Un test
+  instable reste rouge.
+- **Avant de commiter un lot :** `cargo fmt`, `cargo v2-clippy`, Clippy du V1, `cargo v2-test`, les deux
+  `scripts/v2-cross-clippy.sh`, `npm run format:check`, la suite `fast`.
+- **Artefacts :** sous `artifacts/v2/`, sans chemin local, sans secret et sans octet d'image.
+- **Chaque lot met à jour ce plan :** état du lot, mesures, et ce qui reste ouvert.
+
+## 6. Décisions attendues
+
+| #   | Décision                                           | Proposition                                                                             |
+| --- | -------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| D15 | Tranche verticale avant le renderer complet        | Oui : la piste A passe avant les tuiles, BC7 et les 100 000 vignettes                   |
+| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport   |
+| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1       |
+| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                         |
+| D19 | Opérateur de compression des hautes lumières       | Courbe EETF de la BT.2390 vers la marge de l'écran ; à valider à l'œil avec M1 à M6     |
+| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée » |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                          |
+
+## 7. Risques
+
+| Risque                                                    | Parade                                                                                |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| M7 échoue : pas d'EDR à travers une fenêtre non opaque    | M7 passe avant A3 ; un échec rouvre l'ADR 0035, et rend le spike E prioritaire        |
+| Une image affichée casse l'atomicité du redimensionnement | A4 rejoue les gates de la phase 1 avec une image, pas seulement avec la mire          |
+| La texture de 64 MP et ses mipmaps pèsent trop sur le GPU | Plafond en pixels dès A3 ; mesure de mémoire de D20 ; tuiles en phase 3               |
+| La tranche verticale crée du code que la phase 3 jettera  | `ImagePass` reste une passe parmi d'autres ; les tuiles la remplacent sans toucher A4 |
+| Le PQ lent ne vient pas de la conversion                  | B3 commence par un profil, et peut se clore sans changement de code                   |
+| NSH est jeune : version 0.4.0                             | Le spike épingle une version et reste hors de la branche principale                   |
