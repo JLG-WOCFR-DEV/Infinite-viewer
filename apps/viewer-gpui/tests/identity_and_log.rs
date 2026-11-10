@@ -38,6 +38,13 @@ fn the_preview_has_its_own_data_directory_and_reads_the_v1_catalogue() -> TestRe
     let paths = Paths::resolve(environment(&[("HOME", home), ("APPDATA", home)]))?;
     assert!(paths.data.ends_with(BUNDLE_ID));
     assert!(paths.logs.starts_with(&paths.data));
+    // The preview cache can be rebuilt: it lives in the platform's cache directory, outside the data directory.
+    assert!(
+        paths
+            .previews
+            .ends_with(PathBuf::from(BUNDLE_ID).join("previews"))
+    );
+    assert!(!paths.previews.starts_with(&paths.data));
     assert!(
         paths.catalog.ends_with(
             PathBuf::from(V1_BUNDLE_ID)
@@ -62,6 +69,11 @@ fn overrides_must_be_absolute() -> TestResult {
         (DATA_DIR_ENV, &data.to_string_lossy()),
         (CATALOG_ENV, &catalog.to_string_lossy()),
     ]))?;
+    assert_eq!(
+        paths.previews,
+        data.join("cache").join("previews"),
+        "an override keeps the cache"
+    );
     assert_eq!((paths.data, paths.catalog), (data, catalog));
     let relative = Paths::resolve(environment(&[
         (DATA_DIR_ENV, "relative"),

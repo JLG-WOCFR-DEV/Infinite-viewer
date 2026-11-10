@@ -27,6 +27,21 @@ impl PreviewKey {
         }
     }
 
+    /// The key of the file read from `reader`, previewed at `max_edge`: the same key as [`Self::of_file`] on its
+    /// bytes, without holding them in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reader's I/O error.
+    pub fn of_reader(reader: &mut impl std::io::Read, max_edge: u32) -> std::io::Result<Self> {
+        let mut hasher = blake3::Hasher::new();
+        std::io::copy(reader, &mut hasher)?;
+        Ok(Self {
+            source: *hasher.finalize().as_bytes(),
+            max_edge,
+        })
+    }
+
     fn relative_path(&self) -> PathBuf {
         let source = blake3::Hash::from_bytes(self.source).to_hex();
         PathBuf::from(version_directory())
@@ -115,6 +130,12 @@ impl PreviewCache {
         };
         touch(&self.store.root().join(&relative))?;
         Ok(Some(image))
+    }
+
+    /// Whether `key` has an entry, without reading it: a damaged entry still counts until a [`Self::get`] finds it.
+    #[must_use]
+    pub fn contains(&self, key: &PreviewKey) -> bool {
+        self.store.root().join(key.relative_path()).is_file()
     }
 
     /// Stores the preview of `image` under `key`, at the key's maximum edge, and evicts what the budget requires.

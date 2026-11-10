@@ -244,3 +244,26 @@ fn entries_reopen_with_their_size_counted() -> TestResult {
     assert_eq!(PreviewCache::open(directory.path(), BUDGET)?.used_bytes(), used);
     Ok(())
 }
+
+#[test]
+fn a_key_read_from_a_file_is_the_key_of_its_bytes() -> TestResult {
+    // Longer than one read buffer, so the digest is built from several reads.
+    let bytes: Vec<u8> = (0..300_000_u32).map(|index| index.to_le_bytes()[0]).collect();
+    let from_reader = PreviewKey::of_reader(&mut bytes.as_slice(), 512)?;
+    assert_eq!(from_reader, PreviewKey::of_file(&bytes, 512));
+    assert_ne!(from_reader, PreviewKey::of_file(&bytes, 256));
+    Ok(())
+}
+
+#[test]
+fn contains_answers_without_building_or_reading_the_entry() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let cache = PreviewCache::open(directory.path(), BUDGET)?;
+    let key = PreviewKey::of_file(b"file", 256);
+    assert!(!cache.contains(&key));
+    cache.put(&key, &image(300, 200, 3)?)?;
+    assert!(cache.contains(&key));
+    assert!(!cache.contains(&PreviewKey::of_file(b"file", 128)));
+    assert!(!cache.contains(&PreviewKey::of_file(b"other", 256)));
+    Ok(())
+}

@@ -5149,6 +5149,7 @@ dependencies = [
  "infinite-viewer-catalog-store",
  "infinite-viewer-decoded-image",
  "infinite-viewer-media-transport",
+ "infinite-viewer-preview-cache",
  "infinite-viewer-ui-kit",
  "infinite-viewer-viewport-surface",
  "serde",

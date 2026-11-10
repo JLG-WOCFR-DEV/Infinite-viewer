@@ -26,6 +26,9 @@ pub struct Paths {
     pub data: PathBuf,
     /// Rotating diagnostic log, under [`Self::data`].
     pub logs: PathBuf,
+    /// The decoded preview cache (lot A2), in the platform's cache directory: it can always be rebuilt, so it
+    /// stays out of backups.
+    pub previews: PathBuf,
     /// The V1 catalogue, opened read-only.
     pub catalog: PathBuf,
 }
@@ -34,7 +37,8 @@ impl Paths {
     /// Resolves the locations from the environment `env` (`std::env::var_os` in the app).
     ///
     /// The platform data root matches the one Tauri gives the V1: `~/Library/Application Support` on macOS,
-    /// `%APPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` elsewhere.
+    /// `%APPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` elsewhere. The cache root is `~/Library/Caches`,
+    /// `%LOCALAPPDATA%`, and `$XDG_CACHE_HOME` or `~/.cache`. A data directory override keeps everything under it.
     ///
     /// # Errors
     ///
@@ -47,8 +51,12 @@ impl Paths {
         let catalog = absolute(env(CATALOG_ENV))
             .or_else(|| root.as_ref().map(|root| v1_catalog(root)))
             .ok_or(ViewerError::NoDataDirectory)?;
+        let platform_cache =
+            || platform_cache_root(&env).map_or_else(|| data.join("cache"), |root| root.join(BUNDLE_ID));
+        let cache = absolute(env(DATA_DIR_ENV)).map_or_else(platform_cache, |data| data.join("cache"));
         Ok(Self {
             logs: data.join("logs"),
+            previews: cache.join("previews"),
             data,
             catalog,
         })
@@ -65,6 +73,16 @@ pub fn v1_catalog(root: &Path) -> PathBuf {
 
 fn absolute(value: Option<OsString>) -> Option<PathBuf> {
     value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+fn platform_cache_root(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        absolute(env("HOME")).map(|home| home.join("Library").join("Caches"))
+    } else if cfg!(target_os = "windows") {
+        absolute(env("LOCALAPPDATA"))
+    } else {
+        absolute(env("XDG_CACHE_HOME")).or_else(|| absolute(env("HOME")).map(|home| home.join(".cache")))
+    }
 }
 
 fn platform_data_root(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {

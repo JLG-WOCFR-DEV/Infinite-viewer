@@ -262,6 +262,24 @@ fn status_bar_reports_the_image_state(cx: &mut TestAppContext) {
         status_image(cx, window).as_deref(),
         Some("Plage.exr · décodage en cours…")
     );
+    // Lot A2: the cached preview is shown while the full image decodes, and says it is a preview.
+    shell.update(cx, |shell, cx| {
+        let info = ImageInfo {
+            file_name: "Plage.exr".to_owned(),
+            width: 2048,
+            height: 1365,
+            codec: "openexr".to_owned(),
+            bits_per_sample: 16,
+            float_samples: true,
+        };
+        shell.set_image(ImageState::Preview(info), cx);
+    });
+    assert_eq!(
+        status_image(cx, window).as_deref(),
+        Some(
+            "Plage.exr · aperçu 2\u{202f}048 × 1\u{202f}365 px · OpenEXR 16 bits flottants · décodage en cours…"
+        )
+    );
     shell.update(cx, |shell, cx| {
         let info = ImageInfo {
             file_name: "Plage.exr".to_owned(),

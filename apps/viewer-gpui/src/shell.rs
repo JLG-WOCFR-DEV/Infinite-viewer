@@ -366,7 +366,8 @@ impl Shell {
     }
 
     /// Asks the image service to decode `path`, off the UI thread; the status bar follows the request. The first
-    /// request starts the worker. A later request supersedes this one.
+    /// request starts the worker. A later request supersedes this one. The cached preview, when there is one, is
+    /// looked up beside the decode and shown until the full image arrives (lot A2).
     pub fn open_image(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         let ticket = self.images.begin();
         let file_name = image_service::file_name(&path);
@@ -374,9 +375,27 @@ impl Shell {
             file_name: file_name.clone(),
         };
         let images = self.images.clone();
+        let preview_path = path.clone();
+        let preview = cx
+            .background_executor()
+            .spawn(async move { images.preview(ticket, &preview_path) });
+        cx.spawn(async move |this, cx| {
+            let Some(info) = preview.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                // The full image may have arrived first: its state stays.
+                if this.images.is_latest(ticket) && matches!(this.image, ImageState::Decoding { .. }) {
+                    this.set_image(ImageState::Preview(info), cx);
+                }
+            });
+        })
+        .detach();
+        let images = self.images.clone();
         let decode = cx
             .background_executor()
             .spawn(async move { images.decode(ticket, &path) });
+        let images = self.images.clone();
         cx.spawn(async move |this, cx| {
             let result = decode.await;
             // The window may have closed meanwhile: nothing is left to show then.
@@ -389,6 +408,12 @@ impl Shell {
                     this.set_image(state, cx);
                 }
             });
+            // The preview is written once the state is shown, so the cache never delays it.
+            cx.background_executor()
+                .spawn(async move {
+                    images.store_previews();
+                })
+                .await;
         })
         .detach();
         cx.notify();

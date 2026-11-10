@@ -8,13 +8,27 @@
 //!
 //! The chrome receives only [`ImageState`]: name, dimensions, encoding and progress. The pixels stay here, where
 //! the viewport host will read them (lot A3). `AGENTS.md`: image pixels never enter chrome state.
+//!
+//! Lot A2, the preview cache (`preview-cache`, decision D13). A request has three blocking steps, all off the UI
+//! thread, and the first two run side by side:
+//!
+//! 1. [`ImageService::preview`] hashes the file and looks its preview up. A hit becomes the current image at once.
+//! 2. [`ImageService::decode`] decodes the full image, which replaces the preview.
+//! 3. [`ImageService::store_previews`] writes the preview of what step 2 decoded, when step 1 missed.
+//!
+//! The cache opens on the first request, never at launch. It is only a cache: when it cannot open, read or write,
+//! the failure is logged and the decode goes on without it.
 
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use decoded_image::DecodedImage;
 use media_transport::{ClientOptions, DecodeClient, TransportError};
+use preview_cache::{DEFAULT_BUDGET_BYTES, DEFAULT_MAX_EDGE, PreviewCache, PreviewKey, Stored};
 
 use crate::catalog::group_digits;
 use crate::error::ViewerError;
@@ -92,6 +106,8 @@ pub enum ImageState {
     Decoding {
         file_name: String,
     },
+    /// The cached preview is the current image while the full image decodes. Its dimensions are the preview's.
+    Preview(ImageInfo),
     Ready(ImageInfo),
     Failed {
         file_name: String,
@@ -106,6 +122,12 @@ impl ImageState {
         match self {
             Self::Idle => None,
             Self::Decoding { file_name } => Some(format!("{file_name} · décodage en cours…")),
+            Self::Preview(info) => Some(format!(
+                "{} · aperçu {} · {} · décodage en cours…",
+                info.file_name,
+                info.dimensions(),
+                info.encoding()
+            )),
             Self::Ready(info) => Some(format!(
                 "{} · {} · {} · prêt",
                 info.file_name,
@@ -121,6 +143,28 @@ impl ImageState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket(u64);
 
+/// Where the preview cache lives and what it may hold (decision D13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewOptions {
+    pub root: PathBuf,
+    /// Bytes on disk; the least recently used previews go first.
+    pub budget: u64,
+    /// The longest side of a preview, in pixels.
+    pub max_edge: u32,
+}
+
+impl PreviewOptions {
+    /// The cache at `root`, with D13's defaults: 2048 px and 2 GiB.
+    #[must_use]
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            budget: DEFAULT_BUDGET_BYTES,
+            max_edge: DEFAULT_MAX_EDGE,
+        }
+    }
+}
+
 /// The image service. Cloning shares it.
 #[derive(Clone)]
 pub struct ImageService {
@@ -132,7 +176,57 @@ struct Inner {
     launches: AtomicU64,
     latest: AtomicU64,
     client: Mutex<Option<Arc<DecodeClient>>>,
-    current: Mutex<Option<(Ticket, Arc<DecodedImage>)>>,
+    current: Mutex<Option<Current>>,
+    previews: Mutex<Previews>,
+    /// What [`ImageService::preview`] learnt about the latest request's file.
+    lookup: Mutex<Option<(Ticket, Lookup)>>,
+    /// Decoded images whose preview is still to write.
+    unsaved: Mutex<Vec<Unsaved>>,
+}
+
+/// The image the viewport host shows.
+struct Current {
+    ticket: Ticket,
+    image: Arc<DecodedImage>,
+    /// Whether this is the cached preview, shown until the full image arrives.
+    preview: bool,
+}
+
+/// The preview cache, opened on the first request.
+enum Previews {
+    Off,
+    Closed(PreviewOptions),
+    Open(Arc<PreviewCache>, u32),
+}
+
+/// A file as it was when it was hashed. A file that changed since is not the one the worker decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    bytes: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Lookup {
+    key: PreviewKey,
+    stamp: FileStamp,
+    hit: bool,
+}
+
+struct Unsaved {
+    path: PathBuf,
+    lookup: Option<Lookup>,
+    image: Arc<DecodedImage>,
 }
 
 impl ImageService {
@@ -158,8 +252,18 @@ impl ImageService {
                 latest: AtomicU64::new(0),
                 client: Mutex::new(None),
                 current: Mutex::new(None),
+                previews: Mutex::new(Previews::Off),
+                lookup: Mutex::new(None),
+                unsaved: Mutex::new(Vec::new()),
             }),
         }
+    }
+
+    /// The same service with a preview cache. Nothing is opened or read until the first request.
+    #[must_use]
+    pub fn with_previews(self, options: PreviewOptions) -> Self {
+        *lock(&self.inner.previews) = Previews::Closed(options);
+        self
     }
 
     /// Starts a request. Its answer is kept only while no later request has started.
@@ -199,10 +303,105 @@ impl ImageService {
             bits = info.bits_per_sample,
             "image decoded"
         );
+        let image = Arc::new(image);
         if self.is_latest(ticket) {
-            *lock(&self.inner.current) = Some((ticket, Arc::new(image)));
+            *lock(&self.inner.current) = Some(Current {
+                ticket,
+                image: Arc::clone(&image),
+                preview: false,
+            });
+        }
+        let lookup = lock(&self.inner.lookup)
+            .take_if(|(asked, _)| *asked == ticket)
+            .map(|(_, lookup)| lookup);
+        let cached = lookup.is_some_and(|lookup| lookup.hit);
+        if !cached && !matches!(*lock(&self.inner.previews), Previews::Off) {
+            lock(&self.inner.unsaved).push(Unsaved {
+                path: path.to_owned(),
+                lookup,
+                image,
+            });
         }
         Ok(info)
+    }
+
+    /// Looks the preview of `path` up in the cache. **Blocks** while it reads the file: call it off the UI thread,
+    /// beside [`Self::decode`]. A hit becomes the current image and is answered, unless `ticket` was superseded
+    /// or its full image has already arrived.
+    #[must_use]
+    pub fn preview(&self, ticket: Ticket, path: &Path) -> Option<ImageInfo> {
+        let (cache, max_edge) = self.previews()?;
+        let (key, stamp) = identify(path, max_edge)?;
+        let found = cache.get(&key).unwrap_or_else(|error| {
+            tracing::warn!(target: "images", %error, "the preview cache cannot be read");
+            None
+        });
+        if self.is_latest(ticket) {
+            let lookup = Lookup {
+                key,
+                stamp,
+                hit: found.is_some(),
+            };
+            *lock(&self.inner.lookup) = Some((ticket, lookup));
+        }
+        let image = found?;
+        let info = ImageInfo::of(file_name(path), &image);
+        let mut current = lock(&self.inner.current);
+        let full_arrived = current
+            .as_ref()
+            .is_some_and(|current| current.ticket == ticket && !current.preview);
+        if full_arrived || !self.is_latest(ticket) {
+            return None;
+        }
+        *current = Some(Current {
+            ticket,
+            image: Arc::new(image),
+            preview: true,
+        });
+        drop(current);
+        tracing::info!(target: "images", width = info.width, height = info.height, "preview read from the cache");
+        Some(info)
+    }
+
+    /// Writes the previews of the images decoded since the last call, and answers how many were written.
+    /// **Blocks**: call it off the UI thread, once the decoded image is shown. A file that changed while it was
+    /// decoded is skipped, so that a key never names another file's pixels.
+    pub fn store_previews(&self) -> usize {
+        let unsaved = std::mem::take(&mut *lock(&self.inner.unsaved));
+        if unsaved.is_empty() {
+            return 0;
+        }
+        let Some((cache, max_edge)) = self.previews() else {
+            return 0;
+        };
+        let mut written = 0;
+        for Unsaved { path, lookup, image } in unsaved {
+            let known = lookup.map(|lookup| (lookup.key, lookup.stamp));
+            let Some((key, stamp)) = known.or_else(|| identify(&path, max_edge)) else {
+                continue;
+            };
+            if FileStamp::of(&path) != Some(stamp) {
+                tracing::info!(target: "images", "the file changed while it was decoded: no preview is stored");
+                continue;
+            }
+            if cache.contains(&key) {
+                continue;
+            }
+            match cache.put(&key, &image) {
+                Ok(Stored::Written(bytes)) => {
+                    written += 1;
+                    tracing::info!(target: "images", bytes, "preview stored");
+                }
+                Ok(Stored::Present) => {}
+                Ok(Stored::TooLarge(bytes)) => {
+                    tracing::warn!(target: "images", bytes, "the preview alone exceeds the cache budget");
+                }
+                Err(error) => {
+                    tracing::warn!(target: "images", %error, "the preview cannot be stored");
+                }
+            }
+        }
+        written
     }
 
     /// The latest request's pixels, for the viewport host (lot A3). Never for the chrome.
@@ -210,8 +409,43 @@ impl ImageService {
     pub fn current_image(&self) -> Option<Arc<DecodedImage>> {
         lock(&self.inner.current)
             .as_ref()
-            .filter(|(ticket, _)| self.is_latest(*ticket))
-            .map(|(_, image)| Arc::clone(image))
+            .filter(|current| self.is_latest(current.ticket))
+            .map(|current| Arc::clone(&current.image))
+    }
+
+    /// Whether [`Self::current_image`] is the cached preview, still waiting for the full image.
+    #[must_use]
+    pub fn shows_preview(&self) -> bool {
+        lock(&self.inner.current)
+            .as_ref()
+            .is_some_and(|current| self.is_latest(current.ticket) && current.preview)
+    }
+
+    /// The bytes the preview cache takes on disk, or `None` while it is not open.
+    #[must_use]
+    pub fn preview_bytes(&self) -> Option<u64> {
+        match &*lock(&self.inner.previews) {
+            Previews::Open(cache, _) => Some(cache.used_bytes()),
+            Previews::Off | Previews::Closed(_) => None,
+        }
+    }
+
+    /// The preview cache and its maximum edge, opened on the first call. A cache that cannot open is turned off.
+    fn previews(&self) -> Option<(Arc<PreviewCache>, u32)> {
+        let mut slot = lock(&self.inner.previews);
+        if let Previews::Closed(options) = &*slot {
+            *slot = match PreviewCache::open(&options.root, options.budget) {
+                Ok(cache) => Previews::Open(Arc::new(cache), options.max_edge),
+                Err(error) => {
+                    tracing::warn!(target: "images", %error, "the preview cache cannot open: images decode without it");
+                    Previews::Off
+                }
+            };
+        }
+        match &*slot {
+            Previews::Open(cache, max_edge) => Some((Arc::clone(cache), *max_edge)),
+            Previews::Off | Previews::Closed(_) => None,
+        }
     }
 
     /// How many workers this service has started.
@@ -260,6 +494,15 @@ impl ImageService {
             }
         }
     }
+}
+
+/// The cache key of the file at `path`, and the file as it was just before it was read. `None` when the file
+/// cannot be read: the worker then says why.
+fn identify(path: &Path, max_edge: u32) -> Option<(PreviewKey, FileStamp)> {
+    let stamp = FileStamp::of(path)?;
+    let mut reader = BufReader::new(File::open(path).ok()?);
+    let key = PreviewKey::of_reader(&mut reader, max_edge).ok()?;
+    Some((key, stamp))
 }
 
 /// The file's name without its folder, which never reaches the chrome or the log.

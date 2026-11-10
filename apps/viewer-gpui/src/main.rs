@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use infinite_viewer_gpui::error::ViewerError;
 use infinite_viewer_gpui::identity::{APP_NAME, Paths};
-use infinite_viewer_gpui::image_service::ImageService;
+use infinite_viewer_gpui::image_service::{ImageService, PreviewOptions};
 use infinite_viewer_gpui::shell::{self, ShellOptions};
 use infinite_viewer_gpui::{catalog, logging};
 use ui_kit::theme;
@@ -68,11 +68,17 @@ fn main() {
         let session_file = paths
             .as_ref()
             .map(|paths| paths.data.join("decode-worker.session"));
+        // Nor does the preview cache open here: its directory is read on the first request.
+        let images = ImageService::beside_executable(session_file);
+        let images = match paths.as_ref() {
+            Some(paths) => images.with_previews(PreviewOptions::at(&paths.previews)),
+            None => images,
+        };
         let options = ShellOptions {
             native_viewport: true,
             paths,
             startup_problem,
-            images: Some(ImageService::beside_executable(session_file)),
+            images: Some(images),
         };
         let Some((window, shell)) = shell::open(cx, options) else {
             return;

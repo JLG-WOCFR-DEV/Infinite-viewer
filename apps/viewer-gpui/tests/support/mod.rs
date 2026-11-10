@@ -157,14 +157,33 @@ pub const AVIF_NAME: &str = "ffmpeg-av1-hlg-10bit-420-256x48.avif";
 
 /// Writes the [`AVIF_NAME`] fixture into `directory` and returns its path.
 pub fn avif_fixture(directory: &Path) -> PathBuf {
-    let encoded = include_str!("../../../../tests/fixtures/ffmpeg-av1-hlg-10bit-420-256x48.avif.b64");
+    fixture(
+        directory,
+        AVIF_NAME,
+        include_str!("../../../../tests/fixtures/ffmpeg-av1-hlg-10bit-420-256x48.avif.b64"),
+    )
+}
+
+/// A JPEG with an ISO 21496-1 gain map from the repository: 192 × 256.
+pub const GAIN_MAP_NAME: &str = "imageio-iso-gainmap-192x256.jpg";
+
+/// Writes the [`GAIN_MAP_NAME`] fixture into `directory` and returns its path.
+pub fn gain_map_fixture(directory: &Path) -> PathBuf {
+    fixture(
+        directory,
+        GAIN_MAP_NAME,
+        include_str!("../../../../tests/fixtures/imageio-iso-gainmap-192x256.jpg.b64"),
+    )
+}
+
+fn fixture(directory: &Path, name: &str, encoded: &str) -> PathBuf {
     let bytes = match base64::engine::general_purpose::STANDARD
         .decode(encoded.split_whitespace().collect::<String>())
     {
         Ok(bytes) => bytes,
         Err(error) => panic!("fixture: {error}"),
     };
-    let path = directory.join(AVIF_NAME);
+    let path = directory.join(name);
     if let Err(error) = std::fs::write(&path, bytes) {
         panic!("fixture: {error}");
     }
