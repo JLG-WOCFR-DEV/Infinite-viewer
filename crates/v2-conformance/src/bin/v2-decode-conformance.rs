@@ -4,6 +4,7 @@
 //! v2-decode-conformance run [--manifest <path>] [--corpus <root>]   JSON report on stdout
 //! v2-decode-conformance fixtures <directory>                          writes the fixtures and fixtures.json
 //! v2-decode-conformance staged <root>...                              the worker's path against the one-step decode
+//! v2-decode-conformance hashes <root>...                              one `<file name> <SHA-256 or refused>` line per file
 //! ```
 //!
 //! `run` decodes every synthetic fixture with each decoder and measures it, then, when a corpus root is given
@@ -147,6 +148,41 @@ fn staged(roots: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Hashes the working-space image of every file under `roots`: its size, its f16 pixels and its gain map samples.
+/// Run at two commits on the same roots, it tells which files a change of the decoding moved, bit for bit.
+fn hashes(roots: &[String]) -> Result<()> {
+    if roots.is_empty() {
+        return Err("hashes needs at least one root".into());
+    }
+    let mut stdout = std::io::stdout().lock();
+    for path in files_under(roots)? {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        match media_decode::decode_working_named(&fs::read(&path)?, extension, Limits::default()) {
+            Ok(image) => {
+                let mut digest = Sha256::new();
+                digest.update(image.width().to_le_bytes());
+                digest.update(image.height().to_le_bytes());
+                let map = image.gain_map().map_or(&[][..], |map| map.samples());
+                for samples in image.pixels().chunks(1 << 16).chain(map.chunks(1 << 16)) {
+                    let bytes: Vec<u8> = samples
+                        .iter()
+                        .flat_map(|sample| sample.to_bits().to_le_bytes())
+                        .collect();
+                    digest.update(&bytes);
+                }
+                let hex = format!("{:x}", digest.finalize());
+                writeln!(stdout, "{name} {hex}")?;
+            }
+            Err(_) => writeln!(stdout, "{name} refused")?,
+        }
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     match run(&std::env::args().skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -241,6 +277,7 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some("staged") => staged(&args[1..]),
+        Some("hashes") => hashes(&args[1..]),
         Some("cache-bench") => {
             let mut samples = 7_usize;
             let mut corpus = std::env::var_os("INFINITE_VIEWER_V2_CORPUS").map(PathBuf::from);
@@ -264,7 +301,7 @@ fn run(args: &[String]) -> Result<()> {
                   bench-sources <dir> [--width <px>] [--height <px>] | bench-files <list.json> <samples> | \
                   compare-linear <file> <reference.pfm> <scale|pq> | compare-nominal <file> <reference> | \
                   bench [--samples <n>] [--width <px>] [--height <px>] | cache-bench [--samples <n>] [--corpus <root>] | \
-                  staged <root>..."
+                  staged <root>... | hashes <root>..."
                 .into(),
         ),
     }
