@@ -138,6 +138,84 @@ def worker_decode(path: str) -> dict:
     }
 
 
+def worker_pair(path: str) -> dict:
+    """Two decodes of one file asked at once of one worker, run by `/usr/bin/time -l`: what the worker's memory
+    budget is for (lot B1). Without a budget both run together; with one, the second waits when both do not fit."""
+    session = secrets.token_hex(8)
+    process = subprocess.Popen(
+        ["/usr/bin/time", "-l", str(WORKER), "--session", session],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    process.stdout.readline()
+    start = time.monotonic()
+    for job in (1, 2):
+        command = {"command": "decode", "job": job, "lease": {"slot": job - 1, "generation": 1}, "path": path,
+                   "maxPixels": MAX_PIXELS}
+        process.stdin.write(json.dumps(command) + "\n")
+    process.stdin.flush()
+    events, answered = [], []
+    for _ in (1, 2):
+        events.append(json.loads(process.stdout.readline()))
+        answered.append(round((time.monotonic() - start) * 1000, 1))
+    process.stdin.write('{"command":"shutdown"}\n')
+    process.stdin.flush()
+    _, stderr = process.communicate()
+    def counter(label: str) -> int | None:
+        found = re.search(rf"(\d+)\s+{label}", stderr)
+        return int(found.group(1)) if found else None
+    return {
+        "statuses": [event.get("event") for event in events],
+        "answeredMs": answered,
+        "regionBytes": [event.get("byteLen") for event in events],
+        "peakResidentBytes": counter("maximum resident set size"),
+        "peakFootprintBytes": counter("peak memory footprint"),
+    }
+
+
+def pair_only(label: str, size: str, image_id: str) -> int:
+    """Measures [`worker_pair`] on the bench source `image_id` at `size`, and nothing else."""
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "infinite-viewer-v2-conformance"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "-p", "infinite-viewer-decode-worker", "--profile", PROFILE], cwd=ROOT,
+                   check=True)
+    width, height = size.split("x")
+    directory = INPUTS / size
+    if not (directory / "sources.json").exists():
+        subprocess.run([str(BINARY), "bench-sources", str(directory), "--width", width, "--height", height], check=True)
+    entry = next((entry for entry in json.loads((directory / "sources.json").read_text(encoding="utf-8"))
+                  if entry["id"] == image_id), None)
+    if entry is None:
+        raise SystemExit(f"the bench sources hold no {image_id}")
+    gates = gates_module()
+    load_before = os.getloadavg()[0]
+    path = str(directory / entry["file"])
+    report = {
+        "label": label,
+        "provenance": gates.provenance(),
+        "machine": gates.machine(),
+        "schema": "infinite-viewer/v2/decode-pair@1",
+        "measures": f"two decodes of one generated file asked at once of one {PROFILE} worker; the peaks are the "
+                    "worker's own and include the two shared regions it fills",
+        "image": {"id": image_id, "size": size, "megapixels": int(width) * int(height) / 1e6},
+        "single": worker_decode(path),
+        "pair": worker_pair(path),
+        "load": {"before": load_before, "after": os.getloadavg()[0]},
+    }
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    for private in (str(Path.home()), str(ROOT)):
+        if private in text:
+            raise SystemExit("the report quotes a local path; nothing written")
+    OUT.mkdir(parents=True, exist_ok=True)
+    target = OUT / f"measures-{label}.json"
+    target.write_text(text, encoding="utf-8")
+    for name in ("single", "pair"):
+        peak = (report[name]["peakFootprintBytes"] or 0) / 2**30
+        took = report[name].get("workerMs") or report[name]["answeredMs"]
+        print(f"{name}: peak footprint {peak:.2f} GiB, answered after {took} ms")
+    print(f"report: {target.relative_to(ROOT)}")
+    return 0
+
+
 def build_stripped(package: str, binary: Path, extra: list[str]) -> int:
     subprocess.run(["cargo", "rustc", "--locked", "-p", package, "--profile", PROFILE, "--", *extra], cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory() as scratch:
@@ -222,6 +300,9 @@ def main(arguments: list[str]) -> int:
     label = option(arguments, "--label", "p2-6")
     if "--weights-only" in arguments:
         return weights_only(label)
+    if "--pair" in arguments:
+        # `--pair <source id> --sizes <one size>`: two decodes at once of one worker (lot B1).
+        return pair_only(label, option(arguments, "--sizes", "12000x8334").split(",")[0], option(arguments, "--pair", ""))
     samples = option(arguments, "--samples", "7")
     sizes = option(arguments, "--sizes", "6000x4000,12000x8334").split(",")
     if not label.replace("-", "").replace("_", "").isalnum() or not samples.isdigit():

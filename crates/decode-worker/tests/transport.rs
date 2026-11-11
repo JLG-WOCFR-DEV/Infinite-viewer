@@ -100,6 +100,37 @@ fn slots_are_recycled_under_concurrent_decodes() -> TestResult {
     Ok(())
 }
 
+/// Lot B1: with a memory budget no two decodes fit in, every decode is still done, one after the other, and a file
+/// whose header cannot be read takes its turn alone like any other. The budget never refuses a file.
+#[test]
+fn a_budget_too_small_for_two_decodes_still_decodes_them_all() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let good = file(directory.path(), "a.avif", &avif()?)?;
+    let other = file(directory.path(), "b.jpg", &gain_map_jpeg()?)?;
+    let bad = file(directory.path(), "bad.avif", b"not an image")?;
+    let client = DecodeClient::spawn(options(&["--memory-budget", "1"]))?;
+    let expected = decode_working(&avif()?, Limits::default())?;
+    std::thread::scope(|scope| -> TestResult {
+        let decodes: Vec<_> = (0..6)
+            .map(|index| {
+                let path = [&good, &other, &bad][index % 3];
+                (index % 3, scope.spawn(|| client.decode(path)))
+            })
+            .collect();
+        for (kind, handle) in decodes {
+            let result = handle.join().map_err(|_| "a decode panicked")?;
+            match kind {
+                0 => assert_eq!(result?, expected),
+                1 => assert!(result.is_ok(), "{result:?}"),
+                _ => assert!(matches!(result, Err(TransportError::Decode(_))), "{result:?}"),
+            }
+        }
+        Ok(())
+    })?;
+    assert_no_region(client.session());
+    Ok(())
+}
+
 #[test]
 fn a_file_that_fails_leaves_the_worker_running() -> TestResult {
     let directory = tempfile::tempdir()?;

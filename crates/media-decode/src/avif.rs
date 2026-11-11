@@ -18,16 +18,27 @@ use crate::{DecodeError, Limits};
 mod tone_map;
 
 /// The primary item of an AVIF file, with its alpha item when there is one.
+/// The size of the image a parsed AVIF shows: its grid's output, or its primary item's `ispe`.
+fn shown_size(info: &avif_rust::AvifInfo) -> Result<(u32, u32), DecodeError> {
+    match &info.primary_grid {
+        Some(grid) => Ok((grid.output_width, grid.output_height)),
+        None => Ok((
+            info.width.ok_or(DecodeError::Layout("AVIF without ispe"))?,
+            info.height.ok_or(DecodeError::Layout("AVIF without ispe"))?,
+        )),
+    }
+}
+
+/// The size of the image in an AVIF, from its container alone.
+pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), DecodeError> {
+    let rich = avif_rust::parse_rich_info(bytes).map_err(|e| DecodeError::Avif(e.to_string()))?;
+    shown_size(&rich.info)
+}
+
 pub fn avif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
     let rich = avif_rust::parse_rich_info(bytes).map_err(|e| DecodeError::Avif(e.to_string()))?;
     let info = &rich.info;
-    let (width, height) = match &info.primary_grid {
-        Some(grid) => (grid.output_width, grid.output_height),
-        None => (
-            info.width.ok_or(DecodeError::Layout("AVIF without ispe"))?,
-            info.height.ok_or(DecodeError::Layout("AVIF without ispe"))?,
-        ),
-    };
+    let (width, height) = shown_size(info)?;
     limits.check(width, height)?;
     let nclx = rich.color_information.nclx;
     let config = info

@@ -22,6 +22,7 @@ mod gain_map;
 mod jpeg_xl;
 mod openexr;
 mod packed_tiff;
+mod probe;
 mod raster;
 mod readers;
 mod ultra_hdr;
@@ -32,6 +33,7 @@ use decoded_image::{ContractError, DecodedImage};
 use image::ImageFormat;
 use thiserror::Error;
 
+pub use probe::{Probe, probe};
 pub use raster::orient;
 
 /// The V1 media worker's pixel limit, kept for the v2 path.

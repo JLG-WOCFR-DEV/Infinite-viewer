@@ -3,6 +3,9 @@
 //! It reads commands on stdin and answers on stdout, one JSON object per line, and hands pixels over in shared
 //! memory (`media-transport`). When its stdin ends, the host is gone: it finishes what it was doing and removes every
 //! region of its session, since nobody will claim them.
+//!
+//! Decodes are admitted by a memory budget ([`budget`], lot B1): each is costed from its file's header, and waits
+//! when it does not fit beside those running. `--memory-budget <bytes>` sets the budget.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -11,13 +14,18 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use media_decode::{Limits, decode_working_named};
+use media_decode::{Limits, decode_working_named, probe};
 use media_transport::{
     Command, Event, Lease, PROTOCOL_VERSION, Publication, RegionName, Stage, publish, remove_session,
 };
 
-/// Decodes at once. Each decode is parallel inside, so more would only compete for the same cores.
+/// Decodes at once, at most. Each decode is parallel inside, so more would only compete for the same cores. The
+/// memory budget may allow fewer.
 const DECODE_THREADS: usize = 2;
+
+mod budget;
+
+use budget::{Budget, DEFAULT_MEMORY_BUDGET};
 
 #[cfg(feature = "fault-injection")]
 mod fault;
@@ -46,6 +54,13 @@ fn main() -> ExitCode {
     };
     #[cfg(feature = "fault-injection")]
     fault::configure(&arguments);
+    let memory_budget = arguments
+        .iter()
+        .position(|argument| argument == "--memory-budget")
+        .and_then(|at| arguments.get(at + 1))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MEMORY_BUDGET);
+    let budget = Arc::new(Budget::new(memory_budget));
     let output = Arc::new(Mutex::new(std::io::stdout()));
     let ready = Event::Ready {
         protocol: PROTOCOL_VERSION,
@@ -58,8 +73,8 @@ fn main() -> ExitCode {
     let queue = Arc::new(Mutex::new(queue));
     let workers: Vec<_> = (0..DECODE_THREADS)
         .map(|_| {
-            let (queue, output) = (Arc::clone(&queue), Arc::clone(&output));
-            thread::spawn(move || work(session, &queue, &output))
+            let (queue, output, budget) = (Arc::clone(&queue), Arc::clone(&output), Arc::clone(&budget));
+            thread::spawn(move || work(session, &queue, &output, &budget))
         })
         .collect();
     read_commands(&jobs);
@@ -101,11 +116,11 @@ fn read_commands(jobs: &Sender<Job>) {
     }
 }
 
-fn work(session: u64, queue: &Mutex<Receiver<Job>>, output: &Mutex<std::io::Stdout>) {
+fn work(session: u64, queue: &Mutex<Receiver<Job>>, output: &Mutex<std::io::Stdout>, budget: &Budget) {
     loop {
         let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = job else { return };
-        let event = match decode(session, &job) {
+        let event = match decode(session, &job, budget) {
             Ok(byte_len) => Event::Decoded {
                 job: job.id,
                 lease: job.lease,
@@ -125,16 +140,33 @@ fn work(session: u64, queue: &Mutex<Receiver<Job>>, output: &Mutex<std::io::Stdo
     }
 }
 
+fn read(job: &Job) -> Result<Vec<u8>, String> {
+    std::fs::read(&job.path).map_err(|error| format!("the file cannot be read: {}", error.kind()))
+}
+
 /// Reads, decodes and publishes one file. Messages name no path: the host knows which file it asked for.
-fn decode(session: u64, job: &Job) -> Result<u64, String> {
-    let bytes =
-        std::fs::read(&job.path).map_err(|error| format!("the file cannot be read: {}", error.kind()))?;
+fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
+    let bytes = read(job)?;
     let extension = Path::new(&job.path)
         .extension()
         .and_then(|extension| extension.to_str());
     let limits = Limits {
         max_pixels: job.max_pixels,
     };
+    // A header that cannot be read costs the whole budget: the decode then runs alone, and most likely fails fast.
+    let cost = probe(&bytes, extension, limits)
+        .map_or_else(|_| budget.limit(), |probe| probe.estimated_peak_bytes());
+    let (permit, bytes) = if let Some(permit) = budget.try_admit(cost) {
+        (permit, bytes)
+    } else {
+        // While it waits for room, the decode holds nothing: the file is read again once it is admitted.
+        drop(bytes);
+        tracing::info!(job = job.id, cost, "decode waits for the memory budget");
+        let permit = budget.admit(cost);
+        (permit, read(job)?)
+    };
+    let (running, in_flight) = budget.load();
+    tracing::debug!(job = job.id, cost, running, in_flight, "decode admitted");
     let image = decode_working_named(&bytes, extension, limits).map_err(|error| error.to_string())?;
     drop(bytes);
     let name = RegionName::new(session, job.lease.slot);
@@ -145,7 +177,11 @@ fn decode(session: u64, job: &Job) -> Result<u64, String> {
     };
     #[cfg(feature = "fault-injection")]
     fault::before_publishing();
-    publish(&image, &publication, &mut reached).map_err(|error| error.to_string())
+    let published = publish(&image, &publication, &mut reached).map_err(|error| error.to_string());
+    // The share is given back once the pixels are in the shared region and the decode's own copies are gone.
+    drop(image);
+    drop(permit);
+    published
 }
 
 #[cfg(feature = "fault-injection")]

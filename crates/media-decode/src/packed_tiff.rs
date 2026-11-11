@@ -46,6 +46,15 @@ pub fn needs_unpacking(bytes: &[u8]) -> bool {
 }
 
 /// The first image of a TIFF that [`needs_unpacking`], with its ICC profile and orientation.
+/// The size of a TIFF, from its tags: the `image` crate refuses the depths this module unpacks before it says it.
+pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), DecodeError> {
+    let tiff_error = |e: tiff::TiffError| DecodeError::Image(e.to_string());
+    Decoder::new(Cursor::new(bytes))
+        .map_err(tiff_error)?
+        .dimensions()
+        .map_err(tiff_error)
+}
+
 pub fn tiff(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
     let tiff_error = |e: tiff::TiffError| DecodeError::Tiff(e.to_string());
     let mut decoder = Decoder::new(Cursor::new(bytes)).map_err(tiff_error)?;
