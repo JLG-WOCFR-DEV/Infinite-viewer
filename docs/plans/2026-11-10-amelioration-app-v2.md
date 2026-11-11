@@ -385,6 +385,96 @@ Les tailles sont des estimations en jours d'agent.
   JPEG XL et JPEG 2000 si leur décodeur le permet.
 - **Fait quand.** Le pic à 100 MP est mesuré avant et après par format. Cible proposée : 2 Gio au plus pour PNG
   16 bits, TIFF et EXR, à confirmer par la mesure. Critère 3 inchangé (46 images), octets du V1 identiques.
+- **État au 11 novembre 2026 : fait**, commits `afbad3f` et `8fc4c2a`. La cible de 2 Gio est tenue pour PNG
+  16 bits, TIFF flottant et EXR. JPEG XL et JPEG 2000 ne sont pas atteints.
+  - **Ce qui a changé.** Le pic d'un décodage était la somme des samples du codec, de l'image f16 et de la région
+    partagée. Cinq changements, du plus général au plus particulier :
+    1. Le worker convertit directement dans la région partagée (`RegionWriter`). L'image f16 n'existe plus qu'une
+       fois. Vaut pour tous les formats : 0,75 Gio de moins à 100 MP.
+    2. Le fichier est relâché dès que le codec a fini.
+    3. PNG non entrelacé et TIFF en bandes simples sont décodés et convertis par bandes d'un mégapixel
+       (`RowSource`). Les samples de l'image ne sont plus jamais tous en mémoire.
+    4. Une image tournée est convertie bande par bande, chaque bande posée à sa place. Avant, tourner demandait
+       une seconde copie de l'image entière. Vaut pour tous les formats, donc pour les photos en portrait.
+    5. Un EXR en demi-flottants RVB sans alpha garde ses demi-flottants : 6 octets par pixel au lieu de 16.
+  - **Pics à 100 MP,** un décodage dans le worker `release-v2-thin`, en Gio :
+
+    | Fichier généré         | Avant        | Après        | Tourné, avant | Tourné, après |
+    | ---------------------- | ------------ | ------------ | ------------- | ------------- |
+    | PNG 8 bits             | 2,04         | 1,20         |               |               |
+    | PNG 16 bits P3 (ICC)   | 3,17         | 1,69         | 3,92          | 1,70          |
+    | PNG 16 bits PQ (cICP)  | 3,17         | 1,69         |               |               |
+    | TIFF flottant 32 bits  | 4,10         | 1,88         | 4,85          | 1,89          |
+    | EXR demi-flottants     | 3,50         | 1,82         |               |               |
+    | JPEG                   | 1,85         | 1,11         | 2,60          | 1,11          |
+    | WebP sans perte        | 2,26         | 1,51         |               |               |
+    | AVIF 10 bits           | 2,39         | 1,64         |               |               |
+    | HEIC sRGB, puis PQ     | 2,25 et 2,29 | 1,52 et 1,54 |               |               |
+    | JPEG XL sRGB, puis PQ  | 4,38 et 5,05 | 4,20 et 4,30 |               |               |
+    | JPEG 2000 8 et 16 bits | 4,62 et 4,65 | 4,61 et 4,65 |               |               |
+
+    Après, les pics varient peu d'un passage à l'autre (PNG 16 bits : de 1,53 à 1,70 Gio sur six passages), sauf
+    JPEG XL et JPEG 2000, dont le codec alloue selon l'ordonnancement de ses fils (JPEG 2000 : de 3,87 à 4,62 Gio,
+    avant comme après). Rapports :
+    `artifacts/v2/bench/measures-b2-before-turned.json` (worker compilé à `200d362`), `measures-b2-after.json`
+    et `measures-b2-after-24mp.json` (à `8fc4c2a`, arbre propre). `measures-b2-step1.json` isole les
+    changements 1 et 2.
+
+  - **Temps.** Aucun format n'est nettement plus lent. Ancien et nouveau worker en alternance sur le même fichier
+    de 100 MP, trois passages chacun, charge de la machine entre 20 et 34 ; meilleur temps en secondes :
+
+    | Fichier       | Avant | Après |
+    | ------------- | ----- | ----- |
+    | PNG 8 bits    | 1,1   | 1,2   |
+    | PNG 16 bits   | 0,8   | 0,7   |
+    | TIFF flottant | 1,2   | 0,6   |
+    | EXR           | 0,9   | 0,7   |
+    | JPEG          | 1,2   | 1,1   |
+    | WebP          | 3,6   | 2,3   |
+    | HEIC          | 2,9   | 1,9   |
+    | JPEG XL       | 4,5   | 4,0   |
+    | JPEG 2000     | 11,9  | 11,7  |
+
+    Le PNG 8 bits perd 0,1 s au meilleur temps ; ses médianes sont égales (1,19 et 1,20 s). Rapport :
+    `measures-b2-old-new-timing.json`. Pour un JPEG tourné de 100 MP, deux passages donnent 1,5 et
+    2,0 s avant, 1,7 et 2,6 s après : pas de gain de temps, peut-être une légère perte, dans le bruit de la
+    charge.
+
+  - **Mêmes pixels, au bit près.** Le chemin du worker (`decode_staged` puis `convert_into`) est comparé au
+    décodage en une étape, que mesure le critère 3 :
+    - toutes les fixtures du dépôt, les 8 mires et les sources du banc, dans les tests ;
+    - le corpus : 61 fichiers identiques, 11 refusés par les deux chemins, 0 différent
+      (`v2-decode-conformance staged <dossier>`, nouvelle sous-commande) ;
+    - critère 3 : le rapport `artifacts/v2/conformance/b2-corpus.json` est identique à celui de P2.6, hors durées ;
+    - V1 : 180 lignes de `v1-preview-hashes` identiques entre `200d362` et la tête (corpus et sources du banc).
+      `PIPELINE_VERSION` ne bouge pas : aucun aperçu en cache ne change.
+  - **Budget (B1).** La sonde dit lequel des deux chemins prend un PNG, un TIFF ou un EXR (`Probe::lean`), et ses
+    facteurs sont les pics mesurés ici, le plus grand de 24 MP et 100 MP, arrondi de 5 % ou plus : 13 octets par
+    pixel pour un JPEG, 22 pour un PNG 16 bits, 27 pour un TIFF en bandes, 21 pour un EXR en demi-flottants,
+    49 pour un JPEG XL, 53 pour un JPEG 2000. Avec les 6 Gio de D17, deux PNG 16 bits, deux TIFF ou deux EXR de
+    100 MP se décodent maintenant ensemble, et quatre JPEG. JPEG XL, JPEG 2000 et les chemins « image
+    entière » s'attendent toujours.
+  - **Tests.** 23 nouveaux : écriture en place de la région (3) ; égalité des deux chemins sur fichiers (9, dont
+    PNG et TIFF sur plusieurs bandes, les 8 orientations, un PNG entrelacé, un PNG et un TIFF coupés au milieu
+    de leurs pixels) ; bandes et orientations en boîte blanche (3) ; EXR (2) ; sonde (2) ; mires et sources du
+    banc (3) ; un fichier coupé sur le vrai worker (1) : la région ne survit pas à l'échec.
+  - **Erreur corrigée en route.** Le premier commit avait supprimé par accident deux tests existants de la
+    sonde. Le second les rétablit tels quels ; la comparaison des noms de tests avec `200d362` ne montre plus
+    que deux renommages voulus.
+  - Reste ouvert :
+    - **JPEG XL et JPEG 2000** restent au-dessus de 4 Gio : la mémoire est dans le codec, que ce lot n'atteint
+      pas. La baisser demande de décoder par régions ou par tuiles. Le JPEG 2000 passe par un codec partagé
+      avec le V1, gelé.
+    - **Le fichier reste en mémoire** pendant un décodage par bandes : 0,56 Gio des 1,69 du PNG 16 bits, 1,12
+      des 1,88 du TIFF. Lire le fichier au fil de l'eau l'enlèverait. La sonde et la détection de format
+      prennent aujourd'hui le fichier entier.
+    - **PNG :** environ 0,4 Gio au-delà du fichier et de la région ne sont pas expliqués. Pas de profil fait.
+    - **Chemins non allégés,** qui gardent les facteurs de P2.6 : PNG entrelacé ; TIFF en tuiles, en plans ou
+      CMJN ; EXR avec alpha ou en flottants 32 bits.
+    - **Tourner une image se fait sur un seul fil :** 0,5 à 0,9 s de plus à 100 MP.
+    - **D17 :** les 6 Gio n'ont pas bougé. Les nouveaux facteurs laissent passer plus de décodages à la fois ;
+      baisser le budget est une décision qui te revient.
+    - Le PSD de 100 MP est toujours refusé (D18).
 
 #### B3. Vitesse du PQ et du JPEG 2000 — 2 j
 
