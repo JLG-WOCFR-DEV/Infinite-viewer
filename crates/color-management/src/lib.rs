@@ -16,6 +16,7 @@
 //! ([`AssumedColor`]).
 
 mod icc;
+mod interpolated;
 mod prepared;
 
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use atlas_color_core::working::{MatrixShaper, SignalColor, from_chromaticities_a
 use decoded_image::{AssumedColor, Chromaticities, ColorSignal, IccSummary};
 use thiserror::Error;
 
+pub use interpolated::InterpolatedCurve;
 pub use prepared::{Prepared, Row, SampleKind};
 
 /// ITU-T H.273 code point for "unspecified", in both the primaries and the transfer tables.

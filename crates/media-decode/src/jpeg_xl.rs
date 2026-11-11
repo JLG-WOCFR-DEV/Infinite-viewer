@@ -3,6 +3,8 @@
 //! Samples come from `Render::stream`, which applies the orientation, appends alpha and composites spot colour
 //! channels over the colour channels, as libjxl renders them. `image_all_channels` does none of the compositing:
 //! measured on the conformance file `spot`, it leaves the image 34 ΔE away from libjxl's reference.
+//! When none of that applies (an upright image whose planes are floats, with alpha at most), the planes are read
+//! directly, on every core: they are the stream's samples, and the stream writes them one at a time on one thread.
 //!
 //! An image coded in XYB renders with sRGB primaries, unclamped, and `color-management` takes it to Rec.2020.
 //! `jxl-oxide` 0.12.6 converts XYB through linear sRGB and clamps it to [0, 1] before any other primaries, which
@@ -17,17 +19,20 @@
 use std::io::Cursor;
 
 use atlas_color_core::transfer::{REFERENCE_WHITE_NITS, pq_eotf_nits};
-use color_management::{Declaration, resolve};
+use color_management::{Declaration, InterpolatedCurve, resolve};
 use decoded_image::SourceEncoding;
 use image::metadata::Orientation;
-use jxl_oxide::JxlImage;
 use jxl_oxide::color::{
     ColourEncoding, ColourSpace, EnumColourEncoding, Primaries, RenderingIntent, TransferFunction, WhitePoint,
 };
 use jxl_oxide::image::BitDepth;
+use jxl_oxide::{ExtraChannel, JxlImage, Render};
 
 use crate::raster::{Raster, Samples, Source};
 use crate::{DecodeError, Limits};
+
+#[cfg(test)]
+mod tests;
 
 /// The first keyframe of a JPEG XL codestream or container, as float samples at the codec's own precision.
 pub fn jpeg_xl(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
@@ -59,15 +64,18 @@ pub fn jpeg_xl(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeE
     }
     let metadata = &image.image_header().metadata;
     let render = image.render_frame(0).map_err(jxl_error)?;
-    let mut stream = render.stream();
-    let (width, height) = (stream.width(), stream.height());
-    let channels = stream.channels() as usize;
+    let (width, height, channels) = {
+        let stream = render.stream();
+        (stream.width(), stream.height(), stream.channels() as usize)
+    };
     let count = usize::try_from(u64::from(width) * u64::from(height))
         .ok()
         .and_then(|pixels| pixels.checked_mul(channels))
         .ok_or(DecodeError::Layout("JPEG XL sample count"))?;
     let mut samples = vec![0.0_f32; count];
-    if stream.write_to_buffer(&mut samples) != count {
+    if !interleave_planes(&render, width as usize, channels, &mut samples)
+        && render.stream().write_to_buffer(&mut samples) != count
+    {
         return Err(DecodeError::JpegXl("the render ended early".to_owned()));
     }
     let associated = metadata
@@ -129,6 +137,73 @@ pub fn jpeg_xl(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeE
     ))
 }
 
+/// The planes of `render` when they are the image as its stream writes it: one float plane per channel, colour
+/// then alpha, each of the image's own size, upright, and no other extra channel. A spot colour would be composited
+/// over the colour, which only the stream does.
+fn stream_planes(render: &Render, width: usize, height: usize, channels: usize) -> Option<Vec<&[f32]>> {
+    let (extra, extra_planes) = render.extra_channels();
+    if render.orientation() != 1 || extra.len() > 1 || !extra.iter().all(ExtraChannel::is_alpha) {
+        return None;
+    }
+    let planes = render
+        .color_channels()
+        .iter()
+        .chain(extra_planes)
+        .map(|plane| {
+            let grid = plane.as_float()?;
+            let fits = grid.width() == width && grid.height() == height && grid.buf().len() == width * height;
+            fits.then(|| grid.buf())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (planes.len() == channels).then_some(planes)
+}
+
+/// Fills `samples` from the render's planes on every core, and says whether it did (lot B3). The stream of
+/// `jxl-oxide` writes one sample at a time on one thread: a third of the time of a 100 MP decode.
+///
+/// The planes are read directly only when [`stream_planes`] finds them laid out as the stream would write them,
+/// and when the first row they give is, bit for bit, the first row of the stream: the public API does not say
+/// whether a plane is offset in the frame, and an offset plane would show there.
+fn interleave_planes(render: &Render, width: usize, channels: usize, samples: &mut [f32]) -> bool {
+    let row_samples = width * channels;
+    if row_samples == 0 {
+        return false;
+    }
+    let Some(planes) = stream_planes(render, width, samples.len() / row_samples, channels) else {
+        return false;
+    };
+    let mut first = vec![0.0_f32; row_samples];
+    let same_first_row = render.stream().write_to_buffer(&mut first) == row_samples
+        && first.chunks_exact(channels).enumerate().all(|(x, pixel)| {
+            pixel
+                .iter()
+                .zip(&planes)
+                .all(|(sample, plane)| sample.to_bits() == plane[x].to_bits())
+        });
+    if !same_first_row {
+        return false;
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
+    let band_rows = (samples.len() / row_samples).div_ceil(threads).max(1);
+    let planes = &planes;
+    std::thread::scope(|scope| {
+        for (band, output) in samples.chunks_mut(band_rows * row_samples).enumerate() {
+            scope.spawn(move || {
+                for (row, output_row) in output.chunks_exact_mut(row_samples).enumerate() {
+                    let start = (band * band_rows + row) * width;
+                    for (channel, plane) in planes.iter().enumerate() {
+                        let source = &plane[start..start + width];
+                        for (pixel, &sample) in output_row.chunks_exact_mut(channels).zip(source) {
+                            pixel[channel] = sample;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    true
+}
+
 /// What `jxl-oxide` renders to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -150,13 +225,15 @@ impl Target {
     }
 }
 
-/// Signed PQ → linear, 1.0 at 203 cd/m², on the colour channels. Bands run in parallel: the EOTF costs two powers
-/// per sample.
+/// Signed PQ → linear, 1.0 at 203 cd/m², on the colour channels. The EOTF costs two powers: it is read from an
+/// interpolated curve (lot B3), and computed only for a magnitude above 1, which it clamps. Bands run in parallel.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "working-space values are stored as f32"
 )]
 fn pq_to_linear(samples: &mut [f32], channels: usize) {
+    let eotf = |signal: f64| pq_eotf_nits(signal) / REFERENCE_WHITE_NITS;
+    let curve = &InterpolatedCurve::new(eotf);
     let colour = if channels.is_multiple_of(2) {
         channels - 1
     } else {
@@ -170,8 +247,11 @@ fn pq_to_linear(samples: &mut [f32], channels: usize) {
             scope.spawn(move || {
                 for pixel in band.chunks_exact_mut(channels) {
                     for value in &mut pixel[..colour] {
-                        let nits = pq_eotf_nits(f64::from(value.abs()));
-                        *value = (nits / REFERENCE_WHITE_NITS).copysign(f64::from(*value)) as f32;
+                        let magnitude = value.abs();
+                        let linear = curve
+                            .eval(magnitude)
+                            .unwrap_or_else(|| eotf(f64::from(magnitude)) as f32);
+                        *value = linear.copysign(*value);
                     }
                 }
             });

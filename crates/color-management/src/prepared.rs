@@ -14,7 +14,7 @@ use atlas_color_core::transfer::SignalTransfer;
 use atlas_color_core::working::{MatrixShaper, SignalColor};
 use half::f16;
 
-use crate::{ConversionError, LutConversion, WorkingConversion};
+use crate::{ConversionError, InterpolatedCurve, LutConversion, WorkingConversion};
 
 /// The type of the samples a prepared conversion receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,10 +60,6 @@ impl Row<'_> {
             Self::F32(samples) => samples[index],
         }
     }
-
-    const fn is_integer(&self) -> bool {
-        matches!(self, Self::U8(_) | Self::U16(_))
-    }
 }
 
 /// How one channel's signal becomes linear light.
@@ -72,7 +68,8 @@ enum Linearise<'a> {
     Identity,
     /// Indexed by code, for integer samples.
     Table(Vec<f32>),
-    Signal(SignalColor),
+    /// For float samples: interpolated over [0, 1], and the signal's own curve outside.
+    Interpolated(InterpolatedCurve, SignalColor),
     Curve(&'a ToneCurve),
 }
 
@@ -85,9 +82,11 @@ impl Linearise<'_> {
         match self {
             Self::Identity => value,
             Self::Table(table) => table[code],
-            Self::Signal(colour) => colour
-                .channel_to_linear(f64::from(value))
-                .map_or(value, |linear| linear as f32),
+            Self::Interpolated(curve, colour) => curve.eval(value).unwrap_or_else(|| {
+                colour
+                    .channel_to_linear(f64::from(value))
+                    .map_or(value, |linear| linear as f32)
+            }),
             Self::Curve(curve) => curve.eval(f64::from(value)) as f32,
         }
     }
@@ -97,6 +96,78 @@ impl Linearise<'_> {
 struct Separable<'a> {
     channels: [Linearise<'a>; 3],
     matrix: [[f32; 3]; 3],
+}
+
+impl Separable<'_> {
+    /// Converts `row`, whose layout the caller checked. The loop is written once per sample type (lot B3): going
+    /// through [`Row::value`] for each sample, and dividing a code the tables never read, cost more than a JPEG's
+    /// own decoding.
+    fn convert(&self, row: Row<'_>, channels: usize, out: &mut [f32]) {
+        // The sample of a pixel that feeds each colour channel: grey is replicated.
+        let at = if channels < 3 { [0; 3] } else { [0, 1, 2] };
+        let curves = &self.channels;
+        match (row, curves) {
+            (Row::U8(samples), [Linearise::Table(r), Linearise::Table(g), Linearise::Table(b)]) => {
+                self.each_pixel(samples, channels, out, |pixel| {
+                    [
+                        r[usize::from(pixel[at[0]])],
+                        g[usize::from(pixel[at[1]])],
+                        b[usize::from(pixel[at[2]])],
+                    ]
+                });
+            }
+            (Row::U16(samples), [Linearise::Table(r), Linearise::Table(g), Linearise::Table(b)]) => {
+                self.each_pixel(samples, channels, out, |pixel| {
+                    [
+                        r[usize::from(pixel[at[0]])],
+                        g[usize::from(pixel[at[1]])],
+                        b[usize::from(pixel[at[2]])],
+                    ]
+                });
+            }
+            (Row::F32(samples), _) => {
+                self.each_pixel(samples, channels, out, |pixel| {
+                    std::array::from_fn(|c| curves[c].eval(pixel[at[c]], 0))
+                });
+            }
+            (Row::F16(samples), _) => {
+                self.each_pixel(samples, channels, out, |pixel| {
+                    std::array::from_fn(|c| curves[c].eval(f16::from_bits(pixel[at[c]]).to_f32(), 0))
+                });
+            }
+            // Integer samples whose curves are not all tables: an identity curve reads the normalised value.
+            (Row::U8(_) | Row::U16(_), _) => {
+                for (pixel, rgb) in out.chunks_exact_mut(3).enumerate() {
+                    let linear = std::array::from_fn(|c| {
+                        let index = pixel * channels + at[c];
+                        curves[c].eval(row.value(index), row.code(index))
+                    });
+                    self.to_working(linear, rgb);
+                }
+            }
+        }
+    }
+
+    /// Linearises each pixel of `samples` with `linear` and takes it to the working primaries.
+    #[inline]
+    fn each_pixel<T>(
+        &self,
+        samples: &[T],
+        channels: usize,
+        out: &mut [f32],
+        linear: impl Fn(&[T]) -> [f32; 3],
+    ) {
+        for (pixel, rgb) in samples.chunks_exact(channels).zip(out.chunks_exact_mut(3)) {
+            self.to_working(linear(pixel), rgb);
+        }
+    }
+
+    #[inline]
+    fn to_working(&self, linear: [f32; 3], rgb: &mut [f32]) {
+        for (value, weights) in rgb.iter_mut().zip(&self.matrix) {
+            *value = weights[2].mul_add(linear[2], weights[1].mul_add(linear[1], weights[0] * linear[0]));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +211,8 @@ fn table(kind: SampleKind, linear: impl Fn(f64) -> f64) -> Option<Vec<f32>> {
 
 impl WorkingConversion {
     /// Prepares this conversion for samples of `kind`. Building the tables of a 16-bit source evaluates 65 536 codes
-    /// per curve, a few milliseconds; a separable [`SignalColor`] shares one table for its three channels.
+    /// per curve, a few milliseconds; a separable [`SignalColor`] shares one table for its three channels. Float
+    /// samples of such a signal read an [`InterpolatedCurve`] (lot B3).
     #[must_use]
     pub fn prepare(&self, kind: SampleKind) -> Prepared<'_> {
         let kind_of = kind;
@@ -150,8 +222,11 @@ impl WorkingConversion {
                 let linearise = if colour.transfer() == SignalTransfer::Linear {
                     Linearise::Identity
                 } else {
-                    table(kind, |v| colour.channel_to_linear(v).unwrap_or(v))
-                        .map_or(Linearise::Signal(*colour), Linearise::Table)
+                    let curve = |v: f64| colour.channel_to_linear(v).unwrap_or(v);
+                    table(kind, curve).map_or_else(
+                        || Linearise::Interpolated(InterpolatedCurve::new(curve), *colour),
+                        Linearise::Table,
+                    )
                 };
                 Kind::Separable(Box::new(Separable {
                     channels: [linearise.clone(), linearise.clone(), linearise],
@@ -210,22 +285,7 @@ impl Prepared<'_> {
             |pixel: usize, channel: usize| pixel * channels + if channels < 3 { 0 } else { channel };
         match &self.kind {
             Kind::Separable(separable) => {
-                let Separable {
-                    channels: curves,
-                    matrix,
-                } = separable.as_ref();
-                let integer = row.is_integer();
-                for (pixel, rgb) in out.chunks_exact_mut(3).enumerate() {
-                    let linear: [f32; 3] = std::array::from_fn(|c| {
-                        let index = colour_index(pixel, c);
-                        let code = if integer { row.code(index) } else { 0 };
-                        curves[c].eval(row.value(index), code)
-                    });
-                    for (value, weights) in rgb.iter_mut().zip(matrix) {
-                        *value = weights[2]
-                            .mul_add(linear[2], weights[1].mul_add(linear[1], weights[0] * linear[0]));
-                    }
-                }
+                separable.convert(row, channels, out);
                 Ok(())
             }
             Kind::PerPixel(conversion) => {

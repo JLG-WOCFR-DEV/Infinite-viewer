@@ -462,6 +462,8 @@ fn convert_band(
     let channels = raster.channels;
     let mut rgb = vec![0.0_f32; width * 3];
     let mut peak = 0.0_f32;
+    // Without an alpha channel every pixel is opaque: nothing to read per pixel.
+    let opaque = !channels.is_multiple_of(2);
     for (offset, output_row) in output.chunks_exact_mut(width * CHANNELS_OUT).enumerate() {
         let start = (first_row + offset) * width * channels;
         prepared.convert_row(
@@ -474,20 +476,17 @@ fn convert_band(
             .zip(rgb.chunks_exact(3))
             .enumerate()
         {
-            let alpha = if channels.is_multiple_of(2) {
-                raster.samples.get(start + x * channels + channels - 1)
-            } else {
-                1.0
-            };
-            for (channel, value) in pixel.iter_mut().zip([colour[0], colour[1], colour[2], alpha]) {
-                let value = if value.is_nan() {
-                    0.0
-                } else {
-                    value.clamp(-F16_MAX, F16_MAX)
-                };
-                *channel = f16::from_f32(value);
+            for (channel, &value) in pixel.iter_mut().zip(colour) {
+                *channel = sanitised(value);
+                if value.is_finite() {
+                    peak = peak.max(value.min(F16_MAX));
+                }
             }
-            peak = peak.max(sanitised_max(colour));
+            pixel[3] = if opaque {
+                f16::ONE
+            } else {
+                sanitised(raster.samples.get(start + x * channels + channels - 1))
+            };
         }
     }
     Ok(peak)
@@ -506,10 +505,14 @@ fn content_peak(peak: f32) -> f32 {
     }
 }
 
-fn sanitised_max(rgb: &[f32]) -> f32 {
-    rgb.iter()
-        .filter(|v| v.is_finite())
-        .fold(0.0_f32, |peak, &v| peak.max(v.min(F16_MAX)))
+/// A working-space value as the f16 the image holds: NaN becomes 0, and a magnitude beyond the f16 range its end.
+#[inline]
+fn sanitised(value: f32) -> f16 {
+    f16::from_f32(if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(-F16_MAX, F16_MAX)
+    })
 }
 
 /// Applies an EXIF orientation to RGBA pixels.
