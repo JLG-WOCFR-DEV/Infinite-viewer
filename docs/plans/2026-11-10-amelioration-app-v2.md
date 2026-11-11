@@ -339,8 +339,7 @@ Les tailles sont des estimations en jours d'agent.
   décodages selon un budget total au lieu d'un nombre fixe de 2. Un décodage seul passe toujours. Valeur : D17.
 - **Fait quand.** Un test montre que deux images de 100 MP ne se décodent pas en même temps. Le rapport de
   `scripts/v2-decode-measures.py` est publié avant et après.
-- **État au 11 novembre 2026 : fait**, commit `d25168f`. D17 est appliquée telle que proposée (6 Gio) et reste
-  à confirmer.
+- **État au 11 novembre 2026 : fait**, commit `d25168f`. D17 est décidée le même jour : 6 Gio.
   - **Estimation.** `media_decode::probe` lit le format et la taille d'un fichier avec le lecteur d'en-tête de
     chaque codec, sans décoder. Le coût est le nombre de pixels fois un facteur par format : les pics mesurés
     sur le worker en P2.6, en octets par pixel, arrondis d'environ 5 % vers le haut. De 22 pour un JPEG à 58
@@ -507,7 +506,7 @@ C4 et E : après A6, avant la phase 5
 | --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                                                                                      |
 | D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                                                                                       |
-| D17 | Budget mémoire du worker                           | Appliquée telle que proposée en B1 : 6 Gio, un décodage seul toujours admis ; à confirmer                                                                                                   |
+| D17 | Budget mémoire du worker                           | **Décidée le 11 novembre 2026 :** 6 Gio, un décodage seul toujours admis                                                                                                                    |
 | D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                                                                             |
 | D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                                                                                |
 | D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                                                                                     |

@@ -7,7 +7,7 @@
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-/// Decision D17, applied as proposed and still to confirm: 6 GiB for the decodes running together.
+/// Decision D17 (11 November 2026): 6 GiB for the decodes running together.
 pub const DEFAULT_MEMORY_BUDGET: u64 = 6 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Default)]
