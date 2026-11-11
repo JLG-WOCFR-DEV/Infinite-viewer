@@ -14,9 +14,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use media_decode::{Limits, decode_working_named, probe};
+use media_decode::{Limits, decode_staged, probe};
 use media_transport::{
-    Command, Event, Lease, PROTOCOL_VERSION, Publication, RegionName, Stage, publish, remove_session,
+    Command, Event, ImageDescription, Lease, PROTOCOL_VERSION, Publication, RegionName, RegionWriter, Stage,
+    remove_session,
 };
 
 /// Decodes at once, at most. Each decode is parallel inside, so more would only compete for the same cores. The
@@ -167,8 +168,9 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
     };
     let (running, in_flight) = budget.load();
     tracing::debug!(job = job.id, cost, running, in_flight, "decode admitted");
-    let image = decode_working_named(&bytes, extension, limits).map_err(|error| error.to_string())?;
-    drop(bytes);
+    // The staged image takes the file: it frees it once the codec has run, or reads it band by band as it
+    // converts, when the codec can.
+    let staged = decode_staged(bytes, extension, limits).map_err(|error| error.to_string())?;
     let name = RegionName::new(session, job.lease.slot);
     let publication = Publication {
         name: &name,
@@ -177,9 +179,36 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
     };
     #[cfg(feature = "fault-injection")]
     fault::before_publishing();
-    let published = publish(&image, &publication, &mut reached).map_err(|error| error.to_string());
-    // The share is given back once the pixels are in the shared region and the decode's own copies are gone.
-    drop(image);
+    let pixel_samples = staged.pixel_samples().map_err(|error| error.to_string())?;
+    let mut writer = RegionWriter::create(
+        &publication,
+        pixel_samples,
+        staged.gain_map_samples(),
+        &mut reached,
+    )
+    .map_err(|error| error.to_string())?;
+    // The pixels are converted straight into the shared region: the f16 image is held once, not twice.
+    let (pixels, map) = writer.samples_mut().map_err(|error| error.to_string())?;
+    let converted = staged.convert_into(pixels).map_err(|error| error.to_string())?;
+    if let Some(gain_map) = &converted.gain_map {
+        if map.len() != gain_map.samples().len() {
+            return Err("the gain map changed size".to_owned());
+        }
+        map.copy_from_slice(gain_map.samples());
+    }
+    reached(Stage::HalfWritten);
+    let description = ImageDescription::of_parts(
+        converted.width,
+        converted.height,
+        &converted.encoding,
+        converted.working.hdr_headroom.unwrap_or(1.0),
+        converted.gain_map.as_ref(),
+    );
+    let published = writer
+        .finish(&description, &mut reached)
+        .map_err(|error| error.to_string());
+    // The share is given back once the region is complete and the decode's own copies are gone.
+    drop(converted);
     drop(permit);
     published
 }

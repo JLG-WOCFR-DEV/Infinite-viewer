@@ -25,6 +25,7 @@ mod packed_tiff;
 mod probe;
 mod raster;
 mod readers;
+mod tiff_rows;
 mod ultra_hdr;
 
 use atlas_raw_preview_codec::RawFormat;
@@ -34,7 +35,7 @@ use image::ImageFormat;
 use thiserror::Error;
 
 pub use probe::{Probe, probe};
-pub use raster::orient;
+pub use raster::{Converted, RowSource, Samples, Staged, orient};
 
 /// The V1 media worker's pixel limit, kept for the v2 path.
 pub const MAX_SOURCE_PIXELS: u64 = 250_000_000;
@@ -235,6 +236,34 @@ pub fn decode_working_named(
     extension: Option<&str>,
     limits: Limits,
 ) -> Result<DecodedImage, DecodeError> {
+    decode_whole(bytes, extension, limits)?.finish()
+}
+
+/// Stages `bytes` for their conversion to the working space, and takes them (lot B2).
+///
+/// A format whose codec reads rows (a PNG that is not interlaced, a TIFF in plain strips) is not decoded yet: the
+/// staged image keeps the file and decodes it band by band as [`Staged::convert_into`] converts, so the image's
+/// own samples are never all held. For the other formats the codec runs now, and the file's bytes are freed before
+/// this returns. Either way the conversion writes where its caller wants, turned into place band by band: the
+/// decode worker points it at its shared region.
+///
+/// The pixels are those of [`decode_working_named`], bit for bit.
+///
+/// # Errors
+///
+/// Returns a [`DecodeError`] for an unsupported or deferred format, a source over `limits` or a codec failure.
+pub fn decode_staged(bytes: Vec<u8>, extension: Option<&str>, limits: Limits) -> Result<Staged, DecodeError> {
+    match detect_named(&bytes, extension)? {
+        Format::Png => readers::png_staged(bytes, limits),
+        Format::Image(ImageFormat::Tiff) if tiff_rows::reads_by_rows(&bytes, limits) => {
+            tiff_rows::staged(bytes, limits)
+        }
+        _ => decode_whole(&bytes, extension, limits),
+    }
+}
+
+/// Runs the codec on all of `bytes` and stops before the colour conversion.
+fn decode_whole(bytes: &[u8], extension: Option<&str>, limits: Limits) -> Result<Staged, DecodeError> {
     let (raster, source) = match detect_named(bytes, extension)? {
         Format::Png => readers::png(bytes, limits)?,
         Format::OpenExr => openexr::exr(bytes, limits)?,
@@ -254,5 +283,5 @@ pub fn decode_working_named(
         }
         Format::Image(format) => readers::image_crate(bytes, format, None, limits)?,
     };
-    raster::finish(&raster, source)
+    Ok(Staged::new(raster, source))
 }

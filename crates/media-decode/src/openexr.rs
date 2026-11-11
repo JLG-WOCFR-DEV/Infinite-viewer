@@ -13,7 +13,7 @@
 use std::io::Cursor;
 
 use color_management::{Declaration, FormatDefault, resolve};
-use decoded_image::SourceEncoding;
+use decoded_image::{SourceEncoding, f16};
 use exr::meta::attribute::SampleType;
 use exr::prelude::{ReadChannels, ReadLayers};
 use image::metadata::Orientation;
@@ -45,16 +45,21 @@ pub fn exr(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
     )?;
     let names: Vec<String> = first.channels.list.iter().map(|c| c.name.to_string()).collect();
     let selection = Selection::from_names(&names)?;
-    // The RGBA reader always yields four channels, with A at 1 when the file has none.
-    let ((width, height, mut samples, half), channels) = if selection.is_full_rgb() {
-        (rgba(bytes)?, 4)
+    let (raster, half) = if keeps_half_floats(&first.channels, &selection) {
+        let (width, height, samples) = rgb_half(bytes)?;
+        (Raster::new(width, height, 3, Samples::F16(samples))?, true)
     } else {
-        (any_channels(bytes, &selection)?, selection.channels())
+        // The RGBA reader always yields four channels, with A at 1 when the file has none.
+        let ((width, height, mut samples, half), channels) = if selection.is_full_rgb() {
+            (rgba(bytes)?, 4)
+        } else {
+            (any_channels(bytes, &selection)?, selection.channels())
+        };
+        if selection.alpha.is_some() {
+            unpremultiply(&mut samples, channels);
+        }
+        (Raster::new(width, height, channels, Samples::F32(samples))?, half)
     };
-    if selection.alpha.is_some() {
-        unpremultiply(&mut samples, channels);
-    }
-    let raster = Raster::new(width, height, channels, Samples::F32(samples))?;
     let declaration = first.shared_attributes.chromaticities.map_or(
         Declaration::Absent(FormatDefault::LinearRec709),
         |c| {
@@ -83,6 +88,48 @@ pub fn exr(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
             gain_map: None,
         },
     ))
+}
+
+/// Whether the part stores R, G and B as half floats and has no alpha: [`rgb_half`] then keeps them as stored.
+/// Alpha rules it out, since dividing it out of the colour gives values a half float does not hold.
+fn keeps_half_floats(channels: &exr::meta::attribute::ChannelList, selection: &Selection) -> bool {
+    let stored_as_half = |name: &str| {
+        channels
+            .list
+            .iter()
+            .any(|channel| channel.name == *name && channel.sample_type == SampleType::F16)
+    };
+    selection.is_full_rgb() && selection.alpha.is_none() && ["R", "G", "B"].into_iter().all(stored_as_half)
+}
+
+/// [`keeps_half_floats`] for the channels of a header, as the probe reads them. A part whose channels this module
+/// cannot map does not.
+pub fn keeps_half_floats_of(channels: &exr::meta::attribute::ChannelList) -> bool {
+    let names: Vec<String> = channels.list.iter().map(|c| c.name.to_string()).collect();
+    Selection::from_names(&names).is_ok_and(|selection| keeps_half_floats(channels, &selection))
+}
+
+/// R, G and B of a part that stores all three as half floats and has no alpha, kept as the file's half floats
+/// (lot B2): 6 bytes a pixel, where widening them to four `f32` channels takes 16. The values are the same, a half
+/// float widens exactly, and an image without alpha is opaque either way.
+fn rgb_half(bytes: &[u8]) -> Result<(u32, u32, Vec<u16>), DecodeError> {
+    let image = exr::prelude::read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .rgb_channels(
+            |resolution, _| (resolution.width(), vec![0_u16; resolution.area() * 3]),
+            |(row, samples): &mut (usize, Vec<u16>), position, (r, g, b): (f16, f16, f16)| {
+                let start = (position.y() * *row + position.x()) * 3;
+                samples[start..start + 3].copy_from_slice(&[r.to_bits(), g.to_bits(), b.to_bits()]);
+            },
+        )
+        .first_valid_layer()
+        .all_attributes()
+        .from_buffered(Cursor::new(bytes))
+        .map_err(|e| DecodeError::Exr(e.to_string()))?;
+    let size = image.layer_data.size;
+    let (width, height) = dimensions(size.width(), size.height())?;
+    Ok((width, height, image.layer_data.channel_data.pixels.1))
 }
 
 /// R, G, B and the optional A through the `exr` crate's RGBA reader, which fills a missing A with 1.

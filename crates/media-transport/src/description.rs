@@ -40,17 +40,35 @@ struct GainMapDescription {
 impl ImageDescription {
     #[must_use]
     pub fn of(image: &DecodedImage) -> Self {
-        let source = image.source();
+        Self::of_parts(
+            image.width(),
+            image.height(),
+            image.source(),
+            image.working().hdr_headroom.unwrap_or(1.0),
+            image.gain_map(),
+        )
+    }
+
+    /// The description of an image whose pixels are written apart from it: its size, its source, the headroom of
+    /// its working description and its gain map.
+    #[must_use]
+    pub fn of_parts(
+        width: u32,
+        height: u32,
+        source: &SourceEncoding,
+        headroom: f32,
+        gain_map: Option<&GainMap>,
+    ) -> Self {
         Self {
-            width: image.width(),
-            height: image.height(),
+            width,
+            height,
             codec: source.codec().to_owned(),
             bits_per_sample: source.bits_per_sample(),
             float_samples: source.float_samples(),
             signal: *source.signal(),
             content_peak_nits: source.content_peak_nits().map(f32::to_bits),
-            headroom: image.working().hdr_headroom.unwrap_or(1.0).to_bits(),
-            gain_map: image.gain_map().map(GainMapDescription::of),
+            headroom: headroom.to_bits(),
+            gain_map: gain_map.map(GainMapDescription::of),
         }
     }
 

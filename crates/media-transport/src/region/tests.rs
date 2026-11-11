@@ -2,8 +2,12 @@ use decoded_image::{
     AssumedColor, ColorSignal, DecodedImage, GainMap, GainMapChannel, GainMapMetadata, SourceEncoding, f16,
 };
 
-use super::{HEADER_BYTES, ImageRegion, Layout, Publication, RegionName, STATE_COMPLETE, Stage, os, publish};
+use super::{
+    DESCRIPTION_RESERVE, HEADER_BYTES, ImageRegion, Layout, Publication, RegionName, RegionWriter,
+    STATE_COMPLETE, Stage, os, publish,
+};
 use crate::TransportError;
+use crate::description::ImageDescription;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -304,5 +308,111 @@ fn hundred_megapixels_cross_in_shared_memory() -> TestResult {
     assert_eq!(received.pixels().len(), image.pixels().len());
     assert_eq!(received.pixels()[1_000_000], image.pixels()[1_000_000]);
     println!("{total} bytes: publish {published:?}, open and check {opened:?}");
+    Ok(())
+}
+
+/// A region written in place: `image`'s samples copied into the writer, as a conversion would write them.
+fn written_in_place(
+    image: &DecodedImage,
+    publication: &Publication<'_>,
+    stages: &mut Vec<Stage>,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let map_samples = image.gain_map().map_or(0, |map| map.samples().len());
+    let mut writer = RegionWriter::create(publication, image.pixels().len(), map_samples, &mut |stage| {
+        stages.push(stage);
+    })?;
+    let (pixels, map) = writer.samples_mut()?;
+    pixels.copy_from_slice(image.pixels());
+    if let Some(gain_map) = image.gain_map() {
+        map.copy_from_slice(gain_map.samples());
+    }
+    Ok(writer.finish(&ImageDescription::of(image), &mut |stage| stages.push(stage))?)
+}
+
+/// Lot B2: a region written in place is read back as the image, and is byte for byte the region `publish` writes.
+#[test]
+fn a_region_written_in_place_is_the_one_publish_writes() -> TestResult {
+    for gain_map in [true, false] {
+        let image = image(gain_map)?;
+        let (copied_name, copied_session) = name(line!());
+        let (placed_name, placed_session) = name(line!());
+        let generation = 9;
+        let copied = Publication {
+            name: &copied_name,
+            session: copied_session,
+            generation,
+        };
+        // The same session and generation in both headers, so that the regions can be compared whole.
+        let placed = Publication {
+            name: &placed_name,
+            session: copied_session,
+            generation,
+        };
+        let _ = placed_session;
+        let copied_len = publish(&image, &copied, &mut |_| {})?;
+        let mut stages = Vec::new();
+        let placed_len = written_in_place(&image, &placed, &mut stages)?;
+        assert_eq!(placed_len, copied_len);
+        assert_eq!(stages, [Stage::HeaderWritten, Stage::Complete]);
+        let expected = os::Mapping::open(&copied_name)?;
+        let actual = os::Mapping::open(&placed_name)?;
+        let total = usize::try_from(copied_len)?;
+        assert!(
+            actual.bytes()[..total] == expected.bytes()[..total],
+            "the two regions differ (gain map: {gain_map})"
+        );
+        drop((expected, actual));
+        let read = ImageRegion::open(&placed_name, copied_session, generation, placed_len)?.into_image()?;
+        assert_eq!(read, image);
+        os::unlink(&copied_name);
+    }
+    Ok(())
+}
+
+/// A writer that is dropped before it finishes leaves no name behind, and its region is never complete.
+#[test]
+fn a_writer_dropped_before_it_finishes_leaves_nothing() -> TestResult {
+    let image = image(true)?;
+    let (region, session) = name(line!());
+    let publication = Publication {
+        name: &region,
+        session,
+        generation: 3,
+    };
+    let mut writer = RegionWriter::create(&publication, image.pixels().len(), 2, &mut |_| {})?;
+    writer.samples_mut()?.0.copy_from_slice(image.pixels());
+    // While it is being written, the region exists and says it is not complete.
+    let unfinished = os::Mapping::open(&region)?;
+    assert_ne!(unfinished.state(), STATE_COMPLETE);
+    drop(unfinished);
+    drop(writer);
+    assert!(os::Mapping::open(&region).is_err(), "the name must be gone");
+    Ok(())
+}
+
+/// The description must describe the samples the writer holds, and fit in the space kept for it.
+#[test]
+fn a_description_that_does_not_match_the_samples_is_refused() -> TestResult {
+    let image = image(true)?;
+    let description = ImageDescription::of(&image);
+    for (pixel_samples, map_samples) in [(image.pixels().len() + 4, 2), (image.pixels().len(), 0)] {
+        let (region, session) = name(line!() + u32::try_from(map_samples)?);
+        let publication = Publication {
+            name: &region,
+            session,
+            generation: 1,
+        };
+        let writer = RegionWriter::create(&publication, pixel_samples, map_samples, &mut |_| {})?;
+        assert!(matches!(
+            writer.finish(&description, &mut |_| {}),
+            Err(TransportError::InvalidHeader("sample counts"))
+        ));
+        assert!(
+            os::Mapping::open(&region).is_err(),
+            "a refused region leaves no name"
+        );
+    }
+    // Every description of this crate is far below the space kept for one.
+    assert!(serde_json::to_vec(&description)?.len() * 8 < DESCRIPTION_RESERVE);
     Ok(())
 }

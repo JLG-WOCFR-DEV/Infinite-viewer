@@ -3,6 +3,7 @@
 //! ```text
 //! v2-decode-conformance run [--manifest <path>] [--corpus <root>]   JSON report on stdout
 //! v2-decode-conformance fixtures <directory>                          writes the fixtures and fixtures.json
+//! v2-decode-conformance staged <root>...                              the worker's path against the one-step decode
 //! ```
 //!
 //! `run` decodes every synthetic fixture with each decoder and measures it, then, when a corpus root is given
@@ -29,6 +30,7 @@ use media_decode::Limits;
 use preview_cache::{PreviewCache, PreviewKey, Stored, preview_size};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use v2_conformance::staged::Staging;
 use v2_conformance::{
     DELTA_E2000_MAX, Fixture, GENERATOR_VERSION, LUMINANCE_ERROR_MAX, WorkingImage, fixtures,
 };
@@ -96,6 +98,53 @@ struct Rgba8 {
     width: u32,
     height: u32,
     pixels: Vec<[u8; 4]>,
+}
+
+/// Every file under `roots`, sorted.
+fn files_under(roots: &[String]) -> Result<Vec<PathBuf>> {
+    fn walk(directory: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        walk(Path::new(root), &mut out)?;
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Lot B2: decodes every file under `roots` as the worker does, staged and converted in place, and in one step,
+/// and fails when a file differs. A file is named by its name only, and only when it differs.
+fn staged(roots: &[String]) -> Result<()> {
+    if roots.is_empty() {
+        return Err("staged needs at least one root".into());
+    }
+    let (mut same, mut refused, mut different) = (0_usize, 0_usize, 0_usize);
+    for path in files_under(roots)? {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        match v2_conformance::staged::compare(&fs::read(&path)?, extension) {
+            Staging::Same => same += 1,
+            Staging::RefusedByBoth => refused += 1,
+            Staging::Differs(what) => {
+                different += 1;
+                let name = path.file_name().map(|name| name.to_string_lossy());
+                println!("{}: {what}", name.unwrap_or_default());
+            }
+        }
+    }
+    println!("{same} the same, {refused} refused by both, {different} different");
+    if different > 0 {
+        return Err(format!("{different} files differ between the staged and the one-step decode").into());
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -191,6 +240,7 @@ fn run(args: &[String]) -> Result<()> {
             writeln!(stdout)?;
             Ok(())
         }
+        Some("staged") => staged(&args[1..]),
         Some("cache-bench") => {
             let mut samples = 7_usize;
             let mut corpus = std::env::var_os("INFINITE_VIEWER_V2_CORPUS").map(PathBuf::from);
@@ -213,7 +263,8 @@ fn run(args: &[String]) -> Result<()> {
             "usage: v2-decode-conformance run [--manifest <path>] [--corpus <root>] | fixtures <dir> | \
                   bench-sources <dir> [--width <px>] [--height <px>] | bench-files <list.json> <samples> | \
                   compare-linear <file> <reference.pfm> <scale|pq> | compare-nominal <file> <reference> | \
-                  bench [--samples <n>] [--width <px>] [--height <px>] | cache-bench [--samples <n>] [--corpus <root>]"
+                  bench [--samples <n>] [--width <px>] [--height <px>] | cache-bench [--samples <n>] [--corpus <root>] | \
+                  staged <root>..."
                 .into(),
         ),
     }

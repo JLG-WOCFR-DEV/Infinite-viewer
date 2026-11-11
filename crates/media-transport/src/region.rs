@@ -223,6 +223,141 @@ pub fn publish(
     Ok(layout.total)
 }
 
+/// Bytes kept for the description when the samples are written before it is known. With them the pixels start on
+/// the same page as in a region written at once, for any description that fits.
+const DESCRIPTION_RESERVE: usize = 16_384 - HEADER_BYTES;
+const _: () = assert!((DESCRIPTION_RESERVE + HEADER_BYTES) as u64 == PIXEL_ALIGNMENT);
+
+/// A slot being written in place (lot B2): the worker converts its pixels straight into the region instead of
+/// copying a finished image into it, so the f16 image is held once.
+///
+/// The region stays incomplete until [`Self::finish`], which needs the description: part of it, the content's
+/// peak, is only known once the pixels are converted. A writer dropped before that removes the region's name.
+pub struct RegionWriter<'a> {
+    region: os::Mapping,
+    publication: &'a Publication<'a>,
+    pixels: usize,
+    pixel_samples: usize,
+    map_samples: usize,
+    finished: bool,
+}
+
+impl<'a> RegionWriter<'a> {
+    /// Creates the slot's region for `pixel_samples` f16 pixel samples followed by `map_samples` of gain map.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the image is too large or the region cannot be created.
+    pub fn create(
+        publication: &'a Publication<'a>,
+        pixel_samples: usize,
+        map_samples: usize,
+        reached: &mut dyn FnMut(Stage),
+    ) -> Result<Self, TransportError> {
+        let invalid = || TransportError::InvalidHeader("region size");
+        let samples = (pixel_samples as u64)
+            .checked_add(map_samples as u64)
+            .ok_or_else(invalid)?;
+        let layout = Layout::new(DESCRIPTION_RESERVE as u64, samples).ok_or_else(invalid)?;
+        let total = usize::try_from(layout.total).map_err(|_| invalid())?;
+        let pixels = usize::try_from(layout.pixels).map_err(|_| invalid())?;
+        let mut region = os::Mapping::create(publication.name, total)?;
+        // No description yet: the header says so until `finish` writes the real one.
+        let writing = Layout {
+            description: 0,
+            ..layout
+        };
+        region.bytes_mut()[..HEADER_BYTES].copy_from_slice(&writing.encode(
+            publication.session,
+            publication.generation,
+            0,
+        ));
+        reached(Stage::HeaderWritten);
+        Ok(Self {
+            region,
+            publication,
+            pixels,
+            pixel_samples,
+            map_samples,
+            finished: false,
+        })
+    }
+
+    /// Where the pixels and the gain map are written: two f16 slices of the sizes asked of [`Self::create`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::InvalidHeader`] if the mapping does not hold these samples on a 2-byte boundary,
+    /// which `create` rules out.
+    pub fn samples_mut(&mut self) -> Result<(&mut [f16], &mut [f16]), TransportError> {
+        let samples = self.pixel_samples + self.map_samples;
+        let bytes = self
+            .region
+            .bytes_mut()
+            .get_mut(self.pixels..self.pixels + samples * 2)
+            .ok_or(TransportError::InvalidHeader("region size"))?;
+        // SAFETY: every bit pattern is a valid `f16`, and the slice borrows `self`, which owns the mapping.
+        // `align_to_mut` itself keeps to the 2-byte boundary; the pixels start on a page, so nothing is left out.
+        let (before, samples, after) = unsafe { bytes.align_to_mut::<f16>() };
+        if !before.is_empty() || !after.is_empty() {
+            return Err(TransportError::InvalidHeader("pixel alignment"));
+        }
+        Ok(samples.split_at_mut(self.pixel_samples))
+    }
+
+    /// Writes the description, checksums the region and marks it complete. Returns the region's size.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the description does not describe the samples this writer was created
+    /// for, or does not fit in the space kept for it.
+    pub fn finish(
+        mut self,
+        description: &ImageDescription,
+        reached: &mut dyn FnMut(Stage),
+    ) -> Result<u64, TransportError> {
+        if description.pixel_samples() != Some(self.pixel_samples)
+            || description.gain_map_samples() != Some(self.map_samples)
+        {
+            return Err(TransportError::InvalidHeader("sample counts"));
+        }
+        let description =
+            serde_json::to_vec(description).map_err(|e| TransportError::InvalidDescription(e.to_string()))?;
+        if description.len() > DESCRIPTION_RESERVE {
+            return Err(TransportError::InvalidDescription(
+                "longer than the space kept for it".to_owned(),
+            ));
+        }
+        let samples = (self.pixel_samples + self.map_samples) as u64;
+        let layout = Layout::new(description.len() as u64, samples)
+            .filter(|layout| usize::try_from(layout.pixels) == Ok(self.pixels))
+            .ok_or(TransportError::InvalidHeader("region size"))?;
+        let total =
+            usize::try_from(layout.total).map_err(|_| TransportError::InvalidHeader("region size"))?;
+        let (session, generation) = (self.publication.session, self.publication.generation);
+        let (head, body) = self.region.bytes_mut().split_at_mut(self.pixels);
+        head[HEADER_BYTES..HEADER_BYTES + description.len()].copy_from_slice(&description);
+        let sum = checksum([
+            &head[HEADER_BYTES..HEADER_BYTES + description.len()],
+            &body[..total - self.pixels],
+        ]);
+        head[..HEADER_BYTES].copy_from_slice(&layout.encode(session, generation, sum));
+        self.region.mark_complete();
+        self.finished = true;
+        reached(Stage::Complete);
+        Ok(layout.total)
+    }
+}
+
+impl Drop for RegionWriter<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            // Nothing will complete this region, and the host must not find its name.
+            os::unlink(self.publication.name);
+        }
+    }
+}
+
 /// A mapped region, checked. It keeps the mapping alive for the images that read it.
 #[derive(Debug)]
 pub struct ImageRegion(Arc<Mapped>);

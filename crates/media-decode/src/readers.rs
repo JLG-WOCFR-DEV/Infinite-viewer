@@ -1,28 +1,38 @@
 //! Container readers: PNG through `png` (for `cICP`), and the other formats of the `image` crate through its decoders.
 
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 
 use atlas_color_core::primaries::Primaries;
 use atlas_jpeg2000_codec::Jpeg2000Colour;
 use atlas_raw_preview_codec::RawFormat;
-use color_management::{Declaration, FormatDefault, resolve};
+use color_management::{Declaration, FormatDefault, SampleKind, resolve};
 use decoded_image::SourceEncoding;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 #[cfg(target_os = "macos")]
 use crate::gain_map;
-use crate::raster::{Raster, Samples, Source};
+use crate::raster::{Raster, RowSource, Samples, Source, Staged};
 use crate::{DecodeError, Limits, ultra_hdr};
 
-/// PNG with its `cICP`, `iCCP`, `sRGB`, `cLLI` and `eXIf` chunks. Palette, transparency and depths below 8 bits
-/// are expanded to 8 bits; 16-bit samples stay 16-bit.
-pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+/// A PNG whose header is read: its decoder, and what the header says of the image.
+struct OpenPng<R: BufRead + Seek> {
+    reader: png::Reader<R>,
+    source: Source,
+    width: u32,
+    height: u32,
+    channels: usize,
+    sixteen: bool,
+    interlaced: bool,
+}
+
+fn open_png<R: BufRead + Seek>(input: R, limits: Limits) -> Result<OpenPng<R>, DecodeError> {
+    let mut decoder = png::Decoder::new(input);
     decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder.read_info().map_err(|e| DecodeError::Png(e.to_string()))?;
+    let reader = decoder.read_info().map_err(|e| DecodeError::Png(e.to_string()))?;
     let info = reader.info();
     limits.check(info.width, info.height)?;
+    let (width, height, interlaced) = (info.width, info.height, info.interlaced);
     let bits = info.bit_depth as u8;
     let cicp = info.coding_independent_code_points;
     let icc = info.icc_profile.as_deref().map(<[u8]>::to_vec);
@@ -40,26 +50,13 @@ pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
         .as_deref()
         .and_then(Orientation::from_exif_chunk)
         .unwrap_or(Orientation::NoTransforms);
-    let size = reader
-        .output_buffer_size()
-        .ok_or(DecodeError::Layout("PNG output size"))?;
-    let mut buffer = vec![0; size];
-    let frame = reader
-        .next_frame(&mut buffer)
-        .map_err(|e| DecodeError::Png(e.to_string()))?;
-    buffer.truncate(frame.buffer_size());
-    let channels = frame.color_type.samples();
-    let samples = match frame.bit_depth {
-        png::BitDepth::Sixteen => Samples::U16(
-            buffer
-                .chunks_exact(2)
-                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                .collect(),
-        ),
-        png::BitDepth::Eight => Samples::U8(buffer),
+    // What the rows hold once expanded: palettes and low depths become 8-bit samples.
+    let (color_type, depth) = reader.output_color_type();
+    let sixteen = match depth {
+        png::BitDepth::Sixteen => true,
+        png::BitDepth::Eight => false,
         _ => return Err(DecodeError::Layout("PNG depth after expansion")),
     };
-    let raster = Raster::new(frame.width, frame.height, channels, samples)?;
     let declaration = match (&cicp, &icc) {
         (Some(c), _) => Declaration::Cicp {
             primaries: c.color_primaries,
@@ -73,15 +70,107 @@ pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError
     };
     let resolved = resolve(declaration);
     let encoding = SourceEncoding::new("png", bits, false, resolved.signal(), content_peak)?;
-    Ok((
-        raster,
-        Source {
+    Ok(OpenPng {
+        reader,
+        source: Source {
             encoding,
             resolved,
             orientation,
             gain_map: None,
         },
-    ))
+        width,
+        height,
+        channels: color_type.samples(),
+        sixteen,
+        interlaced,
+    })
+}
+
+/// PNG samples as the file stores them: big-endian pairs at 16 bits.
+fn png_samples(bytes: Vec<u8>, sixteen: bool) -> Samples {
+    if sixteen {
+        Samples::U16(
+            bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect(),
+        )
+    } else {
+        Samples::U8(bytes)
+    }
+}
+
+impl<R: BufRead + Seek> OpenPng<R> {
+    /// Decodes every row at once.
+    fn whole(mut self) -> Result<(Raster, Source), DecodeError> {
+        let size = self
+            .reader
+            .output_buffer_size()
+            .ok_or(DecodeError::Layout("PNG output size"))?;
+        let mut buffer = vec![0; size];
+        let frame = self
+            .reader
+            .next_frame(&mut buffer)
+            .map_err(|e| DecodeError::Png(e.to_string()))?;
+        buffer.truncate(frame.buffer_size());
+        let raster = Raster::new(
+            frame.width,
+            frame.height,
+            self.channels,
+            png_samples(buffer, self.sixteen),
+        )?;
+        Ok((raster, self.source))
+    }
+}
+
+/// PNG with its `cICP`, `iCCP`, `sRGB`, `cLLI` and `eXIf` chunks. Palette, transparency and depths below 8 bits
+/// are expanded to 8 bits; 16-bit samples stay 16-bit.
+pub fn png(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeError> {
+    open_png(Cursor::new(bytes), limits)?.whole()
+}
+
+/// The rows of a PNG that is not interlaced, read a band at a time.
+struct PngRows {
+    reader: png::Reader<Cursor<Vec<u8>>>,
+    sixteen: bool,
+}
+
+impl RowSource for PngRows {
+    fn kind(&self) -> SampleKind {
+        if self.sixteen {
+            SampleKind::U16
+        } else {
+            SampleKind::U8
+        }
+    }
+
+    fn read_rows(&mut self, rows: usize) -> Result<Samples, DecodeError> {
+        let mut bytes = Vec::new();
+        for _ in 0..rows {
+            let row = self
+                .reader
+                .next_row()
+                .map_err(|e| DecodeError::Png(e.to_string()))?
+                .ok_or(DecodeError::Layout("the PNG ends before its last row"))?;
+            bytes.extend_from_slice(row.data());
+        }
+        Ok(png_samples(bytes, self.sixteen))
+    }
+}
+
+/// A PNG staged for its conversion, which takes the file: its rows are read band by band as they are converted,
+/// so the image's samples are never all in memory. An interlaced PNG has no rows in order, and is decoded whole.
+pub fn png_staged(bytes: Vec<u8>, limits: Limits) -> Result<Staged, DecodeError> {
+    let open = open_png(Cursor::new(bytes), limits)?;
+    if open.interlaced {
+        let (raster, source) = open.whole()?;
+        return Ok(Staged::new(raster, source));
+    }
+    let rows = Box::new(PngRows {
+        reader: open.reader,
+        sixteen: open.sixteen,
+    });
+    Staged::of_rows(open.width, open.height, open.channels, rows, open.source)
 }
 
 /// JPEG 2000 at full resolution and full precision, with its `colr` box.
@@ -265,32 +354,37 @@ pub fn image_crate(
         other => (4, 32, true, Samples::F32(other.into_rgba32f().into_raw())),
     };
     let raster = Raster::new(width, height, channels, samples)?;
+    let name = codec.unwrap_or_else(|| codec_name(format));
+    let mut source = plain_source(name, bits, float, icc.as_deref(), orientation)?;
+    if format == ImageFormat::Jpeg && codec.is_none() {
+        let base = source.resolved.primaries().unwrap_or(Primaries::Rec2020);
+        source.gain_map = ultra_hdr::gain_map(bytes, base, limits);
+    }
+    Ok((raster, source))
+}
+
+/// The source of an image that declares its colours with an ICC profile or not at all, and carries no gain map.
+pub fn plain_source(
+    codec: &'static str,
+    bits: u8,
+    float: bool,
+    icc: Option<&[u8]>,
+    orientation: Orientation,
+) -> Result<Source, DecodeError> {
     // Float samples without a profile are scene-linear by convention (Radiance HDR, float TIFF), not sRGB signals.
-    let declaration = match &icc {
+    let declaration = match icc {
         Some(profile) => Declaration::Icc(profile),
         None if float => Declaration::Absent(FormatDefault::LinearRec709),
         None => Declaration::Absent(FormatDefault::Srgb),
     };
     let resolved = resolve(declaration);
-    let gain_map = (format == ImageFormat::Jpeg && codec.is_none())
-        .then(|| ultra_hdr::gain_map(bytes, resolved.primaries().unwrap_or(Primaries::Rec2020), limits))
-        .flatten();
-    let encoding = SourceEncoding::new(
-        codec.unwrap_or_else(|| codec_name(format)),
-        bits,
-        float,
-        resolved.signal(),
-        None,
-    )?;
-    Ok((
-        raster,
-        Source {
-            encoding,
-            resolved,
-            orientation,
-            gain_map,
-        },
-    ))
+    let encoding = SourceEncoding::new(codec, bits, float, resolved.signal(), None)?;
+    Ok(Source {
+        encoding,
+        resolved,
+        orientation,
+        gain_map: None,
+    })
 }
 
 const fn codec_name(format: ImageFormat) -> &'static str {

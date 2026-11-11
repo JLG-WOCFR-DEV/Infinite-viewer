@@ -148,6 +148,60 @@ fn a_file_that_fails_leaves_the_worker_running() -> TestResult {
     Ok(())
 }
 
+/// A little-endian 8-bit RGB TIFF of one strip, written by hand with its directory before its pixels, and cut in
+/// the middle of them when `cut`.
+fn directory_first_tiff(cut: bool) -> Vec<u8> {
+    const SIDE: u32 = 64;
+    const ENTRIES: u16 = 9;
+    let bits_at = 8 + 2 + u32::from(ENTRIES) * 12 + 4;
+    let data_at = bits_at + 6;
+    let data_bytes = SIDE * SIDE * 3;
+    let (short, long) = (3_u16, 4_u16);
+    let entries: [(u16, u16, u32, u32); ENTRIES as usize] = [
+        (256, short, 1, SIDE),
+        (257, short, 1, SIDE),
+        (258, short, 3, bits_at),
+        (259, short, 1, 1),
+        (262, short, 1, 2),
+        (273, long, 1, data_at),
+        (277, short, 1, 3),
+        (278, short, 1, SIDE),
+        (279, long, 1, data_bytes),
+    ];
+    let mut tiff = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+    tiff.extend_from_slice(&ENTRIES.to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&kind.to_le_bytes());
+        tiff.extend_from_slice(&count.to_le_bytes());
+        tiff.extend_from_slice(&value.to_le_bytes());
+    }
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    tiff.extend_from_slice(&[8, 0, 8, 0, 8, 0]);
+    let kept = if cut { data_bytes / 2 } else { data_bytes };
+    tiff.extend((0..kept).map(|index| index.to_le_bytes()[0]));
+    tiff
+}
+
+/// Since lot B2 the worker converts into its region, so a file can fail after the region exists: a TIFF whose
+/// directory is whole and whose pixels are cut. The region must not outlive the failure.
+#[test]
+fn a_file_that_fails_while_it_converts_leaves_no_region() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let cut = file(directory.path(), "cut.tif", &directory_first_tiff(true))?;
+    let whole = file(directory.path(), "whole.tif", &directory_first_tiff(false))?;
+    let client = DecodeClient::spawn(options(&[]))?;
+    assert!(matches!(client.decode(&cut), Err(TransportError::Decode(_))));
+    assert_no_region(client.session());
+    // The same file with all its pixels decodes: only the cut made it fail.
+    let image = client.decode(&whole)?;
+    assert_eq!((image.width(), image.height()), (64, 64));
+    drop(image);
+    assert!(matches!(client.decode(&cut), Err(TransportError::Decode(_))));
+    assert_no_region(client.session());
+    Ok(())
+}
+
 #[cfg(feature = "fault-injection")]
 mod faults {
     use super::*;

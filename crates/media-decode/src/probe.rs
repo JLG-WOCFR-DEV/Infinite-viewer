@@ -4,10 +4,16 @@
 //! [`probe`] reads a file's format and size with each codec's own header reader, and
 //! [`Probe::estimated_peak_bytes`] turns them into bytes with a factor per format.
 //!
-//! The factors are the peaks measured on the worker in phase 2 (P2.6, `measures-p2-6.json`: one decode of a
-//! generated 24 MP and 100 MP image per format), in bytes per pixel, rounded up by about 5 %. They count the file,
-//! the codec's own samples, the f16 working copy and the shared region together, as the measure did. A file that
-//! compresses much worse than the generated ones costs a little more than its estimate.
+//! The factors are the peaks measured on the worker after lot B2 (`measures-b2-after.json` and
+//! `measures-b2-after-24mp.json`: one decode of a generated 100 MP and 24 MP image per format), in bytes per pixel,
+//! the larger of the two sizes rounded up by 5 % or more. They count the file, the codec's own samples and the
+//! shared region the worker converts into, as the measure did. A turned image costs what an upright one does. A
+//! file that compresses much worse than the generated ones costs a little more than its estimate.
+//!
+//! Three formats have two paths, and [`Probe::lean`] says which a file takes: a PNG or a TIFF read band by band
+//! holds the file and the region and little else, where one decoded whole (an interlaced PNG; a TIFF in tiles, in
+//! planes or in CMYK) holds its samples too; an `OpenEXR` part keeps its half floats, or widens to four `f32`
+//! channels. The heavier paths keep the factors measured in phase 2 (P2.6), which lot B2 can only have lowered.
 
 use std::io::Cursor;
 
@@ -25,6 +31,9 @@ pub struct Probe {
     pub height: u32,
     /// Bits of a sample, where the header says it and the cost depends on it.
     pub bits_per_sample: Option<u8>,
+    /// Whether the decode takes the lighter of its format's two paths (lot B2): a PNG or a TIFF read band by band,
+    /// an `OpenEXR` part whose half floats are kept as stored. False for a format with a single path.
+    pub lean: bool,
 }
 
 /// Reads the format and the size of `bytes` without decoding its pixels.
@@ -35,22 +44,26 @@ pub struct Probe {
 /// be read, or that is over `limits`.
 pub fn probe(bytes: &[u8], extension: Option<&str>, limits: Limits) -> Result<Probe, DecodeError> {
     let format = detect_named(bytes, extension)?;
+    let mut lean = false;
     let (width, height, bits_per_sample) = match format {
         Format::Png => {
             let reader = png::Decoder::new(Cursor::new(bytes))
                 .read_info()
                 .map_err(|e| DecodeError::Png(e.to_string()))?;
             let info = reader.info();
+            // As `readers::png_staged` decides.
+            lean = !info.interlaced;
             (info.width, info.height, Some(info.bit_depth as u8))
         }
         Format::OpenExr => {
             let meta = exr::meta::MetaData::read_from_buffered(Cursor::new(bytes), false)
                 .map_err(|e| DecodeError::Exr(e.to_string()))?;
-            let size = meta
+            let first = meta
                 .headers
                 .first()
-                .ok_or(DecodeError::Layout("OpenEXR without a layer"))?
-                .layer_size;
+                .ok_or(DecodeError::Layout("OpenEXR without a layer"))?;
+            lean = crate::openexr::keeps_half_floats_of(&first.channels);
+            let size = first.layer_size;
             (
                 u32::try_from(size.width()).map_err(|_| DecodeError::Layout("OpenEXR width"))?,
                 u32::try_from(size.height()).map_err(|_| DecodeError::Layout("OpenEXR height"))?,
@@ -94,6 +107,7 @@ pub fn probe(bytes: &[u8], extension: Option<&str>, limits: Limits) -> Result<Pr
             (width, height, None)
         }
         Format::Image(format) => {
+            lean = format == ImageFormat::Tiff && crate::tiff_rows::reads_by_rows(bytes, limits);
             let mut reader = ImageReader::new(Cursor::new(bytes));
             reader.set_format(format);
             let (width, height) = reader
@@ -108,6 +122,7 @@ pub fn probe(bytes: &[u8], extension: Option<&str>, limits: Limits) -> Result<Pr
         width,
         height,
         bits_per_sample,
+        lean,
     })
 }
 
@@ -189,33 +204,48 @@ impl Probe {
         self.pixels().saturating_mul(self.peak_bytes_per_pixel())
     }
 
-    /// Measured peak per pixel, rounded up; see the module's documentation. Measured values in comments.
+    /// Measured peak per pixel, rounded up; see the module's documentation. Measured values in comments, at 100 MP
+    /// then at 24 MP.
     #[must_use]
+    #[allow(
+        clippy::match_same_arms,
+        reason = "one arm per format and path, beside the measure it comes from: two equal factors are a coincidence"
+    )]
     pub const fn peak_bytes_per_pixel(&self) -> u64 {
-        match self.format {
-            // 21.9 at 8 bits, 34.0 at 16 bits.
-            Format::Png => match self.bits_per_sample {
-                Some(bits) if bits <= 8 => 23,
-                _ => 36,
-            },
-            // 37.6.
-            Format::OpenExr => 40,
-            // 50.1 at 8 and at 16 bits.
-            Format::Jpeg2000 => 53,
-            // 27.3, at 24 MP only: the V1 codec refuses a larger document.
-            Format::Psd => 29,
-            // 20.1 for a JPEG, which an embedded preview is. An SVG is an 8-bit raster too, never measured.
-            Format::Raw(_) | Format::Image(ImageFormat::Jpeg) | Format::Svg | Format::Svgz => 22,
-            // 25.1.
-            Format::Heif => 27,
-            // 25.9.
-            Format::Avif => 28,
-            // 54.6.
-            Format::JpegXl => 58,
-            // 24.3.
-            Format::Image(ImageFormat::WebP) => 26,
-            // 44.3 for a float TIFF, the largest of the `image` crate's formats measured; the others were not.
-            Format::Image(_) => 47,
+        let eight_bits = matches!(self.bits_per_sample, Some(bits) if bits <= 8);
+        match (self.format, self.lean) {
+            // By rows: 12.8 and 14.1 at 8 bits, 18.2 and 20.6 at 16 bits.
+            (Format::Png, true) if eight_bits => 15,
+            (Format::Png, true) => 22,
+            // Interlaced, decoded whole: 21.9 at 8 bits and 34.0 at 16 bits in phase 2.
+            (Format::Png, false) if eight_bits => 23,
+            (Format::Png, false) => 36,
+            // Half floats kept: 19.6 and 19.7.
+            (Format::OpenExr, true) => 21,
+            // Widened to four `f32` channels: 37.6 in phase 2.
+            (Format::OpenExr, false) => 40,
+            // 49.9 and 50.0: the codec's own buffers, which lot B2 does not reach.
+            (Format::Jpeg2000, _) => 53,
+            // 19.2, at 24 MP only: the V1 codec refuses a larger document.
+            (Format::Psd, _) => 21,
+            // 11.9 and 12.0.
+            (Format::Image(ImageFormat::Jpeg), _) => 13,
+            // An embedded JPEG preview or an SVG is an 8-bit raster with alpha: never measured, a JPEG's 12 and more.
+            (Format::Raw(_) | Format::Svg | Format::Svgz, _) => 16,
+            // 16.6 and 21.1.
+            (Format::Heif, _) => 23,
+            // 17.7 and 17.8.
+            (Format::Avif, _) => 19,
+            // 46.2 and 46.4: the codec's own buffers, which lot B2 does not reach.
+            (Format::JpegXl, _) => 49,
+            // 16.3 and 16.4.
+            (Format::Image(ImageFormat::WebP), _) => 18,
+            // By strips: 20.2 and 20.8 for three uncompressed `f32` channels, whose file is 12 of them. A fourth
+            // channel adds 4.
+            (Format::Image(ImageFormat::Tiff), true) => 27,
+            // 44.3 in phase 2 for a float TIFF decoded whole, the largest of the `image` crate's formats measured;
+            // the others were not.
+            (Format::Image(_), _) => 47,
         }
     }
 }

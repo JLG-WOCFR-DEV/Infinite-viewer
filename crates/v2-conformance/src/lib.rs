@@ -19,6 +19,7 @@ mod colour;
 pub mod fixtures;
 pub mod measure;
 pub mod reference;
+pub mod staged;
 
 pub use chart::{HEIGHT, WIDTH};
 pub use colour::{SampleType, SourcePrimaries, Transfer};

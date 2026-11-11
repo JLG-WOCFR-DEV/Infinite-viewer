@@ -216,6 +216,46 @@ def pair_only(label: str, size: str, image_id: str) -> int:
     return 0
 
 
+def peaks_only(label: str, size: str) -> int:
+    """One decode of every bench file at `size` in the real worker, for its peak memory, and nothing else (lot B2)."""
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "infinite-viewer-v2-conformance"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "-p", "infinite-viewer-decode-worker", "--profile", PROFILE], cwd=ROOT,
+                   check=True)
+    gates = gates_module()
+    load_before = os.getloadavg()[0]
+    cases = []
+    for entry in inputs(size):
+        measured = worker_decode(entry["path"])
+        cases.append({"id": entry["id"], "description": entry["description"],
+                      "fileBytes": Path(entry["path"]).stat().st_size} | measured)
+        peak = (measured["peakFootprintBytes"] or 0) / 2**30
+        print(f"{size} {entry['id']}: {measured['status']}, peak footprint {peak:.2f} GiB, {measured['workerMs']} ms",
+              flush=True)
+    width, height = size.split("x")
+    report = {
+        "label": label,
+        "provenance": gates.provenance(),
+        "machine": gates.machine(),
+        "schema": "infinite-viewer/v2/decode-peaks@1",
+        "measures": f"one decode of each generated file in the {PROFILE} worker, run by /usr/bin/time -l; the peaks "
+                    "are the worker's own and include the shared region it fills",
+        "size": size,
+        "megapixels": int(width) * int(height) / 1e6,
+        "load": {"before": load_before, "after": os.getloadavg()[0]},
+        "tools": tools(),
+        "cases": cases,
+    }
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    for private in (str(Path.home()), str(ROOT)):
+        if private in text:
+            raise SystemExit("the report quotes a local path; nothing written")
+    OUT.mkdir(parents=True, exist_ok=True)
+    target = OUT / f"measures-{label}.json"
+    target.write_text(text, encoding="utf-8")
+    print(f"report: {target.relative_to(ROOT)}")
+    return 0
+
+
 def build_stripped(package: str, binary: Path, extra: list[str]) -> int:
     subprocess.run(["cargo", "rustc", "--locked", "-p", package, "--profile", PROFILE, "--", *extra], cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory() as scratch:
@@ -300,6 +340,9 @@ def main(arguments: list[str]) -> int:
     label = option(arguments, "--label", "p2-6")
     if "--weights-only" in arguments:
         return weights_only(label)
+    if "--peaks" in arguments:
+        # `--peaks --sizes <one size>`: the worker's peak memory per format (lot B2).
+        return peaks_only(label, option(arguments, "--sizes", "12000x8334").split(",")[0])
     if "--pair" in arguments:
         # `--pair <source id> --sizes <one size>`: two decodes at once of one worker (lot B1).
         return pair_only(label, option(arguments, "--sizes", "12000x8334").split(",")[0], option(arguments, "--pair", ""))
