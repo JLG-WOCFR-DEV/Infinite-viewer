@@ -339,6 +339,45 @@ Les tailles sont des estimations en jours d'agent.
   décodages selon un budget total au lieu d'un nombre fixe de 2. Un décodage seul passe toujours. Valeur : D17.
 - **Fait quand.** Un test montre que deux images de 100 MP ne se décodent pas en même temps. Le rapport de
   `scripts/v2-decode-measures.py` est publié avant et après.
+- **État au 11 novembre 2026 : fait**, commit `d25168f`. D17 est appliquée telle que proposée (6 Gio) et reste
+  à confirmer.
+  - **Estimation.** `media_decode::probe` lit le format et la taille d'un fichier avec le lecteur d'en-tête de
+    chaque codec, sans décoder. Le coût est le nombre de pixels fois un facteur par format : les pics mesurés
+    sur le worker en P2.6, en octets par pixel, arrondis d'environ 5 % vers le haut. De 22 pour un JPEG à 58
+    pour un JPEG XL.
+  - **Admission.** Le worker admet un décodage s'il tient dans ce que laissent ceux qui tournent. Un décodage
+    seul passe toujours, quel que soit son coût : le budget borne ce qui tourne ensemble, il ne refuse jamais
+    un fichier. Les décodages sont admis dans l'ordre des demandes, pour qu'un gros ne soit pas doublé sans fin
+    par des petits. Un fichier dont l'en-tête est illisible compte pour tout le budget : il passe seul.
+  - **En attente, un décodage ne garde rien.** Son fichier est relâché, puis relu à l'admission.
+  - **Réglage.** `--memory-budget <octets>` sur le worker ; 6 Gio par défaut. L'app ne le règle pas encore.
+  - **Ce que font 6 Gio avec deux images de 100 MP.** Les formats lourds s'attendent l'un l'autre : PNG
+    16 bits, TIFF flottant, EXR, JPEG XL, JPEG 2000. Les formats légers se décodent encore ensemble, car leur
+    paire tient dans le budget : JPEG, PNG 8 bits, AVIF, HEIC. Le critère du lot ne vaut donc que pour les
+    formats lourds, ce qui est le but d'un budget en octets plutôt qu'en nombre.
+  - **Mesure avant et après,** deux PNG 16 bits générés de 100 MP demandés ensemble au worker
+    `release-v2-thin` :
+
+    | Mesure                  | Avant    | Après, deux passages |
+    | ----------------------- | -------- | -------------------- |
+    | Pic du worker, un seul  | 3,17 Gio | 2,61 puis 3,17 Gio   |
+    | Pic du worker, la paire | 6,17 Gio | 3,17 puis 3,17 Gio   |
+
+    Les temps ne sont pas comparables : la charge de la machine a doublé entre les passages (17, puis 26 à 35).
+    Le 2,61 Gio du premier passage « après » est du bruit, sous pression mémoire. Rapports :
+    `artifacts/v2/bench/measures-b1-before.json`, `measures-b1-after-1.json` et `measures-b1-after-2.json`.
+
+  - **Tests.** 6 tests de l'estimation : chaque fixture du dépôt qui se décode est sondée avec le même nombre de
+    pixels, toutes familles confondues ; l'estimation couvre le pic mesuré de chaque format sans le dépasser de
+    plus de 12 %. 5 tests du budget avec de vrais fils : attente, ordre, départ groupé. 1 test d'intégration :
+    avec un budget d'un octet, le vrai worker décode quand même tout, l'un après l'autre.
+  - Reste ouvert :
+    - Les facteurs viennent d'images générées. Un fichier qui se compresse beaucoup moins bien coûte un peu
+      plus que son estimation.
+    - Les formats de l'`image` crate jamais mesurés (BMP, GIF, TGA…) prennent le facteur du TIFF flottant, le
+      plus élevé de la famille.
+    - Le pic d'un seul décodage n'a pas changé : c'est le lot B2.
+    - Le décodage d'avance de l'app (lot A5) peut maintenant s'appuyer sur ce budget ; il n'est pas fait.
 
 #### B2. Réduire le pic par format — 3 j
 
@@ -468,7 +507,7 @@ C4 et E : après A6, avant la phase 5
 | --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                                                                                      |
 | D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                                                                                       |
-| D17 | Budget mémoire du worker                           | 6 Gio au total, un décodage seul toujours admis ; à fixer après les mesures de B1                                                                                                           |
+| D17 | Budget mémoire du worker                           | Appliquée telle que proposée en B1 : 6 Gio, un décodage seul toujours admis ; à confirmer                                                                                                   |
 | D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                                                                             |
 | D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                                                                                |
 | D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                                                                                     |
