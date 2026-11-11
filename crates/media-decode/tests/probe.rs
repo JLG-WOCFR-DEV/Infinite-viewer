@@ -187,6 +187,25 @@ fn the_probe_says_whether_an_openexr_keeps_its_half_floats() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_file_that_cannot_be_decoded_cannot_be_probed_either() {
+    assert!(probe(b"not an image", Some("png"), Limits::default()).is_err());
+    assert!(probe(&[], None, Limits::default()).is_err());
+}
+
+#[test]
+fn a_file_over_the_pixel_limit_is_refused_by_the_probe_as_by_the_decode() -> TestResult {
+    let encoded: String = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/photoshop-rle-32x32.psd.b64"),
+    )?
+    .split_whitespace()
+    .collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+    assert!(probe(&bytes, Some("psd"), Limits::default()).is_ok());
+    assert!(probe(&bytes, Some("psd"), Limits { max_pixels: 1023 }).is_err());
+    Ok(())
+}
+
 /// The estimates against the peaks measured after lot B2, in bytes per pixel, the larger of the 100 MP and the
 /// 24 MP measure: never below the measure, and within an eighth above it. The TIFF's margin is wider: the measure
 /// is of three float channels, and the factor allows a fourth.
@@ -201,7 +220,7 @@ fn the_estimate_covers_the_measured_peak_without_much_more() {
         (of(Format::OpenExr, None, true), 19.7, 1.125),
         (of(Format::Psd, Some(8), false), 19.2, 1.125),
         (of(Format::Avif, None, false), 17.8, 1.125),
-        (of(Format::JpegXl, None, false), 46.4, 1.125),
+        (of(Format::JpegXl, None, false), 46.6, 1.125),
         (of(Format::Heif, None, false), 21.1, 1.125),
         (of(Format::Jpeg2000, Some(16), false), 50.0, 1.125),
     ];

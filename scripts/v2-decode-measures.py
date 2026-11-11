@@ -3,12 +3,17 @@
 
     python3 scripts/v2-decode-measures.py [--label <label>] [--samples 7] [--sizes 6000x4000,12000x8334] [--skip-weight]
     python3 scripts/v2-decode-measures.py --weights-only [--label <label>]
+    python3 scripts/v2-decode-measures.py --peaks [--label <label>] [--sizes 12000x8334] [--worker <binary>]
 
 Builds in-memory sources with `v2-decode-conformance bench-sources` and encodes the rest locally with sips, ffmpeg
 (libaom), cjxl and opj_compress: no photo is involved. Each file is timed in `decode_working`, then decoded once by the
 real worker, a child process of `/usr/bin/time -l`, for its peak memory. The worker and the app are then built with the
 product profile, `release-v2-thin`, and weighed stripped; a link map attributes the worker's bytes to crates and
 libraries. Inputs stay under `target/v2-decode-bench/`; `artifacts/v2/bench/measures-<label>.json` names no path.
+
+`--peaks` decodes each file once in the worker and reports its peaks only (lot B2). It adds three files that declare a
+quarter turn, since a turned image used to cost a second copy. `--worker` measures another worker binary, such as one
+built at an earlier commit, in place of this commit's.
 """
 
 from __future__ import annotations
@@ -19,10 +24,12 @@ import json
 import os
 import re
 import secrets
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +58,15 @@ ENCODED = [
     ("jp2-8-srgb", SRGB8, "jp2", "8-bit JP2, opj_compress -r 10", "opj"),
     ("jp2-16-pq-source", PQ16, "jp2", "16-bit JP2, opj_compress -r 10, without colour tags", "opj"),
 ]
+
+
+# Bench files that `--peaks` also measures turned, and the container that declares the turn.
+TURNED = [("jpeg8-srgb", "jpg", "jpeg"), ("png16-display-p3-icc", "png", "png"), ("tiff32f-linear", "tif", "tiff")]
+# EXIF orientation 6: the stored image is shown after a quarter turn clockwise.
+QUARTER_TURN = 6
+# A big-endian TIFF header and a directory of one entry, the orientation, as an `Exif` block holds it.
+EXIF_QUARTER_TURN = (b"MM\x00\x2a\x00\x00\x00\x08" + b"\x00\x01"
+                     + struct.pack(">HHIHH", 0x0112, 3, 1, QUARTER_TURN, 0) + b"\x00\x00\x00\x00")
 
 
 def gates_module():
@@ -103,6 +119,49 @@ def inputs(size: str) -> list[dict]:
             print(f"{size}: encoding {image_id}", flush=True)
             encode(kind, directory / source, output)
         entries.append({"id": image_id, "description": description, "path": str(output)})
+    return entries
+
+
+def turn(container: str, source: Path, output: Path) -> None:
+    """Writes `source` with a declared quarter turn and the same pixels: an APP1 segment in a JPEG, an `eXIf` chunk
+    in a PNG, an orientation tag in a new directory at the end of a little-endian TIFF."""
+    data = bytearray(source.read_bytes())
+    if container == "jpeg":
+        if data[:2] != b"\xff\xd8":
+            raise SystemExit(f"{source.name} is not a JPEG")
+        body = b"Exif\x00\x00" + EXIF_QUARTER_TURN
+        data[2:2] = b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
+    elif container == "png":
+        at = data.index(b"IDAT") - 4
+        chunk = b"eXIf" + EXIF_QUARTER_TURN
+        data[at:at] = struct.pack(">I", len(EXIF_QUARTER_TURN)) + chunk + struct.pack(">I", zlib.crc32(chunk))
+    else:
+        if data[:4] != b"II\x2a\x00":
+            raise SystemExit(f"{source.name} is not a little-endian TIFF")
+        (directory,) = struct.unpack_from("<I", data, 4)
+        (count,) = struct.unpack_from("<H", data, directory)
+        entries = [bytes(data[directory + 2 + 12 * index:directory + 14 + 12 * index]) for index in range(count)]
+        entries = [entry for entry in entries if struct.unpack_from("<H", entry)[0] != 274]
+        entries.append(struct.pack("<HHII", 274, 3, 1, QUARTER_TURN))
+        entries.sort(key=lambda entry: struct.unpack_from("<H", entry)[0])
+        if len(data) % 2:
+            data += b"\x00"
+        struct.pack_into("<I", data, 4, len(data))
+        data += struct.pack("<H", len(entries)) + b"".join(entries) + b"\x00\x00\x00\x00"
+    output.write_bytes(data)
+
+
+def turned_inputs(size: str) -> list[dict]:
+    """Three bench files of `size` with a declared quarter turn, written beside them on first use."""
+    directory = INPUTS / size / "turned"
+    directory.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for image_id, extension, container in TURNED:
+        output = directory / f"{image_id}.{extension}"
+        if not output.exists():
+            turn(container, INPUTS / size / f"{image_id}.{extension}", output)
+        entries.append({"id": f"{image_id}-turned", "path": str(output),
+                        "description": f"{image_id} with a declared quarter turn (EXIF orientation {QUARTER_TURN})"})
     return entries
 
 
@@ -216,15 +275,22 @@ def pair_only(label: str, size: str, image_id: str) -> int:
     return 0
 
 
-def peaks_only(label: str, size: str) -> int:
-    """One decode of every bench file at `size` in the real worker, for its peak memory, and nothing else (lot B2)."""
+def peaks_only(label: str, size: str, given_worker: str) -> int:
+    """One decode of every bench file at `size` in the real worker, and of three turned ones, for its peak memory and
+    nothing else (lot B2). `given_worker` is a worker binary to measure in place of this commit's, or empty."""
+    global WORKER
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "infinite-viewer-v2-conformance"], cwd=ROOT, check=True)
-    subprocess.run(["cargo", "build", "--locked", "-p", "infinite-viewer-decode-worker", "--profile", PROFILE], cwd=ROOT,
-                   check=True)
+    if given_worker:
+        WORKER = Path(given_worker).resolve()
+        if not WORKER.is_file():
+            raise SystemExit(f"--worker: no such file: {given_worker}")
+    else:
+        subprocess.run(["cargo", "build", "--locked", "-p", "infinite-viewer-decode-worker", "--profile", PROFILE],
+                       cwd=ROOT, check=True)
     gates = gates_module()
     load_before = os.getloadavg()[0]
     cases = []
-    for entry in inputs(size):
+    for entry in inputs(size) + turned_inputs(size):
         measured = worker_decode(entry["path"])
         cases.append({"id": entry["id"], "description": entry["description"],
                       "fileBytes": Path(entry["path"]).stat().st_size} | measured)
@@ -239,6 +305,8 @@ def peaks_only(label: str, size: str) -> int:
         "schema": "infinite-viewer/v2/decode-peaks@1",
         "measures": f"one decode of each generated file in the {PROFILE} worker, run by /usr/bin/time -l; the peaks "
                     "are the worker's own and include the shared region it fills",
+        "worker": "a binary given with --worker, not built from this commit" if given_worker
+                  else "built from this commit",
         "size": size,
         "megapixels": int(width) * int(height) / 1e6,
         "load": {"before": load_before, "after": os.getloadavg()[0]},
@@ -342,7 +410,8 @@ def main(arguments: list[str]) -> int:
         return weights_only(label)
     if "--peaks" in arguments:
         # `--peaks --sizes <one size>`: the worker's peak memory per format (lot B2).
-        return peaks_only(label, option(arguments, "--sizes", "12000x8334").split(",")[0])
+        return peaks_only(label, option(arguments, "--sizes", "12000x8334").split(",")[0],
+                          option(arguments, "--worker", ""))
     if "--pair" in arguments:
         # `--pair <source id> --sizes <one size>`: two decodes at once of one worker (lot B1).
         return pair_only(label, option(arguments, "--sizes", "12000x8334").split(",")[0], option(arguments, "--pair", ""))

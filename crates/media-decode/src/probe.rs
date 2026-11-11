@@ -214,7 +214,7 @@ impl Probe {
     pub const fn peak_bytes_per_pixel(&self) -> u64 {
         let eight_bits = matches!(self.bits_per_sample, Some(bits) if bits <= 8);
         match (self.format, self.lean) {
-            // By rows: 12.8 and 14.1 at 8 bits, 18.2 and 20.6 at 16 bits.
+            // By rows: 12.9 and 14.1 at 8 bits, 18.2 and 20.6 at 16 bits.
             (Format::Png, true) if eight_bits => 15,
             (Format::Png, true) => 22,
             // Interlaced, decoded whole: 21.9 at 8 bits and 34.0 at 16 bits in phase 2.
@@ -236,7 +236,7 @@ impl Probe {
             (Format::Heif, _) => 23,
             // 17.7 and 17.8.
             (Format::Avif, _) => 19,
-            // 46.2 and 46.4: the codec's own buffers, which lot B2 does not reach.
+            // 46.2 and 46.6: the codec's own buffers, which lot B2 does not reach.
             (Format::JpegXl, _) => 49,
             // 16.3 and 16.4.
             (Format::Image(ImageFormat::WebP), _) => 18,
