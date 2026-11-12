@@ -483,8 +483,9 @@ Les tailles sont des estimations en jours d'agent.
   décodeur peut travailler par tuiles en parallèle.
 - **Fait quand.** Benchmark JSON avant et après, sur la même machine. Critère 3 inchangé. Octets du V1 identiques
   (`v1-preview-hashes`). Sans gain mesuré, le lot se clôt par le profil et une explication.
-- **État au 12 novembre 2026 : fait**, commits `4526f81` et `674268d`. Le JPEG XL en PQ se décode près de 3 fois plus vite (883 → 316 ms à 24 MP) et tous les formats convertis par nos propres boucles y gagnent. Le temps d'horloge du JPEG 2000 et du HEIC en PQ
-  ne bouge pas : il est hors de notre code.
+- **État au 12 novembre 2026 : fait**, commits `4526f81` et `674268d`. Le JPEG XL en PQ se décode près de 3 fois
+  plus vite (883 → 316 ms à 24 MP) et tous les formats convertis par nos propres boucles y gagnent. Le temps
+  d'horloge du JPEG 2000 et du HEIC en PQ ne bouge pas : il est hors de notre code.
   - **Le profil d'abord** (`sample`, un décodage de 100 MP par format). L'hypothèse du plan n'était juste qu'à
     moitié :
     - **JPEG XL PQ :** oui, des puissances, et deux fois. `jxl-oxide` encode son rendu en PQ, puis nous le
@@ -509,8 +510,10 @@ Les tailles sont des estimations en jours d'agent.
   - **Ce qui change dans les pixels.** Seul le point 2 déplace des valeurs. Un test le borne : la courbe
     interpolée reste à moins de 2 % d'un pas de f16 de la courbe exacte, et sur 300 000 valeurs aléatoires par
     signal, 57 au plus changent, d'un seul pas de f16, jamais plus. `v2-decode-conformance hashes <dossier>`,
-    nouvelle sous-commande, hache l'image décodée de chaque fichier : sur 159 fichiers (mires, fixtures, corpus, sources du banc), 12 sont refusés avant comme après, 15 changent, tous des signaux flottants non linéaires (8 JPEG 2000, 5 JPEG XL, 2 TIFF 32 bits), et les 132 autres sont identiques au bit près. `PIPELINE_VERSION` passe à 2 : les aperçus en cache sont
-    refaits.
+    nouvelle sous-commande, hache l'image décodée de chaque fichier : sur 159 fichiers (mires, fixtures, corpus,
+    sources du banc), 12 sont refusés avant comme après, 15 changent, tous des signaux flottants non linéaires (8
+    JPEG 2000, 5 JPEG XL, 2 TIFF 32 bits), et les 132 autres sont identiques au bit près. `PIPELINE_VERSION` passe
+    à 2 : les aperçus en cache sont refaits.
   - **Mesures.** Un rapport pris avant et un autre pris après ne se comparent que machine au repos, et elle ne
     l'était pas (charge de 6 à 60 pendant le lot). `scripts/v2-decode-compare.py`, nouveau, fait tourner l'ancien
     et le nouveau binaire en alternance sur le même fichier, chacun passant en premier une fois sur deux, et
