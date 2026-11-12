@@ -483,6 +483,91 @@ Les tailles sont des estimations en jours d'agent.
   décodeur peut travailler par tuiles en parallèle.
 - **Fait quand.** Benchmark JSON avant et après, sur la même machine. Critère 3 inchangé. Octets du V1 identiques
   (`v1-preview-hashes`). Sans gain mesuré, le lot se clôt par le profil et une explication.
+- **État au 12 novembre 2026 : fait**, commits `4526f81` et `674268d`. Le JPEG XL en PQ se décode près de 3 fois plus vite (883 → 316 ms à 24 MP) et tous les formats convertis par nos propres boucles y gagnent. Le temps d'horloge du JPEG 2000 et du HEIC en PQ
+  ne bouge pas : il est hors de notre code.
+  - **Le profil d'abord** (`sample`, un décodage de 100 MP par format). L'hypothèse du plan n'était juste qu'à
+    moitié :
+    - **JPEG XL PQ :** oui, des puissances, et deux fois. `jxl-oxide` encode son rendu en PQ, puis nous le
+      relinéarisions avec deux puissances f64 par échantillon : 36 % du décodage. S'y ajoutait l'entrelacement
+      des plans, un échantillon à la fois sur un seul fil : 23 à 32 %.
+    - **HEIC PQ :** non. 90 % du temps est dans `CGContextDrawImage` : ColorSync applique lui-même la courbe PQ
+      (`vTransformTRC_PQ_EOTF_PlanarF_vec`), sur un seul fil.
+    - **JPEG 2000 :** 77 à 95 % dans le décodeur d'entropie de `hayro-jpeg2000`, sur un seul fil. Le 16 bits a
+      plus de plans de bits que le 8 bits, d'où l'écart. Le décodeur n'a ni option de parallélisme ni décodage
+      par tuiles.
+    - **Trouvaille non prévue :** pour un JPEG, la conversion de couleur coûtait plus de processeur que le
+      décodeur lui-même. Chaque échantillon passait par un appel de fonction, qui divisait un code que les
+      tables ne lisent jamais.
+  - **Ce qui a changé.**
+    1. Une boucle de conversion par type d'échantillon, sans appel ni division par échantillon. Vaut pour tous
+       les formats. Mêmes pixels, au bit près.
+    2. Un signal flottant non linéaire (JPEG 2000, JPEG XL, TIFF 32 bits) lit une courbe échantillonnée en 16 385
+       points et interpolée, au lieu de calculer ses puissances. Hors de [0, 1], la courbe exacte reste.
+    3. JPEG XL : la même courbe pour le PQ, et les plans lus directement sur tous les cœurs quand ils sont
+       exactement ce qu'écrirait le flux de `jxl-oxide` (image droite, plans flottants, alpha au plus ; la
+       première ligne du flux le confirme). Mêmes échantillons, au bit près.
+  - **Ce qui change dans les pixels.** Seul le point 2 déplace des valeurs. Un test le borne : la courbe
+    interpolée reste à moins de 2 % d'un pas de f16 de la courbe exacte, et sur 300 000 valeurs aléatoires par
+    signal, 57 au plus changent, d'un seul pas de f16, jamais plus. `v2-decode-conformance hashes <dossier>`,
+    nouvelle sous-commande, hache l'image décodée de chaque fichier : sur 159 fichiers (mires, fixtures, corpus, sources du banc), 12 sont refusés avant comme après, 15 changent, tous des signaux flottants non linéaires (8 JPEG 2000, 5 JPEG XL, 2 TIFF 32 bits), et les 132 autres sont identiques au bit près. `PIPELINE_VERSION` passe à 2 : les aperçus en cache sont
+    refaits.
+  - **Mesures.** Un rapport pris avant et un autre pris après ne se comparent que machine au repos, et elle ne
+    l'était pas (charge de 6 à 60 pendant le lot). `scripts/v2-decode-compare.py`, nouveau, fait tourner l'ancien
+    et le nouveau binaire en alternance sur le même fichier, chacun passant en premier une fois sur deux, et
+    relève le temps d'horloge du décodage et le temps processeur du processus. Ancien binaire : `4526f81`.
+    À 24 MP, 6 passages chacun, charge de 6 à 14 (WebP et EXR : 12 passages, mesurés seuls) :
+
+    | Fichier généré         | Horloge, meilleur temps (ms) | Processeur, médiane (s)   |
+    | ---------------------- | ---------------------------- | ------------------------- |
+    | JPEG                   | 183 → 144                    | 1,15 → 0,61               |
+    | PNG 8 bits             | 239 → 183                    | 1,26 → 0,68               |
+    | PNG 16 bits P3 (ICC)   | 129 → 88                     | 1,15 → 0,56               |
+    | PNG 16 bits PQ (cICP)  | 136 → 84                     | 1,12 → 0,55               |
+    | PSD                    | 189 → 135                    | 1,21 → 0,62               |
+    | WebP sans perte        | 426 → 345                    | 1,67 → 1,05               |
+    | TIFF flottant 32 bits  | 82 → 72                      | 0,89 → 0,77               |
+    | EXR demi-flottants     | 143 → 128                    | 1,40 → 1,20               |
+    | AVIF 10 bits sRGB / PQ | 224 → 178 / 199 → 172        | 2,47 → 1,92 / 2,38 → 1,85 |
+    | HEIC sRGB              | 217 → 211                    | 1,09 → 0,97               |
+    | HEIC PQ                | 789 → 787                    | 2,30 → 2,16               |
+    | JPEG XL sRGB           | 459 → 184                    | 2,92 → 2,44               |
+    | JPEG XL PQ             | 883 → 316                    | 8,52 → 3,83               |
+    | JPEG 2000 8 bits       | 1 317 → 1 126                | 4,97 → 2,96               |
+    | JPEG 2000 16 bits PQ   | 1 860 → 1 732                | 6,22 → 4,25               |
+
+    À 100 MP, 4 passages, charge de 12 à 30 : JPEG XL PQ 5,4 → 1,7 s d'horloge (39,8 → 16,8 s de processeur),
+    JPEG XL sRGB 2,2 → 0,85 s, JPEG 2000 16 bits 13,5 → 9,7 s (31,7 → 21,5 s de processeur), PNG 16 bits
+    0,46 → 0,32 s, HEIC PQ 3,5 → 3,1 s. Aucun format ne consomme plus de processeur. Rapports :
+    `artifacts/v2/bench/compare-b3-24mp.json` et `compare-b3-100mp.json` ; WebP, EXR et HEIC sont repris seuls
+    dans `compare-b3-24mp-webp-alone.json`, `compare-b3-24mp-exr-alone.json` et
+    `compare-b3-100mp-webp-alone.json`, leurs lignes des deux premiers rapports étant faussées par la charge.
+    `measures-b3-before.json` et `measures-b3-after.json` existent aussi, pris à des charges différentes : ils
+    ne servent que pour les pics de mémoire, inchangés.
+
+  - **Le plan disait « le PQ coûte 2 à 3 fois le 8 bits ».** En JPEG XL, c'est maintenant 1,7 fois à 24 MP (316
+    contre 184 ms). En HEIC, toujours 3,7 fois : ce n'est pas notre code. En JPEG 2000, 1,5 fois.
+  - **Vérifications.** Critère 3 : 46 images passent, 0 échoue, mêmes verdicts qu'avant ; 7 lignes bougent, de
+    0,0002 au plus (`artifacts/v2/conformance/b3-corpus.json`). Chemin du worker : 61 fichiers du corpus
+    identiques au décodage en une étape, 11 refusés par les deux, 0 différent. V1 : les 180 hachages de
+    `v1-preview-hashes` communs avec `200d362` sont identiques. Binaires : app 22 263 880 octets, worker
+    8 528 472, sous leurs budgets. 61 suites de tests v2, 310 tests, dont 6 nouveaux (courbe interpolée 4,
+    plans JPEG XL 2).
+  - **Trois fausses pistes de mesure, pour qui refera ces mesures.** L'ancien binaire toujours en premier
+    donnait au nouveau une machine déjà chargée : les formats décodés sur un fil paraissaient plus lents. Le
+    temps processeur lui-même gonfle quand la charge pousse les fils sur les cœurs économes. Et le dernier
+    fichier d'une longue série est mesuré sur une machine chaude. D'où l'alternance, les médianes, et les
+    reprises isolées.
+  - Reste ouvert :
+    - **JPEG 2000 :** le temps d'horloge reste celui du décodeur d'entropie, sur un fil. Aller plus vite
+      demande un autre décodeur (OpenJPEG décode sur plusieurs fils) : une dépendance native et un
+      téléchargement, donc une décision (D22). Le codec est partagé avec le V1.
+    - **HEIC PQ :** ColorSync convertit le PQ sur un fil. Deux pistes non essayées : dessiner l'image par
+      bandes sur plusieurs fils, ou demander les pixels dans l'espace de la source et linéariser nous-mêmes.
+      La seconde change le rendu des couleurs et demande de repasser le critère 3.
+    - **AVIF :** notre conversion YUV vers RVB coûte plus de processeur que libdav1d. Non touchée.
+    - **JPEG XL :** les images en entiers (sans perte) gardent le flux de `jxl-oxide`, un échantillon à la fois.
+    - **Temps d'horloge à refaire machine au repos,** avec le profil vert : `target/b3-base/` garde l'ancien
+      binaire, sinon le reconstruire à `4526f81`.
 
 ### Piste C : outillage
 
@@ -578,6 +663,8 @@ C4 et E : après A6, avant la phase 5
 - **Commandes longues :** `portly temp '<commande>' --path <chemin absolu> --timeout 30m`, puis `portly wait`. Les
   tâches temporaires n'héritent pas de l'environnement : passer `--corpus` ou `INFINITE_VIEWER_V2_CORPUS` dans la
   commande.
+- **Comparer deux versions du décodage :** `scripts/v2-decode-compare.py`, l'ancien et le nouveau binaire en
+  alternance. Sur une machine chargée, lire le temps processeur, pas le temps d'horloge.
 - **Journaux :** `portly wait` ne rend que les 500 dernières lignes. Le code de sortie fait foi ; pour compter ou
   relire des tests, rediriger la sortie de la commande vers un fichier.
 - **Suite `fast` :** dans un worktree neuf, `sh scripts/setup-worktree.sh` une fois, puis
@@ -601,6 +688,7 @@ C4 et E : après A6, avant la phase 5
 | D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                                                                                |
 | D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                                                                                     |
 | D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2 |
+| D22 | Décodeur JPEG 2000 sur plusieurs fils              | Garder `hayro-jpeg2000` pour l'instant : OpenJPEG irait plus vite, mais c'est une dépendance native à télécharger et le codec est partagé avec le V1                                        |
 | C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                                                                              |
 
 ## 7. Risques
