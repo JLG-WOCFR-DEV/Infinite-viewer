@@ -5,8 +5,8 @@
         [--old-sha <commit>] [--size 12000x8334] [--runs 3] [--ids jpeg8-srgb,jxl-pq]
 
 A report taken before a change and another taken after it are only comparable on an idle machine. This runs
-`bench-files` of the old binary, then of the new one, on one generated file at a time, `--runs` times, and records
-for each run the wall time of `decode_working` and the processor time of the whole process, file read included. On a
+`bench-files` of the old binary and of the new one on one generated file at a time, `--runs` times, the old one first
+on even runs and the new one first on odd runs, and records for each run the wall time of `decode_working` and the processor time of the whole process, file read included. On a
 busy machine the processor time is the one to read: the load moves it far less than the wall time.
 
 `--old` is a `v2-decode-conformance` built at an earlier commit, in `cargo --release`, and kept aside; `--new` defaults
@@ -102,9 +102,11 @@ def main(arguments: list[str]) -> int:
             listing.write_text(json.dumps([{"id": image, "description": image, "path": str(files[image])}]),
                                encoding="utf-8")
             case = {"id": image, "old": [], "new": [], "loads": []}
-            for _ in range(int(runs)):
-                case["old"].append(decode_once(old, listing))
-                case["new"].append(decode_once(new, listing))
+            for run in range(int(runs)):
+                # Whichever goes second starts on a machine the first one has just loaded: take turns.
+                order = (("old", old), ("new", new)) if run % 2 == 0 else (("new", new), ("old", old))
+                for name, binary in order:
+                    case[name].append(decode_once(binary, listing))
                 case["loads"].append(round(os.getloadavg()[0], 1))
             case["oldSummary"], case["newSummary"] = summary(case["old"]), summary(case["new"])
             cases.append(case)
@@ -116,7 +118,7 @@ def main(arguments: list[str]) -> int:
         "label": label,
         "schema": "infinite-viewer/v2/decode-compare@1",
         "measures": "media_decode::decode_working on one generated file per process, by `v2-decode-conformance "
-                    "bench-files` of two builds run in turn. wallMs is the decode alone; cpuS is the user and system "
+                    "bench-files` of two builds run in turn, each going first every other run. wallMs is the decode alone; cpuS is the user and system "
                     "time of the whole process, file read included. loads are the 1-minute average after each pair.",
         "provenance": gates.provenance(),
         "old": {"gitSha": option(arguments, "--old-sha", "unknown"), "binary": "given with --old"},
