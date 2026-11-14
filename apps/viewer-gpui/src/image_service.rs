@@ -18,12 +18,19 @@
 //!
 //! The cache opens on the first request, never at launch. It is only a cache: when it cannot open, read or write,
 //! the failure is logged and the decode goes on without it.
+//!
+//! Decoded neighbours (the prefetch lot). Beside the current image the service keeps a few decoded ones, within
+//! [`NEIGHBOUR_BYTES`]: the photo the session will show next, decoded ahead by [`ImageService::plan_prefetch`]
+//! while the current one is looked at, and the photos that were just left. A request for one of them is answered
+//! from memory, without the worker, when the file has not changed since. A request for a photo whose decode ahead
+//! is still running waits for it instead of decoding the file twice. The worker's own memory budget (lot B1)
+//! bounds what decodes at once; nothing is decoded ahead of a photo too large to be kept.
 
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use decoded_image::DecodedImage;
@@ -32,6 +39,12 @@ use preview_cache::{DEFAULT_BUDGET_BYTES, DEFAULT_MAX_EDGE, PreviewCache, Previe
 
 use crate::catalog::group_digits;
 use crate::error::ViewerError;
+
+/// What the decoded neighbours may take in memory beside the current image: two photos of 24 MP, or one of 64 MP,
+/// in f16.
+pub const NEIGHBOUR_BYTES: u64 = 512 * 1024 * 1024;
+/// How many decoded neighbours are kept at most: the photo ahead and the one just left.
+const NEIGHBOURS: usize = 2;
 
 /// Gives the worker's options for each launch, numbered from 0. Production always answers the same; tests start
 /// the first worker with a fault and its relaunch without.
@@ -192,6 +205,14 @@ struct Inner {
     lookup: Mutex<Option<(Ticket, Lookup)>>,
     /// Decoded images whose preview is still to write.
     unsaved: Mutex<Vec<Unsaved>>,
+    /// Decoded images kept beside the current one, the oldest first.
+    neighbours: Mutex<Vec<Neighbour>>,
+    /// What the neighbours may take, in bytes; 0 keeps none and decodes nothing ahead.
+    neighbour_budget: AtomicU64,
+    /// The decodes ahead that are running.
+    ahead: Mutex<Vec<Arc<Ahead>>>,
+    /// Decodes asked of the worker.
+    decodes: AtomicU64,
 }
 
 /// The image the viewport host shows.
@@ -200,6 +221,69 @@ struct Current {
     image: Arc<DecodedImage>,
     /// Whether this is the cached preview, shown until the full image arrives.
     preview: bool,
+    path: PathBuf,
+    /// The file as it was when it was decoded; `None` for a preview, which is never kept as a neighbour.
+    stamp: Option<FileStamp>,
+}
+
+/// A decoded image kept beside the current one.
+struct Neighbour {
+    path: PathBuf,
+    /// The file as it was just before it was decoded: a file that changed since is decoded again.
+    stamp: FileStamp,
+    image: Arc<DecodedImage>,
+}
+
+/// A decode ahead that is running, for a request of the same file to wait on.
+struct Ahead {
+    path: PathBuf,
+    done: Mutex<bool>,
+    finished: Condvar,
+}
+
+/// A decode ahead of a photo the session will show next, planned on the UI thread and run off it.
+///
+/// While it exists, a request for the same file waits for it. Dropping it, run or not, lets them go on.
+pub struct Prefetch {
+    service: ImageService,
+    ahead: Arc<Ahead>,
+}
+
+impl Prefetch {
+    /// Decodes the photo in the worker and keeps it as a neighbour. **Blocks**: call it off the UI thread. Answers
+    /// whether the photo was kept. A failure is only logged: the photo says why when it is asked for.
+    #[must_use]
+    pub fn run(self) -> bool {
+        let path = &self.ahead.path;
+        let Some(stamp) = FileStamp::of(path) else {
+            return false;
+        };
+        match self.service.decode_in_worker(path) {
+            Ok(image) => {
+                let image = Arc::new(image);
+                self.service.remember_unsaved(path, None, &image);
+                self.service.keep(path, Some(stamp), image)
+            }
+            Err(error) => {
+                tracing::info!(target: "images", %error, "the photo ahead could not be decoded");
+                false
+            }
+        }
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        lock(&self.service.inner.ahead).retain(|ahead| !Arc::ptr_eq(ahead, &self.ahead));
+        *lock(&self.ahead.done) = true;
+        self.ahead.finished.notify_all();
+    }
+}
+
+/// The bytes a decoded image takes in memory: its f16 pixels and its gain map.
+fn image_bytes(image: &DecodedImage) -> u64 {
+    let samples = image.pixels().len() + image.gain_map().map_or(0, |map| map.samples().len());
+    u64::try_from(samples.saturating_mul(2)).unwrap_or(u64::MAX)
 }
 
 /// The preview cache, opened on the first request.
@@ -265,6 +349,10 @@ impl ImageService {
                 previews: Mutex::new(Previews::Off),
                 lookup: Mutex::new(None),
                 unsaved: Mutex::new(Vec::new()),
+                neighbours: Mutex::new(Vec::new()),
+                neighbour_budget: AtomicU64::new(NEIGHBOUR_BYTES),
+                ahead: Mutex::new(Vec::new()),
+                decodes: AtomicU64::new(0),
             }),
         }
     }
@@ -273,6 +361,14 @@ impl ImageService {
     #[must_use]
     pub fn with_previews(self, options: PreviewOptions) -> Self {
         *lock(&self.inner.previews) = Previews::Closed(options);
+        self
+    }
+
+    /// The same service with `bytes` for its decoded neighbours instead of [`NEIGHBOUR_BYTES`]. With 0 it keeps
+    /// none and decodes nothing ahead.
+    #[must_use]
+    pub fn with_neighbour_budget(self, bytes: u64) -> Self {
+        self.inner.neighbour_budget.store(bytes, Ordering::Release);
         self
     }
 
@@ -296,14 +392,16 @@ impl ImageService {
     /// [`ViewerError::WorkerUnavailable`] when the worker cannot start, [`ViewerError::WorkerDied`] when it died
     /// during this decode, and the other decode variants of [`ViewerError::from_decode`].
     pub fn decode(&self, ticket: Ticket, path: &Path) -> Result<ImageInfo, ViewerError> {
-        let client = self.client()?;
-        let decoded = client.decode(path);
-        let image = decoded.map_err(|error| {
-            let error = ViewerError::from_decode(error, client.is_alive());
-            let causes = crate::error::causes(&error);
-            tracing::warn!(target: "images", %error, %causes, "decode failed");
-            error
-        })?;
+        // A decode ahead of this very file is running: its answer is this request's.
+        self.wait_for_prefetch(path);
+        let stamp = FileStamp::of(path);
+        let kept = stamp.and_then(|stamp| self.take_neighbour(path, stamp));
+        let image = if let Some(image) = kept {
+            tracing::info!(target: "images", "image taken from the decoded neighbours");
+            image
+        } else {
+            Arc::new(self.decode_in_worker(path)?)
+        };
         let info = ImageInfo::of(file_name(path), &image);
         tracing::info!(
             target: "images",
@@ -313,26 +411,140 @@ impl ImageService {
             bits = info.bits_per_sample,
             "image decoded"
         );
-        let image = Arc::new(image);
-        if self.is_latest(ticket) {
-            *lock(&self.inner.current) = Some(Current {
-                ticket,
-                image: Arc::clone(&image),
-                preview: false,
-            });
-        }
         let lookup = lock(&self.inner.lookup)
             .take_if(|(asked, _)| *asked == ticket)
             .map(|(_, lookup)| lookup);
-        let cached = lookup.is_some_and(|lookup| lookup.hit);
-        if !cached && !matches!(*lock(&self.inner.previews), Previews::Off) {
+        if !lookup.is_some_and(|lookup| lookup.hit) {
+            self.remember_unsaved(path, lookup, &image);
+        }
+        self.show(ticket, path, stamp, image);
+        Ok(info)
+    }
+
+    /// Asks the worker for `path`, starting it if needed. **Blocks.**
+    fn decode_in_worker(&self, path: &Path) -> Result<DecodedImage, ViewerError> {
+        let client = self.client()?;
+        self.inner.decodes.fetch_add(1, Ordering::AcqRel);
+        client.decode(path).map_err(|error| {
+            let error = ViewerError::from_decode(error, client.is_alive());
+            let causes = crate::error::causes(&error);
+            tracing::warn!(target: "images", %error, %causes, "decode failed");
+            error
+        })
+    }
+
+    /// Makes `image` the current one when `ticket` is still the latest request, and keeps the image it replaces
+    /// as a neighbour. The image of a superseded request is kept as a neighbour too: it is decoded, and the
+    /// photo is close by.
+    fn show(&self, ticket: Ticket, path: &Path, stamp: Option<FileStamp>, image: Arc<DecodedImage>) {
+        if !self.is_latest(ticket) {
+            self.keep(path, stamp, image);
+            return;
+        }
+        let replaced = lock(&self.inner.current).replace(Current {
+            ticket,
+            image,
+            preview: false,
+            path: path.to_owned(),
+            stamp,
+        });
+        if let Some(replaced) = replaced.filter(|replaced| !replaced.preview && replaced.path != path) {
+            self.keep(&replaced.path, replaced.stamp, replaced.image);
+        }
+    }
+
+    /// Keeps `image` as a neighbour, and lets the oldest go beyond the budget. Answers whether it was kept: not
+    /// without a stamp, and not when it alone is over the budget.
+    fn keep(&self, path: &Path, stamp: Option<FileStamp>, image: Arc<DecodedImage>) -> bool {
+        let budget = self.inner.neighbour_budget.load(Ordering::Acquire);
+        let Some(stamp) = stamp.filter(|_| image_bytes(&image) <= budget) else {
+            return false;
+        };
+        let mut neighbours = lock(&self.inner.neighbours);
+        neighbours.retain(|neighbour| neighbour.path != path);
+        neighbours.push(Neighbour {
+            path: path.to_owned(),
+            stamp,
+            image,
+        });
+        let bytes = |neighbours: &[Neighbour]| -> u64 {
+            neighbours
+                .iter()
+                .map(|neighbour| image_bytes(&neighbour.image))
+                .sum()
+        };
+        while neighbours.len() > NEIGHBOURS || bytes(&neighbours) > budget {
+            neighbours.remove(0);
+        }
+        drop(neighbours);
+        true
+    }
+
+    /// The decoded neighbour for `path`, taken out, when the file is still the one that was decoded. A neighbour
+    /// of a file that changed is let go.
+    fn take_neighbour(&self, path: &Path, stamp: FileStamp) -> Option<Arc<DecodedImage>> {
+        let mut neighbours = lock(&self.inner.neighbours);
+        let index = neighbours.iter().position(|neighbour| neighbour.path == path)?;
+        let neighbour = neighbours.remove(index);
+        drop(neighbours);
+        (neighbour.stamp == stamp).then_some(neighbour.image)
+    }
+
+    /// Plans the decode ahead of `path`, the photo the session will show next. `None` when there is nothing to do:
+    /// the photo is the current one, is already kept or is already being decoded ahead, or the current image is
+    /// too large for its neighbours to be kept, so that none is decoded for nothing. Cheap: call it on the UI
+    /// thread, and run the answer off it.
+    #[must_use]
+    pub fn plan_prefetch(&self, path: &Path) -> Option<Prefetch> {
+        let budget = self.inner.neighbour_budget.load(Ordering::Acquire);
+        let fits = lock(&self.inner.current).as_ref().is_some_and(|current| {
+            !current.preview && current.path != path && image_bytes(&current.image) <= budget
+        });
+        let kept = lock(&self.inner.neighbours)
+            .iter()
+            .any(|neighbour| neighbour.path == path);
+        let mut running = lock(&self.inner.ahead);
+        if !fits || kept || running.iter().any(|ahead| ahead.path == path) {
+            return None;
+        }
+        let ahead = Arc::new(Ahead {
+            path: path.to_owned(),
+            done: Mutex::new(false),
+            finished: Condvar::new(),
+        });
+        running.push(Arc::clone(&ahead));
+        drop(running);
+        Some(Prefetch {
+            service: self.clone(),
+            ahead,
+        })
+    }
+
+    /// Waits for the decode ahead of `path`, if one is running. **Blocks.**
+    fn wait_for_prefetch(&self, path: &Path) {
+        let running = lock(&self.inner.ahead)
+            .iter()
+            .find(|ahead| ahead.path == path)
+            .map(Arc::clone);
+        let Some(ahead) = running else {
+            return;
+        };
+        let mut done = lock(&ahead.done);
+        while !*done {
+            done = ahead.finished.wait(done).unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(done);
+    }
+
+    /// Notes that the preview of `image` is still to write, when the service has a preview cache.
+    fn remember_unsaved(&self, path: &Path, lookup: Option<Lookup>, image: &Arc<DecodedImage>) {
+        if !matches!(*lock(&self.inner.previews), Previews::Off) {
             lock(&self.inner.unsaved).push(Unsaved {
                 path: path.to_owned(),
                 lookup,
-                image,
+                image: Arc::clone(image),
             });
         }
-        Ok(info)
     }
 
     /// Looks the preview of `path` up in the cache. **Blocks** while it reads the file: call it off the UI thread,
@@ -363,12 +575,18 @@ impl ImageService {
         if full_arrived || !self.is_latest(ticket) {
             return None;
         }
-        *current = Some(Current {
+        // The image a preview replaces is a neighbour like any other: the photo was just left.
+        let replaced = current.replace(Current {
             ticket,
             image: Arc::new(image),
             preview: true,
+            path: path.to_owned(),
+            stamp: None,
         });
         drop(current);
+        if let Some(replaced) = replaced.filter(|replaced| !replaced.preview && replaced.path != path) {
+            self.keep(&replaced.path, replaced.stamp, replaced.image);
+        }
         tracing::info!(target: "images", width = info.width, height = info.height, "preview read from the cache");
         Some(info)
     }
@@ -466,6 +684,28 @@ impl ImageService {
             Previews::Open(cache, max_edge) => Some((Arc::clone(cache), *max_edge)),
             Previews::Off | Previews::Closed(_) => None,
         }
+    }
+
+    /// How many decodes this service has asked of its worker: a photo taken from the decoded neighbours is not
+    /// one.
+    #[must_use]
+    pub fn decodes(&self) -> u64 {
+        self.inner.decodes.load(Ordering::Acquire)
+    }
+
+    /// Whether a decode ahead is running.
+    #[must_use]
+    pub fn prefetching(&self) -> bool {
+        !lock(&self.inner.ahead).is_empty()
+    }
+
+    /// The bytes the decoded neighbours take in memory, beside the current image.
+    #[must_use]
+    pub fn neighbour_bytes(&self) -> u64 {
+        lock(&self.inner.neighbours)
+            .iter()
+            .map(|neighbour| image_bytes(&neighbour.image))
+            .sum()
     }
 
     /// How many workers this service has started.

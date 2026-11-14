@@ -197,6 +197,12 @@ impl ViewportHost {
     ///
     /// It needs the layer, for the device's limits and the display's headroom: before the first paint it answers
     /// `None`, and the caller asks again later.
+    /// Whether an image is being prepared for the GPU: its frame has not been accepted yet.
+    #[must_use]
+    pub const fn is_preparing(&self) -> bool {
+        self.preparing.is_some()
+    }
+
     pub fn sync_image(&mut self, fallback: Fallback) -> Option<ImageJob> {
         let current = self.images.as_ref().and_then(ImageService::current);
         self.frame(current.as_ref(), fallback);

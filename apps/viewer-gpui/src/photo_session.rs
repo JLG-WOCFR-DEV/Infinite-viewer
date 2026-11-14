@@ -42,8 +42,13 @@ pub struct PhotoSession {
 enum Photos {
     /// The opened photo and, once listed, the photos of its folder.
     Folder(Box<ViewerSession>),
-    /// Photos in an order given once, as a catalogue source lists them.
-    List { paths: Vec<PathBuf>, index: usize },
+    /// Photos in an order given once, as a catalogue source lists them, and the way of the last move among them:
+    /// 1 forwards, −1 backwards, 0 before any.
+    List {
+        paths: Vec<PathBuf>,
+        index: usize,
+        direction: i8,
+    },
 }
 
 impl PhotoSession {
@@ -69,7 +74,11 @@ impl PhotoSession {
     #[must_use]
     pub fn of_list(paths: Vec<PathBuf>) -> Option<Self> {
         (!paths.is_empty()).then_some(Self {
-            photos: Photos::List { paths, index: 0 },
+            photos: Photos::List {
+                paths,
+                index: 0,
+                direction: 0,
+            },
         })
     }
 
@@ -121,8 +130,17 @@ impl PhotoSession {
                     return None;
                 }
             }
-            Photos::List { paths, index } => {
+            Photos::List {
+                paths,
+                index,
+                direction,
+            } => {
                 let last = paths.len().saturating_sub(1);
+                *direction = match command {
+                    NavigateCommand::Previous => -1,
+                    NavigateCommand::Next => 1,
+                    NavigateCommand::First | NavigateCommand::Last => 0,
+                };
                 *index = match command {
                     NavigateCommand::Previous => index.saturating_sub(1),
                     NavigateCommand::Next => index.saturating_add(1).min(last),
@@ -146,7 +164,42 @@ impl PhotoSession {
                     .find(|item| item.item_id == requested)
                     .and_then(|item| item.path_key.to_path_buf().ok())
             }
-            Photos::List { paths, index } => paths.get(*index).cloned(),
+            Photos::List { paths, index, .. } => paths.get(*index).cloned(),
+        }
+    }
+
+    /// The photo to decode ahead: the one a move in the last direction would show, the next one before any move,
+    /// or the one on the other side at an end of the photos. `None` for a photo alone, or a folder not listed yet.
+    #[must_use]
+    pub fn prefetch_path(&self) -> Option<PathBuf> {
+        match &self.photos {
+            Photos::Folder(session) => {
+                // The session's preload window starts with the requested photo, then goes the way of the last move.
+                let requested = session.requested_item_id()?;
+                let ahead = session
+                    .preload_item_ids()
+                    .into_iter()
+                    .find(|item_id| *item_id != requested)?;
+                session
+                    .items()
+                    .iter()
+                    .find(|item| item.item_id == ahead)
+                    .and_then(|item| item.path_key.to_path_buf().ok())
+            }
+            Photos::List {
+                paths,
+                index,
+                direction,
+            } => {
+                let forwards = index.checked_add(1).filter(|next| *next < paths.len());
+                let backwards = index.checked_sub(1);
+                let ahead = if *direction < 0 {
+                    backwards.or(forwards)
+                } else {
+                    forwards.or(backwards)
+                };
+                ahead.and_then(|ahead| paths.get(ahead)).cloned()
+            }
         }
     }
 
@@ -161,7 +214,7 @@ impl PhotoSession {
                     total: snapshot.total?,
                 })
             }
-            Photos::List { paths, index } => Some(Position {
+            Photos::List { paths, index, .. } => Some(Position {
                 index: u64::try_from(index.saturating_add(1)).ok()?,
                 total: u64::try_from(paths.len()).ok()?,
             }),
@@ -175,7 +228,7 @@ impl PhotoSession {
                 let snapshot = session.snapshot();
                 (snapshot.can_previous, snapshot.can_next)
             }
-            Photos::List { paths, index } => (*index > 0, index.saturating_add(1) < paths.len()),
+            Photos::List { paths, index, .. } => (*index > 0, index.saturating_add(1) < paths.len()),
         };
         match command {
             NavigateCommand::Previous | NavigateCommand::First => previous,

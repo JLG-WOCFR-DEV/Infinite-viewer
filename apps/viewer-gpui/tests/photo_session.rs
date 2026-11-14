@@ -139,3 +139,63 @@ fn a_path_that_is_not_absolute_has_no_session_and_a_folder_is_not_a_photo() -> T
     assert!(PhotoSession::list(&root.join("missing.jpg")).is_err());
     Ok(())
 }
+
+/// The photo to decode ahead is the one the last move points at, the next one before any move, and the one on
+/// the other side at an end of the photos.
+#[test]
+fn the_photo_to_decode_ahead_follows_the_way_of_the_last_move() -> TestResult {
+    let (_directory, root) = folder()?;
+    // A folder whose listing has not arrived holds one photo: nothing lies ahead.
+    let alone = PhotoSession::open(&root.join("IMG_2.jpg")).ok_or("an absolute path")?;
+    assert_eq!(alone.prefetch_path(), None);
+    let mut session = listed(&root, "IMG_2.jpg")?;
+    assert_eq!(
+        name(session.prefetch_path()),
+        "IMG_10.jpg",
+        "the next one, before any move"
+    );
+    session.navigate(NavigateCommand::Previous);
+    assert_eq!(name(session.requested_path()), "IMG_1.JPG");
+    assert_eq!(
+        name(session.prefetch_path()),
+        "IMG_2.jpg",
+        "nothing lies before the first"
+    );
+    session.navigate(NavigateCommand::Next);
+    session.navigate(NavigateCommand::Next);
+    assert_eq!(name(session.requested_path()), "IMG_10.jpg");
+    assert_eq!(
+        name(session.prefetch_path()),
+        "img_3.heic",
+        "forwards after a move forwards"
+    );
+    session.navigate(NavigateCommand::Previous);
+    assert_eq!(
+        name(session.prefetch_path()),
+        "IMG_1.JPG",
+        "backwards after a move backwards"
+    );
+
+    // A list of photos, as a catalogue source gives it.
+    let paths: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"]
+        .iter()
+        .map(|name| root.join(name))
+        .collect();
+    let mut list = PhotoSession::of_list(paths).ok_or("three photos")?;
+    assert_eq!(name(list.prefetch_path()), "b.jpg");
+    list.navigate(NavigateCommand::Next);
+    assert_eq!(name(list.prefetch_path()), "c.jpg");
+    list.navigate(NavigateCommand::Next);
+    assert_eq!(
+        name(list.prefetch_path()),
+        "b.jpg",
+        "at the last photo, the one before it"
+    );
+    list.navigate(NavigateCommand::Previous);
+    assert_eq!(name(list.prefetch_path()), "a.jpg");
+    list.navigate(NavigateCommand::First);
+    assert_eq!(name(list.prefetch_path()), "b.jpg");
+    let one = PhotoSession::of_list(vec![root.join("a.jpg")]).ok_or("one photo")?;
+    assert_eq!(one.prefetch_path(), None);
+    Ok(())
+}

@@ -458,6 +458,30 @@ impl Shell {
         cx.notify();
     }
 
+    /// Decodes ahead the photo the session will show next, off the UI thread, once the current one is ready and on
+    /// the screen: decoding takes every core, and started earlier it delayed the current photo's first pixels. A
+    /// move to the photo ahead is then answered from memory. The service refuses what would not help: a photo already kept, or
+    /// neighbours of a photo too large to keep. Its preview is written to the cache afterwards.
+    fn prefetch_neighbour(&self, cx: &Context<'_, Self>) {
+        if !matches!(self.image, ImageState::Ready(_)) {
+            return;
+        }
+        let Some(path) = self.photos.as_ref().and_then(PhotoSession::prefetch_path) else {
+            return;
+        };
+        let Some(prefetch) = self.images.plan_prefetch(&path) else {
+            return;
+        };
+        let images = self.images.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if prefetch.run() {
+                    images.store_previews();
+                }
+            })
+            .detach();
+    }
+
     /// Shows `state` in the status bar, and brings the viewport in line with the image service.
     pub fn set_image(&mut self, state: ImageState, cx: &mut Context<'_, Self>) {
         self.image = state;
@@ -477,6 +501,11 @@ impl Shell {
             ImageState::Failed { .. } => Fallback::Blank,
         };
         let Some(job) = self.host.sync_image(fallback) else {
+            // Nothing new goes to the GPU, as in a window without a layer: unless a frame is still on its way, the
+            // photo ahead has nothing to wait for.
+            if !self.host.is_preparing() {
+                self.prefetch_neighbour(cx);
+            }
             return;
         };
         let prepare = cx.background_executor().spawn(async move { job.run() });
@@ -485,6 +514,8 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 if this.host.accept(frame) {
                     this.note_first_pixels();
+                    // The photo is on the screen: the one ahead can be decoded without delaying it.
+                    this.prefetch_neighbour(cx);
                     cx.notify();
                 }
             });
@@ -547,6 +578,9 @@ impl Shell {
                 // Previous or next was asked before the folder was known.
                 if let Some(next) = moved {
                     this.open_image(next, cx);
+                } else {
+                    // The photo may have been ready before its folder was known.
+                    this.prefetch_neighbour(cx);
                 }
                 cx.notify();
             });

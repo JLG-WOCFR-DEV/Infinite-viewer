@@ -10,12 +10,13 @@ use infinite_viewer_gpui::{catalog, logging};
 use ui_kit::theme;
 
 /// Options that take a value, which is therefore not a path to open.
-const VALUE_OPTIONS: [&str; 6] = [
+const VALUE_OPTIONS: [&str; 7] = [
     "--theme",
     "--dump-ax",
     "--dump-ax-focus",
     "--decode",
     "--measure-open",
+    "--measure-browse",
     "--runs",
 ];
 
@@ -86,6 +87,73 @@ fn measure_openings(
     .detach();
 }
 
+/// Opens `folder` on its first photo, then goes to the next photo `runs` times, and prints the time from each
+/// move to its first pixels on the GPU, then quits. Each move waits for the photo before it to be ready and for
+/// the decode ahead, when there is one, to end: the time measured is the move's own.
+fn measure_browsing(
+    cx: &ui_kit::App,
+    shell: ui_kit::Entity<infinite_viewer_gpui::shell::Shell>,
+    images: ImageService,
+    folder: std::path::PathBuf,
+    runs: usize,
+) {
+    use infinite_viewer_gpui::image_service::ImageState;
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        let pause = |milliseconds| executor.timer(std::time::Duration::from_millis(milliseconds));
+        // The first paint creates the layer, which the measure needs.
+        pause(1500).await;
+        shell.update(cx, |shell, cx| shell.open_path(folder, cx));
+        let mut failure = None;
+        // The opening is move 0; it is left out of the answer.
+        for shown in 0..=runs {
+            loop {
+                pause(2).await;
+                let (measured, ready, failed) = shell.read_with(cx, |shell, _| {
+                    (
+                        shell.open_timings().len() > shown,
+                        matches!(shell.image(), ImageState::Ready(_)),
+                        matches!(shell.image(), ImageState::Failed { .. }),
+                    )
+                });
+                if failed {
+                    failure = Some("a photo could not be opened");
+                    break;
+                }
+                if measured && ready && !images.prefetching() {
+                    break;
+                }
+            }
+            if failure.is_some() || shown == runs {
+                break;
+            }
+            // What a reader does between two photos: look at one.
+            pause(300).await;
+            let moved = shell.update(cx, |shell, cx| {
+                let before = shell.position_label();
+                shell.go(viewer_session::NavigateCommand::Next, cx);
+                shell.position_label() != before
+            });
+            if !moved {
+                failure = Some("the folder holds fewer photos than the moves asked for");
+                break;
+            }
+        }
+        let timings = shell.read_with(cx, |shell, _| shell.open_timings().to_vec());
+        println!(
+            "{}",
+            serde_json::json!({
+                "move_to_first_pixels_ms": timings.get(1..).unwrap_or_default(),
+                "opening_ms": timings.first(),
+                "decodes": images.decodes(),
+                "error": failure,
+            })
+        );
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 fn main() {
     let started = Instant::now();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -131,6 +199,12 @@ fn main() {
         .and_then(|runs| runs.parse::<usize>().ok())
         .unwrap_or(10);
     let preview_cache = !arguments.iter().any(|argument| argument == "--no-preview-cache");
+    // `--measure-browse <folder> [--runs N]`: open the folder, go to the next photo N times, print the time from
+    // each move to its first pixels as JSON, then quit. `--no-prefetch` keeps no decoded neighbour and decodes
+    // nothing ahead; `--measure-open` implies it, since it measures the decode.
+    let measure_browse = value_of(&arguments, "--measure-browse")
+        .map(|folder| std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    let prefetch = measure_open.is_none() && !arguments.iter().any(|argument| argument == "--no-prefetch");
     let paths = Paths::resolve(|name| std::env::var_os(name));
     let log_problem = logging::init(paths.as_ref().ok().map(|paths| paths.logs.as_path()));
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting {APP_NAME}");
@@ -160,6 +234,12 @@ fn main() {
             Some(paths) => images.with_previews(PreviewOptions::at(&paths.previews)),
             None => images,
         };
+        let images = if prefetch {
+            images
+        } else {
+            images.with_neighbour_budget(0)
+        };
+        let measured_images = images.clone();
         let options = ShellOptions {
             native_viewport: true,
             paths,
@@ -174,6 +254,9 @@ fn main() {
         }
         if let Some(path) = measure_open.clone() {
             measure_openings(cx, shell.clone(), path, runs);
+        }
+        if let Some(folder) = measure_browse.clone() {
+            measure_browsing(cx, shell.clone(), measured_images, folder, runs);
         }
         if measure_startup {
             let _ = window.update(cx, |_, window, _| {

@@ -7,6 +7,7 @@
     python3 scripts/v2-gates.py ax-focus [--update]      # same build, macOS only: what VoiceOver announces on ⌘F, Tab
     python3 scripts/v2-gates.py measure        # needs a product release build (no features)
     python3 scripts/v2-gates.py measure-open   # opening time of a generated 24 MP JPEG; published, not gated
+    python3 scripts/v2-gates.py measure-browse # time to the next photo, with and without decoding ahead; published
     python3 scripts/v2-gates.py corpus         # criterion 3 and the worker's path on the photo corpus (lot C2)
 
 Every run uses a fresh data directory and no catalogue, so the window is the same on every machine. Reports go to
@@ -66,6 +67,12 @@ VIEW_COMMANDS_MIN = 100
 OPEN_IMAGE_SIZE = (6000, 4000)
 OPEN_IMAGE_ID = "jpeg8-srgb"
 OPEN_RUNS = 10
+# The folder `measure-browse` walks (the prefetch lot): copies of that image, and the moves to the next photo.
+BROWSE_PHOTOS = 9
+BROWSE_MOVES = 8
+# Launches of each variant, taking turns to go first: the second launch of a pair finds a machine the first one
+# has just loaded.
+BROWSE_ROUNDS = 2
 CONFORMANCE = ROOT / "target" / "release" / f"v2-decode-conformance{EXE_SUFFIX}"
 # The image the `autotest-image` run opens: generated, and larger than the viewport on any display, so that the
 # fit is below 100 % and the photo can be moved at 100 %.
@@ -1113,8 +1120,102 @@ def run_measure_open() -> int:
     return 1 if errors or len(decoded) < OPEN_RUNS or len(cached) < OPEN_RUNS + 1 else 0
 
 
+def browse_folder() -> Path:
+    """A folder of `BROWSE_PHOTOS` copies of the 24 MP JPEG, generated once under `target/`."""
+    image = open_image()
+    directory = image.parent.parent / f"browse-{OPEN_IMAGE_SIZE[0]}x{OPEN_IMAGE_SIZE[1]}"
+    directory.mkdir(parents=True, exist_ok=True)
+    for index in range(1, BROWSE_PHOTOS + 1):
+        copy = directory / f"photo-{index:02}{image.suffix}"
+        if not copy.exists():
+            shutil.copyfile(image, copy)
+    return directory
+
+
+def measure_browsing(folder: Path, prefetch: bool) -> dict:
+    """Walks `folder` in one launch of the app, without the preview cache so that every photo is decoded in full.
+    Answers the times from each move to its first pixels on the GPU, the decodes asked of the worker, the app's
+    peak memory where the platform's `time` gives it, and what went wrong."""
+    arguments = [str(BINARY), "--theme", "light", "--measure-browse", str(folder), "--runs", str(BROWSE_MOVES),
+                 "--no-preview-cache"]
+    if not prefetch:
+        arguments.append("--no-prefetch")
+    timed = sys.platform == "darwin"
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory() as data:
+        result = subprocess.run(
+            (["/usr/bin/time", "-l"] if timed else []) + arguments, env=isolated_environment(Path(data)), cwd=ROOT,
+            capture_output=True, text=True, timeout=600, check=False,
+        )
+    duration = time.perf_counter() - started
+    peak = re.search(r"(\d+)\s+peak memory footprint", result.stderr) if timed else None
+    measured = {"moves_ms": [], "opening_ms": None, "decodes": None,
+                "error": f"the app exited with {result.returncode} and printed no measure"}
+    for line in reversed(result.stdout.splitlines()):
+        if line.startswith("{") and "move_to_first_pixels_ms" in line:
+            report = json.loads(line)
+            measured = {"moves_ms": [float(value) for value in report["move_to_first_pixels_ms"]],
+                        "opening_ms": report.get("opening_ms"), "decodes": report.get("decodes"),
+                        "error": report.get("error")}
+            break
+    return measured | {"duration_s": duration,
+                       "app_peak_footprint_mib": round(int(peak.group(1)) / 2**20, 1) if peak else None}
+
+
+def run_measure_browse() -> int:
+    """Published, not gated: no budget exists for the time to the next photo, nor for memory with photos shown."""
+    require_binary(BINARY, WORKER)
+    platform_name = host_platform()
+    folder = browse_folder()
+    launches = {True: [], False: []}
+    for round_index in range(BROWSE_ROUNDS):
+        for prefetch in ((True, False) if round_index % 2 == 0 else (False, True)):
+            launches[prefetch].append(measure_browsing(folder, prefetch))
+    errors = [launch["error"] for variant in launches.values() for launch in variant if launch["error"]]
+    width, height = OPEN_IMAGE_SIZE
+
+    def published(variant: list[dict]) -> dict:
+        moves = [value for launch in variant for value in launch["moves_ms"]]
+        peaks = [launch["app_peak_footprint_mib"] for launch in variant if launch["app_peak_footprint_mib"]]
+        return {"move_to_first_pixels_ms": summary(moves, "ms", sum(launch["duration_s"] for launch in variant)),
+                "opening_ms": [round(launch["opening_ms"], 2) for launch in variant if launch["opening_ms"]],
+                "decodes_asked_of_the_worker": [launch["decodes"] for launch in variant],
+                "app_peak_footprint_mib": max(peaks) if peaks else None}
+
+    report = {
+        "schema": "infinite-viewer/v2/local-gates/browse-time@1",
+        "platform": platform_name,
+        **provenance(),
+        "machine": machine(),
+        "load": machine_load(),
+        "cargo_profile": PROFILE,
+        "folder": {"photos": BROWSE_PHOTOS, "moves": BROWSE_MOVES, "launches": BROWSE_ROUNDS,
+                   "image": OPEN_IMAGE_ID, "width": width,
+                   "height": height, "megapixels": width * height / 1e6, "generated": True},
+        "note": "milliseconds from the move to the next photo to its first pixels on the GPU, measured inside the "
+                "app, without the preview cache; each move waits for the photo before it and for the decode ahead, "
+                "then 300 ms. The two variants take turns to go first. The peak footprint is the app's alone: the "
+                "decode worker is another process.",
+        "decoding_ahead": published(launches[True]),
+        "decoding_on_each_move": published(launches[False]),
+        "errors": errors,
+    }
+    write_json(OUT / f"browse-time-{platform_name}.json", report)
+    for name in ("decoding_ahead", "decoding_on_each_move"):
+        measured = report[name]["move_to_first_pixels_ms"]
+        print(f"{name}: p50 {measured['p50']}, p95 {measured['p95']}, max {measured['max']} ms "
+              f"({measured['count']} moves), openings {report[name]['opening_ms']} ms, "
+              f"decodes {report[name]['decodes_asked_of_the_worker']}, "
+              f"app peak {report[name]['app_peak_footprint_mib']} MiB")
+    for error in errors:
+        print(f"FAIL measure-browse: {error}")
+    complete = all(len(launch["moves_ms"]) == BROWSE_MOVES for variant in launches.values() for launch in variant)
+    return 0 if complete and not errors else 1
+
+
 def main(arguments: list[str]) -> int:
-    modes = ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure", "measure-open", "corpus")
+    modes = ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure", "measure-open", "measure-browse",
+             "corpus")
     if not arguments or arguments[0] not in modes:
         print(__doc__)
         return 2
@@ -1131,6 +1232,8 @@ def main(arguments: list[str]) -> int:
         return run_ax_focus("--update" in arguments)
     if arguments[0] == "measure-open":
         return run_measure_open()
+    if arguments[0] == "measure-browse":
+        return run_measure_browse()
     if arguments[0] == "corpus":
         return run_corpus()
     return run_measure()
