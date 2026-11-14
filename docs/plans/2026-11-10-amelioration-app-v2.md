@@ -633,6 +633,33 @@ Les tailles sont des estimations en jours d'agent.
   `v1-preview-hashes` sur les fixtures du dépôt, et les comparer dans un test. Couvrir aussi
   `decode_image_with_cancel`, sauf le JPEG 2000, qu'il lit maintenant.
 - **Fait quand.** Le test échoue si un codec change un octet du V1. Le fichier ne contient que des hachages.
+- **État au 14 novembre 2026 : fait**, commits `c84c60f` (correction du V1) et `412137b`.
+  - **Le test,** `crates/media-worker/tests/v1_bytes.rs`, décode chaque fixture du dépôt par le V1 : les deux
+    aperçus que montre le viewer (4096 et 512 px) et l'image entière. Il compare leurs hachages à ceux du relevé
+    `tests/v1-bytes/macos-aarch64.txt` : 36 fixtures, 108 lignes, des noms et des hachages seulement. Un refus
+    est relevé comme tel, pour qu'un refus qui devient un décodage se voie aussi.
+  - **Dans `fast`,** nouvelle étape, 23 s une fois compilée. Une différence est nommée par fixture et par
+    chemin. Sur une plateforme sans relevé, le test est ignoré et l'étape le compte comme sauté.
+  - **Preuve qu'il mord.** Un seul bit changé dans le codec PSD fait échouer 15 chemins ; un relevé auquel il
+    manque une ligne, ou qui en a une de trop, échoue aussi.
+  - **Contre `7203cb0`, avant la phase 2 :** 104 hachages sur 108 sont identiques. Les 4 autres sont l'image
+    entière des fixtures JPEG 2000, refusée alors et décodée maintenant, comme prévu. Le critère 2 est donc
+    rejoué, et étendu à l'image entière. Les hachages sont les mêmes en compilation debug et optimisée.
+  - **Un défaut du V1 trouvé par le test, et corrigé.** Demander l'image entière d'un RAW ou d'un SVG faisait
+    agrandir la source jusqu'à 65 535 px de côté, 17 Go de pixels pour une source carrée, avant de répondre
+    « pleine résolution indisponible ». Les deux fixtures concernées, de 32 et 40 px, ne revenaient jamais. Le
+    défaut date d'avant la phase 2. La réponse est la même et arrive maintenant avant le travail ; les aperçus
+    ne changent pas. Test de régression : le refus vient en moins de 5 s pour un DNG, un SVGZ et un SVG.
+  - Reste ouvert :
+    - Un seul relevé existe, pour macOS sur Apple Silicon. Sous Linux et Windows le test est ignoré tant que
+      personne n'y a enregistré le sien.
+    - Les fixtures HEIC et AVIF passent par ImageIO : une mise à jour de macOS peut changer leurs octets. Le
+      relevé se refait alors avec `INFINITE_VIEWER_V1_BYTES_UPDATE=1`, et le commit dit pourquoi.
+    - Le dépôt n'a pas de fixture PNG, WebP, GIF ni BMP : ces chemins du V1 ne sont pas couverts.
+    - Effet de bord de la correction : un RAW dont l'aperçu embarqué est illisible répond maintenant « pleine
+      résolution indisponible » au lieu d'une erreur de décodage, pour une demande d'image entière.
+    - Le V1 agrandit toujours un petit aperçu de RAW jusqu'au côté demandé (32 px vers 4096 px). C'est son
+      comportement, relevé tel quel ; le plafond de 4096 px le rend sans danger.
 
 #### C4. Monter gpui-kit de 0.8.0 à 0.9.1 — 1 j, après accord
 

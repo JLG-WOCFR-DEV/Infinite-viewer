@@ -7,7 +7,10 @@ atlases are also a legitimate renderer concept.
 
 - Since 2026-10-24 the Tauri V1 (`apps/desktop`, `packages/`) is frozen: no new features or lots. Only fixes in
   reusable Rust crates continue, each with its regression test. A shell change is allowed only when such a fix needs
-  it to compile, and must not change behaviour. See `docs/plans/2026-10-24-phase-1-fondations.md`.
+  it to compile, and must not change behaviour. See `docs/plans/2026-10-24-phase-1-fondations.md`. The fast gates
+  decode every fixture of the repository through the V1 and compare the result with recorded hashes
+  (`crates/media-worker/tests/v1_bytes.rs`): record them again only for an intended change or a system update, and say
+  which in the commit.
 - The V1 rules below stay in force for `apps/desktop` and `packages/`. The v2 section applies to
   `apps/viewer-gpui` and the v2 crates.
 
