@@ -1,13 +1,14 @@
 //! Preparation without a GPU: the texture budget, the fit in the viewport, and premultiplied alpha.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use decoded_image::{AssumedColor, ColorSignal, DecodedImage, SourceEncoding, f16};
 use viewport_renderer::{Limits, RenderError, fit_rect, prepare};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn image(width: u32, height: u32, pixel: [f32; 4], peak: f32) -> Result<DecodedImage, Box<dyn Error>> {
+fn image(width: u32, height: u32, pixel: [f32; 4], peak: f32) -> Result<Arc<DecodedImage>, Box<dyn Error>> {
     let samples: Vec<f16> = (0..width * height)
         .flat_map(|_| pixel)
         .map(f16::from_f32)
@@ -19,14 +20,14 @@ fn image(width: u32, height: u32, pixel: [f32; 4], peak: f32) -> Result<DecodedI
         ColorSignal::Assumed(AssumedColor::SrgbDefault),
         None,
     )?;
-    Ok(DecodedImage::new(
+    Ok(Arc::new(DecodedImage::new(
         width,
         height,
         samples,
         source,
         DecodedImage::working_description(peak)?,
         None,
-    )?)
+    )?))
 }
 
 fn samples(bytes: &[u8]) -> Vec<f32> {
@@ -53,6 +54,70 @@ fn an_image_within_the_budget_keeps_its_size_and_its_peak() -> TestResult {
     );
     assert_eq!(prepared.bytes().len(), 400 * 200 * 8);
     assert_eq!(&samples(prepared.bytes())[..4], &[0.5, 2.0, 0.25, 1.0]);
+    Ok(())
+}
+
+/// The app memory lot: an opaque image is its own premultiplied form, and is uploaded from where it is. Only
+/// an image with some transparency, or an alpha above 1, is copied to be premultiplied.
+#[test]
+fn an_opaque_image_is_read_where_it_is_and_a_translucent_one_is_copied() -> TestResult {
+    let limits = Limits {
+        max_pixels: 80_000,
+        max_edge: 400,
+    };
+    let opaque = image(40, 20, [0.5, 2.0, 0.25, 1.0], 3.0)?;
+    let prepared = prepare(&opaque, 1.0, limits)?;
+    assert!(prepared.borrows_the_image());
+    assert_eq!(
+        prepared.bytes().as_ptr(),
+        opaque.pixels().as_ptr().cast::<u8>(),
+        "the very samples of the image, not a copy of them"
+    );
+    assert_eq!(
+        samples(prepared.bytes()),
+        opaque.pixels().iter().map(|s| s.to_f32()).collect::<Vec<_>>()
+    );
+    // Reduced to the budget, the reduction is read where it is too.
+    let reduced = prepare(
+        &opaque,
+        1.0,
+        Limits {
+            max_pixels: 200,
+            max_edge: 400,
+        },
+    )?;
+    assert!(reduced.is_reduced() && reduced.borrows_the_image());
+    assert!(
+        samples(reduced.bytes())
+            .chunks_exact(4)
+            .all(|pixel| pixel == [0.5, 2.0, 0.25, 1.0])
+    );
+    // One translucent pixel is enough for a copy, in which every pixel is premultiplied.
+    let mut pixels = opaque.pixels().to_vec();
+    pixels[4 * 7 + 3] = f16::from_f32(0.5);
+    let translucent = Arc::new(DecodedImage::new(
+        40,
+        20,
+        pixels,
+        opaque.source().clone(),
+        *opaque.working(),
+        None,
+    )?);
+    let prepared = prepare(&translucent, 1.0, limits)?;
+    assert!(!prepared.borrows_the_image());
+    let made = samples(prepared.bytes());
+    assert_eq!(&made[4 * 7..4 * 8], &[0.25, 1.0, 0.125, 0.5]);
+    assert_eq!(&made[..4], &[0.5, 2.0, 0.25, 1.0]);
+    // An alpha above 1 is not opaque as stored: it is brought back to 1, as before the lot.
+    let over = prepare(&image(2, 2, [0.5, 0.25, 2.0, 1.5], 2.0)?, 1.0, limits)?;
+    assert!(!over.borrows_the_image());
+    assert_eq!(&samples(over.bytes())[..4], &[0.5, 0.25, 2.0, 1.0]);
+    // Wherever the samples live, two prepared images of the same pixels are the same.
+    assert_eq!(prepare(&opaque, 1.0, limits)?, prepare(&opaque, 1.0, limits)?);
+    assert_ne!(
+        prepare(&opaque, 1.0, limits)?,
+        prepare(&translucent, 1.0, limits)?
+    );
     Ok(())
 }
 

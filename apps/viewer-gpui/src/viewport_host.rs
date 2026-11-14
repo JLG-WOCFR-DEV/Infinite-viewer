@@ -16,7 +16,7 @@ use decoded_image::DecodedImage;
 use serde::Serialize;
 use ui_kit::{Bounds, Pixels, Window};
 use viewport_engine::{PhotoView, PhotoViewCommand};
-use viewport_renderer::{ImagePass, Limits, PreparedImage, RenderError, prepare};
+use viewport_renderer::{ImagePass, ImageUploader, Limits, RenderError, UploadedImage, prepare};
 use viewport_surface::{
     CalibrationPattern, DrawFrame, FrameRecord, LogicalRect, ReadbackReport, SurfaceError, ViewportSurface,
     analyse,
@@ -75,32 +75,48 @@ struct Shown {
     reduced: Option<((u32, u32), (u32, u32))>,
 }
 
-/// An image to prepare for the GPU, off the UI thread.
+/// An image to prepare for the GPU and to upload, off the UI thread.
 pub struct ImageJob {
     image: Arc<DecodedImage>,
     headroom: f32,
     limits: Limits,
+    uploader: ImageUploader,
 }
 
 impl ImageJob {
-    /// Applies the gain map, reduces to the texture budget and premultiplies. **Blocks**: run it off the UI
-    /// thread, then give the result to [`ViewportHost::accept`].
+    /// Applies the gain map, reduces to the texture budget and premultiplies, then uploads the texture and its
+    /// mipmaps. **Blocks**: run it off the UI thread, then give the result to [`ViewportHost::accept`], which
+    /// only swaps the texture in. What was made for the upload is freed here, before the image is shown.
     #[must_use]
     pub fn run(self) -> PreparedFrame {
-        let prepared = prepare(&self.image, self.headroom, self.limits);
+        let uploaded = prepare(&self.image, self.headroom, self.limits).map(|prepared| Uploaded {
+            texture: self.uploader.upload(&prepared),
+            size: (prepared.width(), prepared.height()),
+            follows_headroom: prepared.follows_headroom(),
+            reduced_from: prepared.is_reduced().then(|| prepared.source_size()),
+        });
         PreparedFrame {
             image: self.image,
             headroom: self.headroom,
-            prepared,
+            uploaded,
         }
     }
+}
+
+/// An image on the GPU, and what the host says of it.
+struct Uploaded {
+    texture: UploadedImage,
+    size: (u32, u32),
+    follows_headroom: bool,
+    /// The decoded size, when the image was reduced to the texture budget.
+    reduced_from: Option<(u32, u32)>,
 }
 
 /// The result of an [`ImageJob`].
 pub struct PreparedFrame {
     image: Arc<DecodedImage>,
     headroom: f32,
-    prepared: Result<PreparedImage, RenderError>,
+    uploaded: Result<Uploaded, RenderError>,
 }
 
 /// Surface readback and the offscreen reference render.
@@ -241,6 +257,9 @@ impl ViewportHost {
             image,
             headroom,
             limits: Limits::of_device(layer.surface.device()),
+            uploader: layer
+                .images
+                .uploader(layer.surface.device(), layer.surface.queue()),
         })
     }
 
@@ -330,8 +349,8 @@ impl ViewportHost {
         self.placement
     }
 
-    /// Uploads a prepared image and shows it. A result that a later request superseded is dropped. Answers
-    /// whether the layer must be repainted.
+    /// Shows an image an [`ImageJob`] uploaded: the texture is swapped in, nothing is copied on the UI thread. A
+    /// result that a later request superseded is dropped. Answers whether the layer must be repainted.
     pub fn accept(&mut self, frame: PreparedFrame) -> bool {
         let wanted = self.preparing.as_ref().is_some_and(|(image, headroom)| {
             Arc::ptr_eq(image, &frame.image) && (headroom - frame.headroom).abs() < f32::EPSILON
@@ -340,26 +359,26 @@ impl ViewportHost {
             return false;
         };
         self.preparing = None;
-        match frame.prepared {
-            Ok(prepared) => {
-                layer
-                    .images
-                    .set_image(layer.surface.device(), layer.surface.queue(), &prepared);
+        match frame.uploaded {
+            Ok(uploaded) => {
+                if !layer.images.show(uploaded.texture) {
+                    // The layer was made again while the image was uploaded: the next sync uploads it for this one.
+                    tracing::warn!(target: "viewport", "the image was uploaded for another layer");
+                    return false;
+                }
                 tracing::info!(
                     target: "viewport",
-                    width = prepared.width(),
-                    height = prepared.height(),
-                    reduced = prepared.is_reduced(),
+                    width = uploaded.size.0,
+                    height = uploaded.size.1,
+                    reduced = uploaded.reduced_from.is_some(),
                     headroom = frame.headroom,
                     "image uploaded"
                 );
                 self.shown = Some(Shown {
                     image: frame.image,
                     headroom: frame.headroom,
-                    follows_headroom: prepared.follows_headroom(),
-                    reduced: prepared
-                        .is_reduced()
-                        .then(|| ((prepared.width(), prepared.height()), prepared.source_size())),
+                    follows_headroom: uploaded.follows_headroom,
+                    reduced: uploaded.reduced_from.map(|source| (uploaded.size, source)),
                 });
             }
             Err(error) => {

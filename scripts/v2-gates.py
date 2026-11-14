@@ -1162,6 +1162,33 @@ def measure_browsing(folder: Path, prefetch: bool) -> dict:
                        "app_peak_footprint_mib": round(int(peak.group(1)) / 2**20, 1) if peak else None}
 
 
+def measure_shown_photo_memory(image: Path, runs: int, settle_s: float) -> dict:
+    """The app's memory with `image` shown and nothing decoded ahead, `settle_s` after launch (decision D20: the
+    idle budget is the empty window's; this is the first figure with a photo)."""
+    footprint = []
+    started = time.perf_counter()
+    for _ in range(runs):
+        with tempfile.TemporaryDirectory() as data:
+            process = subprocess.Popen(
+                [str(BINARY), "--theme", "light", "--no-prefetch", "--no-preview-cache", str(image)],
+                env=isolated_environment(Path(data)), cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            time.sleep(settle_s)
+            sample = memory_sample(process.pid)
+            if "private" in sample:
+                footprint.append(sample["private"])
+            process.terminate()
+            process.wait(timeout=10)
+        time.sleep(0.5)
+    return {
+        "note": f"one photo shown in the main window, nothing decoded ahead, {settle_s} s after launch; the decode "
+                "worker is another process",
+        "runs": runs,
+        "metric": MEMORY_METRIC.get(host_platform(), "private memory"),
+        "app_memory_mib": summary(footprint, "MiB", time.perf_counter() - started),
+    }
+
+
 def run_measure_browse() -> int:
     """Published, not gated: no budget exists for the time to the next photo, nor for memory with photos shown."""
     require_binary(BINARY, WORKER)
@@ -1198,6 +1225,7 @@ def run_measure_browse() -> int:
                 "decode worker is another process.",
         "decoding_ahead": published(launches[True]),
         "decoding_on_each_move": published(launches[False]),
+        "one_photo_shown": measure_shown_photo_memory(open_image(), 3, 6.0),
         "errors": errors,
     }
     write_json(OUT / f"browse-time-{platform_name}.json", report)
@@ -1207,6 +1235,8 @@ def run_measure_browse() -> int:
               f"({measured['count']} moves), openings {report[name]['opening_ms']} ms, "
               f"decodes {report[name]['decodes_asked_of_the_worker']}, "
               f"app peak {report[name]['app_peak_footprint_mib']} MiB")
+    shown = report["one_photo_shown"]["app_memory_mib"]
+    print(f"one photo shown: app memory p50 {shown['p50']}, max {shown['max']} MiB ({shown['count']} launches)")
     for error in errors:
         print(f"FAIL measure-browse: {error}")
     complete = all(len(launch["moves_ms"]) == BROWSE_MOVES for variant in launches.values() for launch in variant)

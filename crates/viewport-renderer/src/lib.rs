@@ -17,7 +17,7 @@
 mod image_pass;
 mod prepare;
 
-pub use image_pass::{ImagePass, fit_rect};
+pub use image_pass::{ImagePass, ImageUploader, UPLOAD_BAND_BYTES, UploadedImage, fit_rect};
 pub use prepare::{DEFAULT_MAX_PIXELS, Limits, PreparedImage, prepare};
 
 use thiserror::Error;

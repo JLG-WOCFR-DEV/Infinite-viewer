@@ -1,6 +1,7 @@
 //! The GPU side: the image's texture with its mipmaps, and the pass that draws it for a surface.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use atlas_color_core::matrix::Mat3;
 use atlas_color_core::primaries::{Primaries, conversion};
@@ -93,11 +94,55 @@ struct Bindings {
     mipmaps: Mipmaps,
 }
 
+/// Uploads images for one [`ImagePass`], from any thread (the app memory lot). Cloning shares it.
+///
+/// The upload waits for the GPU after each band of rows, so that `wgpu` frees what it staged for the band before
+/// the next one: that wait belongs off the UI thread. [`ImagePass::show`] then only swaps a texture in.
+#[derive(Clone)]
+pub struct ImageUploader {
+    bindings: Arc<Bindings>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    band_bytes: usize,
+}
+
+impl ImageUploader {
+    /// The same uploader with bands of `bytes` at most instead of [`UPLOAD_BAND_BYTES`], one row at least. A
+    /// smaller band stages less at a time and waits for the GPU more often.
+    #[must_use]
+    pub const fn with_band_bytes(mut self, bytes: usize) -> Self {
+        self.band_bytes = bytes;
+        self
+    }
+
+    /// Uploads `prepared` with its mipmaps. **Blocks** while the GPU takes it: call it off the UI thread.
+    #[must_use]
+    pub fn upload(&self, prepared: &PreparedImage) -> UploadedImage {
+        UploadedImage {
+            loaded: self.bindings.load(
+                (&self.device, &self.queue),
+                (prepared.width(), prepared.height()),
+                prepared.bytes(),
+                prepared.source_peak(),
+                self.band_bytes,
+            ),
+            bindings: Arc::clone(&self.bindings),
+        }
+    }
+}
+
+/// An image on the GPU, for the [`ImagePass`] whose uploader made it.
+pub struct UploadedImage {
+    loaded: Loaded,
+    /// The pass it was uploaded for: its bind group is of no use to another.
+    bindings: Arc<Bindings>,
+}
+
 /// Draws one image, fitted in the target, over a background.
 pub struct ImagePass {
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
-    bindings: Bindings,
+    bindings: Arc<Bindings>,
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     /// What is drawn when no image is set: a transparent pixel, so the pass shows its background.
     empty: Loaded,
@@ -147,16 +192,22 @@ impl ImagePass {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
         });
-        let bindings = Bindings {
+        let bindings = Arc::new(Bindings {
             layout: bind_group_layout,
             uniforms,
             sampler,
             mipmaps: Mipmaps::new(device),
-        };
+        });
         // One transparent pixel with an empty size: the pass then draws its background alone.
         let empty = Loaded {
             size: (0, 0),
-            ..bindings.load(device, queue, (1, 1), &[0; PIXEL_BYTES as usize], 1.0)
+            ..bindings.load(
+                (device, queue),
+                (1, 1),
+                &[0; PIXEL_BYTES as usize],
+                1.0,
+                UPLOAD_BAND_BYTES,
+            )
         };
         Self {
             shader,
@@ -176,15 +227,32 @@ impl ImagePass {
         self.placement = rect;
     }
 
-    /// Uploads `prepared` with its mipmaps; it is what the next frames draw.
+    /// Uploads `prepared` with its mipmaps; it is what the next frames draw. **Blocks** while the GPU takes it:
+    /// off the UI thread, upload with [`Self::uploader`] and [`Self::show`] the result.
     pub fn set_image(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, prepared: &PreparedImage) {
-        self.image = Some(self.bindings.load(
-            device,
-            queue,
-            (prepared.width(), prepared.height()),
-            prepared.bytes(),
-            prepared.source_peak(),
-        ));
+        let uploaded = self.uploader(device, queue).upload(prepared);
+        self.image = Some(uploaded.loaded);
+    }
+
+    /// What uploads images for this pass from another thread.
+    #[must_use]
+    pub fn uploader(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> ImageUploader {
+        ImageUploader {
+            bindings: Arc::clone(&self.bindings),
+            device: device.clone(),
+            queue: queue.clone(),
+            band_bytes: UPLOAD_BAND_BYTES,
+        }
+    }
+
+    /// Makes `uploaded` what the next frames draw. Answers false, and changes nothing, when it was uploaded for
+    /// another pass.
+    pub fn show(&mut self, uploaded: UploadedImage) -> bool {
+        let ours = Arc::ptr_eq(&uploaded.bindings, &self.bindings);
+        if ours {
+            self.image = Some(uploaded.loaded);
+        }
+        ours
     }
 
     /// Frees the image: the next frames draw the background alone.
@@ -332,15 +400,78 @@ impl ImagePass {
     }
 }
 
+/// The bytes one upload band holds at most.
+///
+/// It is what `wgpu` stages for the band, and all it stages at a time, since each band is waited for. Fewer,
+/// larger bands wait less often: on a 24 MP image, bands of 8 MiB (24 waits) gave a median of 108 ms to the next
+/// photo and bands of 32 MiB (6 waits) 96 ms, for about 50 MiB more at the app's peak, on a busy machine.
+pub const UPLOAD_BAND_BYTES: usize = 32 * 1024 * 1024;
+
+/// Writes `bytes`, the whole level 0 of `texture`, a band of rows at a time.
+///
+/// `wgpu` copies what `write_texture` is given into a staging buffer of the same size, which lives until the copy
+/// is submitted and done and the device is polled. Written in one call, a 24 MP image staged 183 MB that nothing
+/// then released: the app held them for as long as the photo was shown. Each band is submitted and waited for,
+/// so that one band is staged at a time and none is left behind. A poll that does not wait frees only what the
+/// GPU has already finished: most bands then stayed, since nothing polls once the photo is shown.
+fn upload_in_bands(
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    texture: &wgpu::Texture,
+    (width, height): (u32, u32),
+    bytes: &[u8],
+    band_bytes: usize,
+) {
+    let row_bytes = (width * PIXEL_BYTES) as usize;
+    if row_bytes == 0 {
+        return;
+    }
+    let band_rows = (band_bytes / row_bytes).max(1);
+    let mut first_row = 0_u32;
+    for band in bytes.chunks(band_rows * row_bytes) {
+        let rows = u32::try_from(band.len() / row_bytes)
+            .unwrap_or(u32::MAX)
+            .min(height.saturating_sub(first_row));
+        if rows == 0 {
+            break;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: first_row,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            band,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * PIXEL_BYTES),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        first_row += rows;
+    }
+}
+
 impl Bindings {
     /// Uploads premultiplied `Rgba16Float` `bytes` of `size` pixels, with their mipmaps.
     fn load(
         &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         (width, height): (u32, u32),
         bytes: &[u8],
         source_peak: f32,
+        band_bytes: usize,
     ) -> Loaded {
         let levels = u32::BITS - width.max(height).max(1).leading_zeros();
         let size = wgpu::Extent3d {
@@ -360,17 +491,10 @@ impl Bindings {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        queue.write_texture(
-            texture.as_image_copy(),
-            bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * PIXEL_BYTES),
-                rows_per_image: Some(height),
-            },
-            size,
-        );
+        upload_in_bands((device, queue), &texture, (width, height), bytes, band_bytes);
         self.mipmaps.generate(device, queue, &texture, levels);
+        // The mipmap passes are submitted: once the GPU is done, what they used can go.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("image pass"),

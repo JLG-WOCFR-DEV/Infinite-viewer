@@ -3,6 +3,7 @@
 //! `decoded-image`. Each test passes vacuously only when the machine has no GPU adapter at all, and says so.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use atlas_color_core::eetf::Bt2390Eetf;
 use atlas_color_core::matrix::{Rgb, mul_vec};
@@ -67,7 +68,11 @@ fn render(
 ) -> Result<Snapshot, Box<dyn Error>> {
     let (device, queue) = gpu;
     let mut pass = ImagePass::new(device, queue);
-    pass.set_image(device, queue, &prepare(image, headroom, NO_LIMIT)?);
+    pass.set_image(
+        device,
+        queue,
+        &prepare(&Arc::new(image.clone()), headroom, NO_LIMIT)?,
+    );
     Ok(pass.render_offscreen(
         device,
         queue,
@@ -291,7 +296,7 @@ fn a_gain_map_follows_the_display_headroom() -> TestResult {
     let to_srgb = conversion(Primaries::Rec2020, Primaries::Srgb);
     let mut greens = Vec::new();
     for headroom in [1.0_f32, 2.0, 4.0] {
-        let prepared = prepare(&with_map, headroom, NO_LIMIT)?;
+        let prepared = prepare(&Arc::new(with_map.clone()), headroom, NO_LIMIT)?;
         assert!(prepared.follows_headroom());
         let reference = with_map
             .with_gain_map_applied(f64::from(headroom).log2())
@@ -333,7 +338,7 @@ fn transparent_pixels_lend_no_colour_to_their_neighbours() -> TestResult {
     let source = image(8, 8, &pixels, 1.0)?;
     let mut pass = ImagePass::new(device, queue);
     pass.set_background([0.5, 0.5, 0.5]);
-    pass.set_image(device, queue, &prepare(&source, 1.0, NO_LIMIT)?);
+    pass.set_image(device, queue, &prepare(&Arc::new(source), 1.0, NO_LIMIT)?);
     let snapshot = pass.render_offscreen(device, queue, (4, 4), LINEAR, 1.0)?;
     let background = atlas_color_core::transfer::srgb_eotf(0.5);
     for y in 0..4 {
@@ -345,6 +350,55 @@ fn transparent_pixels_lend_no_colour_to_their_neighbours() -> TestResult {
             );
             // Half white, half background.
             assert!(close(green, f64::midpoint(1.0, background), 0.0, 0.01), "{green}");
+        }
+    }
+    Ok(())
+}
+
+/// The app memory lot uploads an image a band of rows at a time, so that the staging memory stays small, and
+/// off the UI thread, where it can wait for the GPU. An image of several bands, the last one short, arrives
+/// whole: every row is its own, on both sides of each band's edge. A texture uploaded for another pass is refused.
+#[test]
+fn an_image_uploaded_in_several_bands_arrives_whole() -> TestResult {
+    let Some(gpu) = device() else {
+        return Ok(());
+    };
+    let (device, queue) = &gpu;
+    // 1024 pixels of 8 bytes: with bands of 8 MiB, 1024 rows fill one. Two full bands and a short one.
+    let (width, height) = (1024_u32, 2300_u32);
+    // A grey, which the conversion to the surface's primaries keeps, that tells each row from its neighbours and
+    // from the row a band further, and each column from the next.
+    #[allow(clippy::cast_precision_loss, reason = "small integers, exact in f32")]
+    let grey = |x: u32, y: u32| (y % 251) as f32 / 300.0 + (x % 5) as f32 / 100.0;
+    let pixels: Vec<[f32; 4]> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| [grey(x, y), grey(x, y), grey(x, y), 1.0]))
+        .collect();
+    let source = Arc::new(image(width, height, &pixels, 1.0)?);
+    let prepared = prepare(&source, 1.0, NO_LIMIT)?;
+    let mut pass = ImagePass::new(device, queue);
+    // As the app does it: uploaded on another thread, then swapped in.
+    let bands = pass.uploader(device, queue).with_band_bytes(8 * 1024 * 1024);
+    let texture = std::thread::scope(|scope| scope.spawn(|| bands.upload(&prepared)).join());
+    let Ok(texture) = texture else {
+        return Err("the upload thread panicked".into());
+    };
+    assert!(pass.show(texture));
+    let snapshot = pass.render_offscreen(device, queue, (width, height), LINEAR, 1.0)?;
+    let mut other = ImagePass::new(device, queue);
+    assert!(
+        !other.show(pass.uploader(device, queue).upload(&prepared)) && !other.has_image(),
+        "a texture uploaded for another pass is refused"
+    );
+    for y in [0, 1, 1022, 1023, 1024, 1025, 2046, 2047, 2048, 2049, 2298, 2299] {
+        for x in [0, 1, 511, 1022, 1023] {
+            let shown = rgb_at(&snapshot, x, y);
+            for (channel, value) in shown.iter().enumerate() {
+                assert!(
+                    close(*value, f64::from(grey(x, y)), 0.0, 0.001),
+                    "({x}, {y}) channel {channel}: {value} for {}",
+                    grey(x, y)
+                );
+            }
         }
     }
     Ok(())
@@ -369,7 +423,7 @@ fn a_reduced_image_is_averaged_by_its_mipmaps() -> TestResult {
         .collect();
     let source = image(64, 64, &pixels, 1.0)?;
     let mut pass = ImagePass::new(device, queue);
-    pass.set_image(device, queue, &prepare(&source, 1.0, NO_LIMIT)?);
+    pass.set_image(device, queue, &prepare(&Arc::new(source), 1.0, NO_LIMIT)?);
     let snapshot = pass.render_offscreen(device, queue, (8, 8), LINEAR, 1.0)?;
     for y in 0..8 {
         for x in 0..8 {
@@ -394,7 +448,7 @@ fn the_image_is_centred_over_the_background() -> TestResult {
     assert!(!pass.has_image());
     assert!(close(rgb_at(&empty, 4, 3)[0], 1.0, 0.0, 2e-3));
 
-    pass.set_image(device, queue, &prepare(&source, 1.0, NO_LIMIT)?);
+    pass.set_image(device, queue, &prepare(&Arc::new(source), 1.0, NO_LIMIT)?);
     let snapshot = pass.render_offscreen(device, queue, (8, 6), LINEAR, 1.0)?;
     let expected = mul_vec(
         &conversion(Primaries::Rec2020, Primaries::Srgb),
@@ -429,7 +483,7 @@ fn the_image_is_drawn_where_the_camera_places_it() -> TestResult {
     let source = image(4, 2, &[[0.25, 0.5, 0.75, 1.0]; 8], 1.0)?;
     let mut pass = ImagePass::new(device, queue);
     pass.set_background([1.0, 1.0, 1.0]);
-    pass.set_image(device, queue, &prepare(&source, 1.0, NO_LIMIT)?);
+    pass.set_image(device, queue, &prepare(&Arc::new(source), 1.0, NO_LIMIT)?);
     let expected = mul_vec(
         &conversion(Primaries::Rec2020, Primaries::Srgb),
         [0.25, 0.5, 0.75],

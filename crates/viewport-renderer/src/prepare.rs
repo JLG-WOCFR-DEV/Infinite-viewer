@@ -1,5 +1,7 @@
 //! CPU preparation of an image for the GPU: gain map, texture budget, premultiplied alpha.
 
+use std::sync::Arc;
+
 use decoded_image::{DecodedImage, f16};
 use preview_cache::{preview, preview_size};
 use viewport_surface::wgpu;
@@ -62,16 +64,55 @@ impl Limits {
     }
 }
 
-/// An image ready for upload: premultiplied RGBA f16 in linear Rec.2020, little-endian bytes.
-#[derive(Clone, Debug, PartialEq)]
+/// The samples of a prepared image.
+#[derive(Clone, Debug)]
+enum Pixels {
+    /// The samples of the decoded image, or of its reduction to the texture budget, read where they are. An
+    /// opaque pixel is its own premultiplied form, so an opaque image with no gain map is uploaded as it is:
+    /// nothing is copied (the app memory lot).
+    Image(Arc<DecodedImage>),
+    /// Samples made for the GPU: a gain map applied, a reduction, or alpha multiplied in.
+    Made(Vec<f16>),
+}
+
+impl Pixels {
+    /// The samples of an image that has no gain map to apply: its own when it is opaque, a premultiplied copy
+    /// otherwise.
+    fn of_image(image: Arc<DecodedImage>) -> Self {
+        if is_opaque(image.pixels()) {
+            Self::Image(image)
+        } else {
+            Self::Made(premultiplied(image.pixels().to_vec()))
+        }
+    }
+}
+
+/// An image ready for upload: premultiplied RGBA f16 in linear Rec.2020.
+#[derive(Clone, Debug)]
 pub struct PreparedImage {
     width: u32,
     height: u32,
-    bytes: Vec<u8>,
+    pixels: Pixels,
     source_size: (u32, u32),
     source_peak: f32,
     display_headroom: f32,
     follows_headroom: bool,
+}
+
+impl PartialEq for PreparedImage {
+    /// Two prepared images are the same when the GPU gets the same from both, wherever their samples live.
+    fn eq(&self, other: &Self) -> bool {
+        (self.width, self.height, self.source_size, self.follows_headroom)
+            == (
+                other.width,
+                other.height,
+                other.source_size,
+                other.follows_headroom,
+            )
+            && self.source_peak.to_bits() == other.source_peak.to_bits()
+            && self.display_headroom.to_bits() == other.display_headroom.to_bits()
+            && self.bytes() == other.bytes()
+    }
 }
 
 impl PreparedImage {
@@ -85,10 +126,19 @@ impl PreparedImage {
         self.height
     }
 
-    /// Premultiplied RGBA f16, little-endian, row-major.
+    /// Premultiplied RGBA f16, row-major, in the machine's byte order, which is the GPU's.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        bytemuck::cast_slice(match &self.pixels {
+            Pixels::Image(image) => image.pixels(),
+            Pixels::Made(samples) => samples,
+        })
+    }
+
+    /// Whether the samples are read where the image holds them, without a copy made for the GPU.
+    #[must_use]
+    pub const fn borrows_the_image(&self) -> bool {
+        matches!(self.pixels, Pixels::Image(_))
     }
 
     /// The decoded image's size, before any reduction.
@@ -130,7 +180,7 @@ impl PreparedImage {
 ///
 /// Returns a [`RenderError`] when the limits hold no pixel or the reduction breaks the decoding contract.
 pub fn prepare(
-    image: &DecodedImage,
+    image: &Arc<DecodedImage>,
     display_headroom: f32,
     limits: Limits,
 ) -> Result<PreparedImage, RenderError> {
@@ -143,49 +193,55 @@ pub fn prepare(
     } else {
         Some(preview(image, fitted.0.max(fitted.1))?)
     };
-    let image = reduced.as_ref().unwrap_or(image);
+    let shown: &DecodedImage = reduced.as_ref().unwrap_or(image);
     let headroom = if display_headroom.is_finite() {
         display_headroom.max(1.0)
     } else {
         1.0
     };
     // The map takes the display headroom in stops. With it applied, the pixels already fit the display.
-    let applied = image.with_gain_map_applied(f64::from(headroom).log2());
-    let source_peak = if applied.is_some() {
+    let applied = shown.with_gain_map_applied(f64::from(headroom).log2());
+    let follows_headroom = applied.is_some();
+    let source_peak = if follows_headroom {
         headroom
     } else {
-        image.working().hdr_headroom.map_or(1.0, |peak| peak.max(1.0))
+        shown.working().hdr_headroom.map_or(1.0, |peak| peak.max(1.0))
     };
-    let pixels = applied.as_deref().unwrap_or_else(|| image.pixels());
+    let (width, height) = (shown.width(), shown.height());
+    let pixels = applied.map_or_else(
+        || Pixels::of_image(reduced.map_or_else(|| Arc::clone(image), Arc::new)),
+        |samples| Pixels::Made(premultiplied(samples)),
+    );
     Ok(PreparedImage {
-        width: image.width(),
-        height: image.height(),
-        bytes: premultiplied_bytes(pixels),
+        width,
+        height,
+        pixels,
         source_size,
         source_peak,
         display_headroom: headroom,
-        follows_headroom: applied.is_some(),
+        follows_headroom,
     })
 }
 
-/// Straight-alpha RGBA f16 as premultiplied little-endian bytes, so that filtering and mipmaps never lend a
-/// transparent pixel's colour to its neighbours.
-fn premultiplied_bytes(pixels: &[f16]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(pixels.len() * 2);
-    for rgba in pixels.chunks_exact(4) {
+/// Whether every pixel's alpha is exactly 1: the straight-alpha samples are then the premultiplied ones.
+fn is_opaque(pixels: &[f16]) -> bool {
+    pixels.chunks_exact(4).all(|rgba| rgba[3] == f16::ONE)
+}
+
+/// Straight-alpha RGBA f16 with alpha multiplied in, in place, so that filtering and mipmaps never lend a
+/// transparent pixel's colour to its neighbours. An alpha of 1 or more is 1; one that is not finite is 0.
+fn premultiplied(mut pixels: Vec<f16>) -> Vec<f16> {
+    for rgba in pixels.chunks_exact_mut(4) {
         let alpha = rgba[3].to_f32();
         if alpha >= 1.0 {
-            for sample in &rgba[..3] {
-                bytes.extend_from_slice(&sample.to_le_bytes());
-            }
-            bytes.extend_from_slice(&f16::ONE.to_le_bytes());
+            rgba[3] = f16::ONE;
         } else {
             let alpha = if alpha.is_finite() { alpha.max(0.0) } else { 0.0 };
-            for sample in &rgba[..3] {
-                bytes.extend_from_slice(&f16::from_f32(sample.to_f32() * alpha).to_le_bytes());
+            for sample in &mut rgba[..3] {
+                *sample = f16::from_f32(sample.to_f32() * alpha);
             }
-            bytes.extend_from_slice(&f16::from_f32(alpha).to_le_bytes());
+            rgba[3] = f16::from_f32(alpha);
         }
     }
-    bytes
+    pixels
 }
