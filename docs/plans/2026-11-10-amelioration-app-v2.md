@@ -597,6 +597,35 @@ Les tailles sont des estimations en jours d'agent.
 - **Travail.** Le profil `v2` enregistre le nombre de tests lancés et sautés, et si le corpus était présent. Un
   test qui dépend du corpus l'annonce quand il est sauté.
 - **Fait quand.** `local-gates-v2.json` porte ces trois valeurs. Un passage sans corpus se voit dans le rapport.
+- **État au 14 novembre 2026 : fait**, commit `b4e139b`, à une réserve près : le profil `v2` complet n'a pas été
+  relancé, donc aucun `local-gates-v2.json` ne porte encore ces valeurs. Le relevé est prouvé par ses tests et par
+  un passage réel de ses deux étapes nouvelles, sans celles qui ouvrent l'app.
+  - **Un trou trouvé en route.** La liste de paquets du profil avait dérivé de celle des alias `cargo v2-*` :
+    `media-transport`, `decode-worker` et `preview-cache` n'étaient ni lintés ni testés par le profil vert. Ils y
+    sont revenus, et le contrat d'automatisation compare maintenant les deux listes.
+  - **Tests comptés.** Le lanceur lit le résumé de Nextest : tests lancés, réussis, échoués, sautés. Une étape de
+    test qui réussit sans résumé échoue : un vert dont on ignore la couverture est ce que ce lot supprime.
+  - **Gate du corpus,** `python3 scripts/v2-gates.py corpus`, nouvelle étape du profil sur tous les OS :
+    - le critère 3 sur chaque photo, par le harnais de la phase 2 ;
+    - le chemin du worker contre le décodage en une étape, au bit près ;
+    - échec si une image manque le critère 3, diffère, ou n'a pas l'empreinte du manifeste ; sur macOS avec le
+      corpus entier, échec aussi sous 46 images au critère 3, le niveau de fin de phase 2.
+  - **Sans corpus,** le gate sort avec le code 77 et dit ce qu'il n'a pas vérifié. Le lanceur marque l'étape
+    « sautée », jamais « réussie », et le profil reste vert : l'absence se voit, elle ne bloque pas.
+  - **Dans le rapport,** `coverage` porte `testsRun`, `testsSkipped` et `corpus`, qui vaut `present`, `partial`
+    (des fichiers manquent), `absent` ou `not-run` (une étape antérieure a échoué). S'y ajoutent le nombre
+    d'images et les comptes du critère 3. La console finit par les mêmes faits, en deux lignes.
+  - **Passage réel des deux étapes,** par le lanceur : 310 tests lancés, 310 réussis, 1 sauté, sur les 11 paquets ;
+    corpus présent, 68 images, 46 au critère 3, 0 échec, 61 identiques par le chemin du worker. Sans la variable :
+    étape sautée, « photo corpus ABSENT ».
+  - **Tests.** Contrat d'automatisation : formes du résumé de Nextest (réussi, interrompu, coloré, instable, sans
+    résumé), sens de chaque code de sortie, relevé de couverture dans les cas présent, partiel, absent et
+    interrompu, et les mêmes chemins avec de vrais processus. Auto-test des gates : 12 cas du gate du corpus.
+  - Reste ouvert :
+    - Le premier profil vert complet produira le rapport réel ; il attend ton signal que la machine est au repos.
+      Lance-le avec `INFINITE_VIEWER_V2_CORPUS` défini, sinon il dira que les photos n'ont pas été vérifiées.
+    - Seul le profil `v2` compte ses tests. Les profils du V1 ne le font pas.
+    - Le gate du corpus demande `djxl` et `ffmpeg`, comme le harnais : quatre fichiers leur sont comparés.
 
 #### C3. Octets du V1 vérifiés dans `fast` — 1 j
 
