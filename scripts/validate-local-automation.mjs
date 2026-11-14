@@ -13,6 +13,7 @@ import {
   inspectStepEvidence,
   localGateEnvironment,
   nativeBinaryPath,
+  parseCargoTestSummary,
   parseNextestSummary,
   readCoverageReport,
   runStep,
@@ -577,6 +578,94 @@ assert(
   'a profile that counts nothing has no coverage',
 );
 assert(coverageLines(null).length === 0, 'and prints none');
+
+// Lot C3: the bytes of the frozen V1 are checked by every profile that runs the fast gates, never by the v2 one,
+// and the step says how many tests it ran and ignored: the test is ignored where no hashes were recorded.
+for (const profile of ['fast', 'quality', 'full']) {
+  const plan = createLocalGatePlan({
+    profile,
+    platform: 'darwin',
+    architecture: 'test-arch',
+    benchmarkMachine: 'local-darwin-test-machine',
+  });
+  const v1Bytes = plan.steps.find(({ id }) => id === 'v1-bytes');
+  assert(
+    v1Bytes?.command === 'cargo' &&
+      v1Bytes.args.join(' ') === 'test --locked -p infinite-viewer-media-worker --test v1_bytes' &&
+      v1Bytes.testSummary === 'cargo-test' &&
+      !v1Bytes.externalNetwork,
+    `${profile} must compare the V1's decoded bytes with the recorded hashes, offline, and count the tests`,
+  );
+}
+assert(
+  JSON.stringify(
+    parseCargoTestSummary(
+      'running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.44s\n',
+    ),
+  ) === JSON.stringify({ run: 2, planned: 2, passed: 2, failed: 0, skipped: 0, flaky: 0 }),
+  'a passing cargo test summary must give its counts',
+);
+const ignoredRun = parseCargoTestSummary(
+  'test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\u001B[1mtest result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured\u001B[0m',
+);
+assert(
+  ignoredRun.run === 6 && ignoredRun.failed === 2 && ignoredRun.skipped === 1,
+  'cargo test summaries add up over the test binaries, and an ignored test is a skipped one',
+);
+assert(
+  parseCargoTestSummary('error: could not compile') === null,
+  'an output without a result gives nothing',
+);
+const v1BytesStep = { testSummary: 'cargo-test' };
+const platformWithoutHashes = stepOutcome(
+  v1BytesStep,
+  0,
+  null,
+  'test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out',
+);
+const fastCoverage = summarizeCoverage([{ id: 'v1-bytes', ...platformWithoutHashes }]);
+assert(
+  fastCoverage.testsRun === 1 && fastCoverage.testsSkipped === 1 && fastCoverage.corpus === null,
+  'a platform without recorded hashes must show its ignored test in the coverage',
+);
+assert(
+  coverageLines(fastCoverage).length === 1 &&
+    coverageLines(fastCoverage)[0].includes('1 tests run, 1 skipped'),
+  'a profile without the corpus gate says nothing of the corpus',
+);
+assert(
+  stepOutcome(v1BytesStep, 0, null, 'Finished').status === 'fail',
+  'a V1 bytes step that says nothing of its tests must fail',
+);
+assert(
+  stepOutcome({ testSummary: 'unknown-runner' }, 0, null, 'test result: ok. 1 passed; 0 failed; 0 ignored;')
+    .status === 'fail',
+  'a step counted by a runner nobody parses must fail',
+);
+
+// Lot C3: the recorded file holds names and hashes only, three paths for each fixture of the repository.
+const recordedV1Bytes = (await readFile('crates/media-worker/tests/v1-bytes/macos-aarch64.txt', 'utf8'))
+  .trimEnd()
+  .split('\n');
+assert(
+  recordedV1Bytes.every((line) =>
+    /^[\w.-]+ (preview-4096|preview-512|full) ([0-9a-f]{64}|refused)$/.test(line),
+  ),
+  'the recorded V1 bytes must hold fixture names, paths and hashes only',
+);
+const fixtureNames = (await readdir('tests/fixtures'))
+  .filter((name) => name.endsWith('.b64'))
+  .map((name) => name.slice(0, -'.b64'.length))
+  .toSorted();
+assert(
+  JSON.stringify(recordedV1Bytes.map((line) => line.split(' ').slice(0, 2).join(' '))) ===
+    JSON.stringify(
+      fixtureNames.flatMap((name) =>
+        ['preview-4096', 'preview-512', 'full'].map((path) => `${name} ${path}`),
+      ),
+    ),
+  'every fixture of the repository must have its three recorded V1 hashes, and nothing else',
+);
 
 // Lot C2: the same, through real processes: a counted step's output is shown and its summary read, on either
 // stream, and a gate that exits with the skip code is skipped.

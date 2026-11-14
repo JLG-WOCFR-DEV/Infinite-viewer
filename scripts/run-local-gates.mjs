@@ -55,6 +55,14 @@ const fastSteps = Object.freeze([
   npmStep('lint', 'Frontend lint', 'lint'),
   npmStep('typecheck', 'TypeScript typecheck', 'typecheck'),
   npmStep('unit', 'Workspace unit tests', 'test'),
+  // Lot C3: the frozen V1 shares its codecs with the v2. This decodes every fixture of the repository through
+  // the V1 and compares what comes out with the recorded hashes; the test is ignored on a platform without any.
+  cargoStep(
+    'v1-bytes',
+    'V1 decoded bytes on the repository fixtures',
+    ['test', '--locked', '-p', 'infinite-viewer-media-worker', '--test', 'v1_bytes'],
+    { testSummary: 'cargo-test' },
+  ),
 ]);
 
 const qualitySteps = Object.freeze([
@@ -351,6 +359,26 @@ export function parseNextestSummary(output) {
 }
 
 /**
+ * What a `cargo test` run covered, from the `test result:` line of each test binary:
+ * `test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out`. An ignored test is a skipped one.
+ * Returns null when the output holds no such line.
+ */
+export function parseCargoTestSummary(output) {
+  // oxlint-disable-next-line no-control-regex
+  const plain = output.replaceAll(/\u001B\[[0-9;]*m/g, '');
+  const results = [...plain.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;/gm)];
+  if (results.length === 0) return null;
+  const total = (index) => results.reduce((sum, result) => sum + Number(result[index]), 0);
+  const [passed, failed, skipped] = [total(1), total(2), total(3)];
+  return { run: passed + failed, planned: passed + failed, passed, failed, skipped, flaky: 0 };
+}
+
+const TEST_SUMMARY_PARSERS = Object.freeze({
+  nextest: parseNextestSummary,
+  'cargo-test': parseCargoTestSummary,
+});
+
+/**
  * What a step's exit says. A step that may skip itself (`selfSkip`) is skipped, not passed, when it exits with its
  * agreed code. A test step (`testSummary`) that passes without saying what it ran fails: a green run whose coverage is
  * unknown is what lot C2 removes.
@@ -359,7 +387,7 @@ export function stepOutcome(step, exitCode, signal, output = '') {
   if (step.selfSkip && exitCode === step.selfSkip.exitCode) {
     return { status: 'skip', reason: step.selfSkip.reason, selfSkipped: true, exitCode, signal };
   }
-  const tests = step.testSummary === 'nextest' ? parseNextestSummary(output) : null;
+  const tests = step.testSummary ? (TEST_SUMMARY_PARSERS[step.testSummary]?.(output) ?? null) : null;
   const counted = tests ? { tests } : {};
   if (exitCode !== 0) return { status: 'fail', exitCode, signal, ...counted };
   if (step.testSummary && !tests) {
@@ -376,7 +404,7 @@ export function stepOutcome(step, exitCode, signal, output = '') {
 /**
  * What the whole run covered, for the report: the tests every counting step ran and skipped, and whether the photo
  * corpus was there. `corpus` is `present`, `partial` (some of its files are missing), `absent`, or `not-run` when the
- * corpus gate did not get its turn. Null for a profile that counts nothing.
+ * corpus gate did not get its turn; null for a profile without that gate. Null for a profile that counts nothing.
  */
 export function summarizeCoverage(results) {
   const counted = results.filter(({ tests }) => tests);
@@ -390,7 +418,8 @@ export function summarizeCoverage(results) {
     testsPassed: total('passed'),
     testsFailed: total('failed'),
     testsSkipped: total('skipped'),
-    corpus: corpus.corpus ?? (corpusStep?.selfSkipped ? 'absent' : 'not-run'),
+    // Null for a profile without the corpus gate: it has no photos to check.
+    corpus: corpusStep ? (corpus.corpus ?? (corpusStep.selfSkipped ? 'absent' : 'not-run')) : null,
     corpusImages: corpus.images ?? null,
     corpusImagesMissing: corpus.missing ?? null,
     criterion3: corpus.criterion3 ?? null,
@@ -412,7 +441,7 @@ export function coverageLines(coverage) {
       'Coverage: photo corpus ABSENT: criterion 3 and the worker path on photos were NOT checked (INFINITE_VIEWER_V2_CORPUS).',
     'not-run': 'Coverage: the corpus gate did not run: criterion 3 on photos was NOT checked.',
   }[coverage.corpus];
-  return [tests, corpus];
+  return corpus ? [tests, corpus] : [tests];
 }
 
 export function v2Steps(platform, benchmarkEnvironment) {
