@@ -293,10 +293,47 @@ Les tailles sont des estimations en jours d'agent.
     pas. La machine était chargée.
 
   - **Non fait.**
-    - **Décodage d'avance de la photo suivante.** Il dépend du budget mémoire de B1, qui n'existe pas, et le
-      service d'images ne garde que la dernière demande. `viewer-session` sait déjà quelles photos précharger.
+    - **Décodage d'avance de la photo suivante.** Fait le 14 novembre 2026, voir « Préchargement » ci-dessous.
     - **« Ouvrir avec » du Finder.** Il faut un bundle qui déclare ses types de documents : c'est du packaging
       (phase 7). Le binaire de développement n'en a pas.
+  - **Préchargement, fait le 14 novembre 2026**, commit `155c14b`.
+    - **Ce qui est gardé.** À côté de la photo affichée, le service d'images garde deux images décodées au plus,
+      dans 512 Mio : la photo que la session montrera ensuite, décodée pendant qu'on regarde l'actuelle, et celles
+      qu'on vient de quitter. La direction suit le dernier déplacement, comme le prévoit `viewer-session`.
+    - **Une photo gardée est rendue sans le worker,** si le fichier n'a pas changé depuis. Une demande pour une
+      photo dont le décodage d'avance tourne encore l'attend, au lieu de décoder deux fois le fichier.
+    - **Rien n'est décodé d'avance** à côté d'une photo trop grande pour que ses voisines tiennent (plus de 64 MP).
+      Le budget du worker (B1) borne ce qui se décode en même temps.
+    - **Le décodage d'avance part quand la photo courante est à l'écran.** Lancé dès la fin du décodage, il
+      concurrençait son envoi au GPU.
+    - **Mesure,** dossier de 9 JPEG générés de 24 MP, sans cache d'aperçus, avec et sans préchargement en
+      alternance, six lancements chacun, machine chargée (charge de 35 à 59) :
+
+      | Mesure                                | Sans     | Avec     |
+      | ------------------------------------- | -------- | -------- |
+      | Passage à la photo suivante, médiane  | 341 ms   | 116 ms   |
+      | Passage à la photo suivante, pire cas | 587 ms   | 160 ms   |
+      | Première ouverture, médiane           | 372 ms   | 378 ms   |
+      | Pic de mémoire de l'app               | 1,36 Gio | 1,55 Gio |
+
+      Rapport du gate, deux lancements chacun, pris à `155c14b` sur la même machine chargée :
+      `artifacts/v2/local-gates/browse-time-macos.json` (p50 117 ms contre 624 ms, p95 154 ms contre 1 234 ms).
+      Commande : `python3 scripts/v2-gates.py measure-browse`, publiée, sans budget.
+
+    - **Tests.** 8 avec le vrai worker : voisine rendue sans décodage, photo quittée gardée, fichier modifié
+      redécodé, demande qui attend le décodage d'avance, décodage d'avance abandonné ou en échec, budget et nombre
+      de voisines, et les mêmes parcours depuis l'interface. 1 pour la photo à précharger selon la direction.
+    - Reste ouvert :
+      - **Mémoire de l'app (D20).** 1,36 Gio de pic en feuilletant des photos de 24 MP sans préchargement, pour une
+        image de 0,19 Gio : c'est la première mesure avec une photo affichée, et elle demande un lot à elle. Le
+        préchargement y ajoute 0,19 Gio.
+      - **Pas d'annulation.** Un décodage d'avance devenu inutile va au bout. Pour un format lourd que le budget
+        du worker fait passer seul (JPEG XL ou JPEG 2000 de 100 MP), la demande suivante attend derrière lui.
+        L'annuler demande une commande de plus dans le protocole du worker.
+      - **Worker tué par la photo d'avance.** Si elle fait mourir le worker pendant qu'une autre photo se décode,
+        cette autre photo échoue aussi, sans nouvel essai.
+      - Une seule photo d'avance ; la fenêtre de `viewer-session` en prévoit jusqu'à quatre.
+      - Les 512 Mio sont une valeur de départ, pas une décision mesurée.
   - Reste ouvert :
     - Un dépôt de plusieurs fichiers n'ouvre que le premier.
     - Le panneau d'ouverture ne filtre pas les types de fichiers.
@@ -376,7 +413,7 @@ Les tailles sont des estimations en jours d'agent.
     - Les formats de l'`image` crate jamais mesurés (BMP, GIF, TGA…) prennent le facteur du TIFF flottant, le
       plus élevé de la famille.
     - Le pic d'un seul décodage n'a pas changé : c'est le lot B2.
-    - Le décodage d'avance de l'app (lot A5) peut maintenant s'appuyer sur ce budget ; il n'est pas fait.
+    - Le décodage d'avance de l'app (lot A5) s'appuie sur ce budget depuis le 14 novembre 2026.
 
 #### B2. Réduire le pic par format — 3 j
 
