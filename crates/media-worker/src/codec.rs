@@ -783,6 +783,37 @@ fn inspect_dimensions(
     Ok((width, height, orientation))
 }
 
+/// Refuses a full-resolution request (`preview_edge` is `None`) that a codec scaling to an edge cannot meet.
+///
+/// The RAW preview and SVG codecs scale their source to the edge they are given, enlarging it when it is
+/// smaller, and a full-resolution request reaches them as the largest edge, 65 535. The result is kept only
+/// when it has the source's own size, so only a source whose long edge is already that edge can pass: any
+/// other was enlarged to it first, 17 GB of pixels for a square one, and then refused. This gives that
+/// refusal before the work. `source_size` reads the source's size from its header.
+fn ensure_full_resolution_of_scaled_source(
+    preview_edge: Option<u16>,
+    source_size: impl FnOnce() -> Result<(u32, u32), CodecError>,
+) -> Result<(), CodecError> {
+    if preview_edge.is_some() {
+        return Ok(());
+    }
+    let (width, height) = source_size()?;
+    if width.max(height) == u32::from(u16::MAX) {
+        Ok(())
+    } else {
+        Err(CodecError::FullResolutionUnavailable)
+    }
+}
+
+fn svg_source_size(bytes: &[u8], format: DetectedFormat) -> Result<(u32, u32), CodecError> {
+    let metadata = if format == DetectedFormat::Svgz {
+        atlas_svg_codec::inspect_svgz(bytes, MAX_SOURCE_PIXELS)?
+    } else {
+        atlas_svg_codec::inspect_svg(bytes, MAX_SOURCE_PIXELS)?
+    };
+    Ok((metadata.width, metadata.height))
+}
+
 fn decode_image(
     reader: SourceReader,
     format: DetectedFormat,
@@ -804,6 +835,11 @@ fn decode_image(
 
     if let DetectedFormat::Raw(raw_format) = format {
         let bytes = read_raw_source_bytes(reader)?;
+        ensure_full_resolution_of_scaled_source(preview_edge, || {
+            let metadata =
+                atlas_raw_preview_codec::inspect_raw_preview(&bytes, raw_format, MAX_SOURCE_PIXELS)?;
+            Ok((metadata.width, metadata.height))
+        })?;
         let decoded =
             atlas_raw_preview_codec::decode_raw_preview(&bytes, raw_format, max_edge, MAX_SOURCE_PIXELS)?;
         let orientation =
@@ -850,6 +886,7 @@ fn decode_image(
 
     if matches!(format, DetectedFormat::Svg | DetectedFormat::Svgz) {
         let bytes = read_source_bytes(reader)?;
+        ensure_full_resolution_of_scaled_source(preview_edge, || svg_source_size(&bytes, format))?;
         let decoded = if format == DetectedFormat::Svgz {
             atlas_svg_codec::render_svgz_preview(&bytes, max_edge, MAX_SOURCE_PIXELS)?
         } else {
@@ -2270,6 +2307,67 @@ mod tests {
             (128, 96)
         );
         assert!(j2k_preview.rgba.chunks_exact(4).all(|pixel| pixel[3] == u8::MAX));
+        Ok(())
+    }
+
+    /// Regression: a full-resolution request for a RAW file or an SVG enlarged its preview to 65 535 pixels
+    /// on its long edge, 17 GB for the 32 × 32 preview of this DNG, before it answered that no full resolution
+    /// exists. The answer is the same, and now comes before the work: this test did not end before the fix.
+    #[test]
+    fn a_raw_file_or_an_svg_has_no_full_resolution_and_says_so_at_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let decode = base64::engine::general_purpose::STANDARD;
+        let sources = [
+            (
+                "camera.dng",
+                decode.decode(DNG_FIXTURE_BASE64.split_whitespace().collect::<String>())?,
+            ),
+            (
+                "compressed.svgz",
+                decode.decode(SVGZ_FIXTURE_BASE64.split_whitespace().collect::<String>())?,
+            ),
+            (
+                "plain.svg",
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#.to_vec(),
+            ),
+        ];
+        for (name, bytes) in sources {
+            let path = directory.path().join(name);
+            std::fs::write(&path, bytes)?;
+            let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+            let started = std::time::Instant::now();
+            assert!(
+                matches!(
+                    super::decode_image_with_cancel(&source, &AtomicBool::new(false)),
+                    Err(CodecError::FullResolutionUnavailable)
+                ),
+                "{name}"
+            );
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{name}: the refusal took {:?}",
+                started.elapsed()
+            );
+            // The preview is untouched: it still decodes, at the edge asked for.
+            assert!(decode_preview(&source, 64).is_ok(), "{name}");
+        }
+        // The one source a scaling codec can serve in full: its long edge is the largest edge there is.
+        let full =
+            |width, height| super::ensure_full_resolution_of_scaled_source(None, || Ok((width, height)));
+        assert!(full(65_535, 8).is_ok());
+        assert!(full(8, 65_535).is_ok());
+        for (width, height) in [(32, 32), (65_534, 8), (6_000, 4_000), (65_536, 8)] {
+            assert!(
+                matches!(full(width, height), Err(CodecError::FullResolutionUnavailable)),
+                "{width} × {height}"
+            );
+        }
+        // A preview request never reads the size: the codec scales to the edge asked for.
+        let preview = super::ensure_full_resolution_of_scaled_source(Some(512), || {
+            Err(CodecError::InvalidDecodedBuffer)
+        });
+        assert!(preview.is_ok());
         Ok(())
     }
 
