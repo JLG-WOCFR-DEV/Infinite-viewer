@@ -85,11 +85,14 @@ ADR 0035 is the reference.
 - Every bug fix needs a regression test at the lowest useful layer.
 - V1: browser E2E is required before a handoff or push; native Tauri E2E is required locally on each affected OS for
   window, WebView, IPC or platform behavior.
-- v2: `npm run quality:v2` (profile `v2`) is required before a handoff or push. It runs the headless GPUI tests and
-  AX snapshot, then drives the app (layer autotest with per-platform checks, startup and memory benchmark, plus the
-  `NSAccessibility` snapshot on macOS), which needs an unlocked session and an otherwise idle machine. Before a
-  session on another OS, `scripts/v2-cross-clippy.sh linux|windows` type-checks its `cfg` code from macOS. For
-  window, layer, input or platform changes, also run the relevant manual checks locally on each affected OS.
+- v2: `npm run quality:v2` (profile `v2`) is required before a handoff or push. It runs the headless GPUI tests and AX
+  snapshot, then drives the app (layer autotest with per-platform checks, startup and memory benchmark, plus the
+  `NSAccessibility` snapshot on macOS), which needs an unlocked session and an otherwise idle machine. Its report says
+  what it covered: tests run and skipped, and whether the photo corpus was there. Set `INFINITE_VIEWER_V2_CORPUS` to
+  the corpus folder: a run without it did not check decoding on photos, and is not evidence for a change of the
+  decoders or of colour conversion. Before a session on another OS, `scripts/v2-cross-clippy.sh linux|windows`
+  type-checks its `cfg` code from macOS. For window, layer, input or platform changes, also run the relevant manual
+  checks locally on each affected OS.
 - Stable `data-testid` attributes are public test contracts. Do not bind E2E tests to generated StyleX classes.
 - Flaky tests stay red. A retry may collect evidence but cannot convert nondeterminism into a pass.
 - Viewport, cache, scheduler and rendering changes require optimized benchmark JSON with p50, p95, p99, maximum, sample count, duration, git SHA and machine identity.

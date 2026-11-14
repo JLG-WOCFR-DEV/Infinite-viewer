@@ -4,13 +4,21 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import {
+  CORPUS_SKIPPED_EXIT_CODE,
   LOCAL_GATE_PROFILES,
   clearStepOutputs,
+  corpusCoveragePath,
+  coverageLines,
   createLocalGatePlan,
   inspectStepEvidence,
   localGateEnvironment,
   nativeBinaryPath,
+  parseNextestSummary,
+  readCoverageReport,
+  runStep,
   sourceEvidenceEligible,
+  stepOutcome,
+  summarizeCoverage,
   summaryProducerWasAttempted,
 } from './run-local-gates.mjs';
 
@@ -310,6 +318,28 @@ for (const platform of ['darwin', 'linux', 'win32']) {
   assertNoRemoteAutomation(auditedPlan);
 }
 
+// Lot C2: the v2 profile and the `cargo v2-*` aliases name the same packages, and the corpus gate and the runner
+// agree on the exit code of a skipped gate.
+const packagesOf = (args) => args.filter((_, index) => args[index - 1] === '-p');
+const cargoConfig = await readFile('.cargo/config.toml', 'utf8');
+const aliasPackages = (alias) =>
+  packagesOf(cargoConfig.match(new RegExp(`^${alias} = "(.*)"$`, 'm'))?.[1].split(' ') ?? []);
+const v2AliasPackages = aliasPackages('v2-test');
+assert(v2AliasPackages.length >= 11, 'the cargo v2-test alias must name the v2 packages');
+for (const alias of ['v2-check', 'v2-clippy']) {
+  assert(
+    JSON.stringify(aliasPackages(alias)) === JSON.stringify(v2AliasPackages),
+    `the cargo ${alias} alias must name the packages of v2-test`,
+  );
+}
+const corpusGateSkippedCode = Number(
+  (await readFile('scripts/v2-gates.py', 'utf8')).match(/^SKIPPED = (\d+)$/m)?.[1],
+);
+assert(
+  corpusGateSkippedCode === CORPUS_SKIPPED_EXIT_CODE,
+  'the corpus gate and the gate runner must agree on the exit code of a skipped gate',
+);
+
 for (const platform of ['darwin', 'linux', 'win32']) {
   const v2Plan = createLocalGatePlan({
     profile: 'v2',
@@ -376,6 +406,277 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     step('v2-build-release').args?.includes('infinite-viewer-decode-worker'),
     `the product build must include the decode worker the benchmark weighs (${platform})`,
   );
+  // Lot C2: the profile says what it covered.
+  for (const id of ['v2-rust-format', 'v2-clippy', 'v2-nextest']) {
+    assert(
+      JSON.stringify(packagesOf(step(id).args)) === JSON.stringify(v2AliasPackages),
+      `${id} must cover the packages of the cargo v2-test alias, in its order (${platform})`,
+    );
+  }
+  assert(
+    step('v2-nextest').testSummary === 'nextest',
+    `the test step must report how many tests it ran and skipped (${platform})`,
+  );
+  const corpus = step('v2-corpus');
+  assert(
+    corpus && ids.indexOf('v2-corpus') === ids.indexOf('v2-nextest') + 1,
+    `the corpus gate runs on every platform, right after the tests (${platform})`,
+  );
+  assert(
+    corpus.selfSkip?.exitCode === corpusGateSkippedCode && corpus.selfSkip.reason.includes('absent'),
+    `a run without the corpus must be skipped with the code the gate exits with, and say why (${platform})`,
+  );
+  assert(
+    corpus.coverageReport === corpusCoveragePath(platform) &&
+      corpus.cleanPaths?.includes(corpus.coverageReport) &&
+      corpus.coverageReport === `artifacts/v2/local-gates/corpus-gate-${platform}.json`,
+    `the corpus gate's report must be removed before the gate and read after it (${platform})`,
+  );
+  assert(
+    v2Plan.steps.every(
+      ({ id, selfSkip, testSummary }) =>
+        (!selfSkip || id === 'v2-corpus') && (!testSummary || id === 'v2-nextest'),
+    ),
+    `only the corpus gate may skip itself, and only the test step is counted (${platform})`,
+  );
+}
+
+// Lot C2: what Nextest's summary says, in each shape it takes.
+assert(
+  JSON.stringify(
+    parseNextestSummary(
+      '    Starting 70 tests across 9 binaries (1 test skipped)\n     Summary [   3.284s] 70 tests run: 70 passed, 1 skipped\n',
+    ),
+  ) === JSON.stringify({ run: 70, planned: 70, passed: 70, failed: 0, skipped: 1, flaky: 0 }),
+  'a passing Nextest summary must give its counts',
+);
+assert(
+  JSON.stringify(parseNextestSummary('     Summary [   0.5s] 1 test run: 1 passed, 0 skipped')) ===
+    JSON.stringify({ run: 1, planned: 1, passed: 1, failed: 0, skipped: 0, flaky: 0 }),
+  'a single test is counted',
+);
+assert(
+  JSON.stringify(
+    parseNextestSummary(
+      '\u001B[1m     Summary\u001B[0m [  12.0s] 65/70 tests run: 60 passed (1 flaky, 2 slow), 4 failed, 1 timed out, 3 skipped',
+    ),
+  ) === JSON.stringify({ run: 65, planned: 70, passed: 60, failed: 5, skipped: 3, flaky: 1 }),
+  'a cancelled, coloured summary with failures, a timeout and a flaky test must give its counts',
+);
+assert(
+  parseNextestSummary(
+    '     Summary [ 1s] 3 tests run: 3 passed\n     Summary [ 2s] 9 tests run: 9 passed, 2 skipped',
+  ).run === 9,
+  "the last summary of the output is the run's",
+);
+assert(parseNextestSummary('error: no tests to run') === null, 'an output without a summary gives nothing');
+assert(parseNextestSummary('') === null, 'an empty output gives nothing');
+
+// Lot C2: what an exit code means for each kind of step.
+const countedStep = { testSummary: 'nextest' };
+const skippingStep = { selfSkip: { exitCode: CORPUS_SKIPPED_EXIT_CODE, reason: 'the corpus is absent' } };
+const summaryText = '     Summary [ 1s] 310 tests run: 310 passed, 1 skipped';
+assert(
+  stepOutcome({}, 0, null).status === 'pass' && stepOutcome({}, 1, null).status === 'fail',
+  'plain steps pass on 0',
+);
+assert(
+  stepOutcome({}, CORPUS_SKIPPED_EXIT_CODE, null).status === 'fail',
+  'the skip code is a failure for a step that may not skip itself',
+);
+const selfSkipped = stepOutcome(skippingStep, CORPUS_SKIPPED_EXIT_CODE, null);
+assert(
+  selfSkipped.status === 'skip' &&
+    selfSkipped.selfSkipped === true &&
+    selfSkipped.reason === 'the corpus is absent',
+  'a step that skips itself is skipped, never passed, and says why',
+);
+assert(
+  stepOutcome(skippingStep, 0, null).status === 'pass' &&
+    stepOutcome(skippingStep, 1, null).status === 'fail',
+  'a step that may skip itself still passes on 0 and fails on anything else',
+);
+const counted = stepOutcome(countedStep, 0, null, summaryText);
+assert(
+  counted.status === 'pass' && counted.tests.run === 310 && counted.tests.skipped === 1,
+  'a passing test step carries its counts',
+);
+const silent = stepOutcome(countedStep, 0, null, 'Finished');
+assert(
+  silent.status === 'fail' && silent.error.includes('no summary'),
+  'a test step that passes without saying what it ran must fail',
+);
+const failing = stepOutcome(
+  countedStep,
+  100,
+  null,
+  '     Summary [ 1s] 310 tests run: 308 passed, 2 failed, 1 skipped',
+);
+assert(
+  failing.status === 'fail' && failing.tests.failed === 2,
+  'a failing test step still carries its counts',
+);
+
+// Lot C2: the three values the report carries, and the lines that say them.
+const testsResult = { id: 'v2-nextest', status: 'pass', tests: counted.tests };
+const corpusPresent = {
+  id: 'v2-corpus',
+  status: 'pass',
+  coverage: {
+    corpus: 'present',
+    images: 68,
+    missing: 0,
+    criterion3: { pass: 46, fail: 0 },
+    workerPath: { same: 61, refusedByBoth: 11, different: 0 },
+  },
+};
+const covered = summarizeCoverage([testsResult, corpusPresent]);
+assert(
+  covered.testsRun === 310 &&
+    covered.testsSkipped === 1 &&
+    covered.corpus === 'present' &&
+    covered.criterion3.pass === 46,
+  'the coverage must carry the tests run, the tests skipped and the corpus',
+);
+assert(
+  coverageLines(covered).join('\n').includes('310 tests run, 1 skipped') &&
+    coverageLines(covered).join('\n').includes('corpus present, 68 images: 46 meet criterion 3, 0 fail'),
+  'the console must say what a covered run covered',
+);
+const withoutCorpus = summarizeCoverage([testsResult, { id: 'v2-corpus', ...selfSkipped }]);
+assert(
+  withoutCorpus.corpus === 'absent' && withoutCorpus.criterion3 === null,
+  'a run without the corpus must say so',
+);
+assert(
+  coverageLines(withoutCorpus).some((line) => line.includes('ABSENT') && line.includes('NOT checked')),
+  'the console must say that a run without the corpus did not check the photos',
+);
+const partial = summarizeCoverage([
+  testsResult,
+  { ...corpusPresent, coverage: { ...corpusPresent.coverage, corpus: 'partial', missing: 30 } },
+]);
+assert(
+  partial.corpus === 'partial' &&
+    coverageLines(partial).some((line) => line.includes('PARTIAL, 30 files missing')),
+  'a corpus that lacks files must be named partial',
+);
+const cutShort = summarizeCoverage([
+  { id: 'v2-clippy', status: 'fail' },
+  { id: 'v2-nextest', status: 'skip', reason: 'a previous gate failed' },
+  { id: 'v2-corpus', status: 'skip', reason: 'a previous gate failed' },
+]);
+assert(
+  cutShort.testsRun === null &&
+    cutShort.corpus === 'not-run' &&
+    coverageLines(cutShort).every((line) => /unknown|NOT checked/.test(line)),
+  'a run cut short must not read as covered',
+);
+assert(
+  summarizeCoverage([{ id: 'format', status: 'pass' }]) === null,
+  'a profile that counts nothing has no coverage',
+);
+assert(coverageLines(null).length === 0, 'and prints none');
+
+// Lot C2: the same, through real processes: a counted step's output is shown and its summary read, on either
+// stream, and a gate that exits with the skip code is skipped.
+const realPlan = createLocalGatePlan({
+  profile: 'v2',
+  platform: 'darwin',
+  architecture: 'test-arch',
+  benchmarkMachine: 'local-darwin-test-machine',
+});
+const quiet = { stdout: null, stderr: null };
+const printing = (statement) => ({ id: 'probe', label: 'probe', command: 'node', args: ['-e', statement] });
+const ranOnStderr = await runStep(
+  {
+    ...printing("console.error('     Summary [ 1s] 12 tests run: 12 passed, 3 skipped')"),
+    testSummary: 'nextest',
+  },
+  realPlan,
+  'unknown',
+  quiet,
+);
+assert(
+  ranOnStderr.status === 'pass' && ranOnStderr.tests.run === 12 && ranOnStderr.tests.skipped === 3,
+  'the summary of a real counted step must be read from its error stream',
+);
+const ranOnStdout = await runStep(
+  {
+    ...printing(
+      "console.log('x'.repeat(40000)); console.log('     Summary [ 1s] 7 tests run: 5 passed, 2 failed, 0 skipped'); process.exit(100)",
+    ),
+    testSummary: 'nextest',
+  },
+  realPlan,
+  'unknown',
+  quiet,
+);
+assert(
+  ranOnStdout.status === 'fail' && ranOnStdout.exitCode === 100 && ranOnStdout.tests.failed === 2,
+  'the summary must be read after a long output, and a failing run keeps its counts',
+);
+const ranSilent = await runStep(
+  { ...printing("console.log('done')"), testSummary: 'nextest' },
+  realPlan,
+  'unknown',
+  quiet,
+);
+assert(ranSilent.status === 'fail', 'a real counted step that prints no summary must fail');
+const ranSkipped = await runStep(
+  { ...printing(`process.exit(${CORPUS_SKIPPED_EXIT_CODE})`), selfSkip: skippingStep.selfSkip },
+  realPlan,
+  'unknown',
+  quiet,
+);
+assert(
+  ranSkipped.status === 'skip' && ranSkipped.selfSkipped,
+  'a real gate that exits with the skip code is skipped',
+);
+const ranPlain = await runStep(
+  printing(`process.exit(${CORPUS_SKIPPED_EXIT_CODE})`),
+  realPlan,
+  'unknown',
+  quiet,
+);
+assert(ranPlain.status === 'fail', 'and the same code from any other step is a failure');
+
+// Lot C2: the runner keeps the counts of the corpus gate's report, and nothing else of it.
+const coverageRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-coverage-'));
+try {
+  const reportPath = corpusCoveragePath('darwin');
+  await mkdir(join(coverageRoot, 'artifacts/v2/local-gates'), { recursive: true });
+  assert(
+    (await readCoverageReport(reportPath, coverageRoot)) === null,
+    'a gate that wrote no report covered nothing',
+  );
+  await writeFile(
+    join(coverageRoot, reportPath),
+    JSON.stringify({
+      corpus: 'present',
+      images: 68,
+      missing: 0,
+      criterion3: { pass: 46, fail: 0 },
+      workerPath: { same: 61, refusedByBoth: 11, different: 0 },
+      machine: { alias: 'local-darwin-test-machine' },
+      checks: [{ check: 'images that fail criterion 3', ok: true }],
+    }),
+  );
+  const read = await readCoverageReport(reportPath, coverageRoot);
+  assert(
+    JSON.stringify(Object.keys(read)) ===
+      JSON.stringify(['corpus', 'images', 'missing', 'criterion3', 'workerPath']) &&
+      read.corpus === 'present' &&
+      read.criterion3.pass === 46,
+    'the counts of the corpus gate must reach the run report, and only they',
+  );
+  await writeFile(join(coverageRoot, reportPath), '{ not json');
+  assert(
+    (await readCoverageReport(reportPath, coverageRoot)) === null,
+    'an unreadable report covers nothing',
+  );
+} finally {
+  await rm(coverageRoot, { recursive: true, force: true });
 }
 
 const performancePlan = createLocalGatePlan({

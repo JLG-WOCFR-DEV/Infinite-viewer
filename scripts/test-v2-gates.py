@@ -282,4 +282,51 @@ assert gates.parse_smaps_rollup(rollup) == {"rss": 99.0, "pss": 78.25, "private"
 assert gates.parse_smaps_rollup("") == {}
 assert gates.host_platform() in {"macos", "windows", "wayland", "x11"}
 
-print("v2 gates self-test: autotest checks per platform, AX snapshot lines and diff, budgets, samples and percentiles passed")
+# Lot C2: the corpus gate. A whole corpus on macOS must keep the 46 images of phase 2; a partial one is named so,
+# and cannot be held to that floor; nothing that fails criterion 3 or differs on the worker's path passes.
+CORPUS = {
+    "corpus": {"summary": {"images": 68, "missing": 0, "hashMismatches": 0, "v2Decoded": 61}},
+    "criterion3": {"counts": {"pass": 46, "fail": 0, "see-tolerance": 3, "not-measurable": 1}},
+}
+WORKER_PATH = {"same": 61, "refusedByBoth": 11, "different": 0}
+
+
+def corpus_failures(report=CORPUS, worker_path=WORKER_PATH, platform_name="macos"):
+    checks, state = gates.evaluate_corpus(report, worker_path, platform_name)
+    return state, [item["check"] for item in checks if not item["ok"]]
+
+
+def corpus_with(summary=None, counts=None):
+    report = copy.deepcopy(CORPUS)
+    report["corpus"]["summary"] |= summary or {}
+    report["criterion3"]["counts"] |= counts or {}
+    return report
+
+
+assert corpus_failures() == ("present", [])
+assert corpus_failures(corpus_with(counts={"pass": 45})) == ("present", ["images that meet criterion 3"])
+assert corpus_failures(corpus_with(counts={"pass": 45, "fail": 1})) == (
+    "present", ["images that fail criterion 3", "images that meet criterion 3"])
+assert corpus_failures(corpus_with(summary={"hashMismatches": 2})) == (
+    "present", ["corpus files that are not the manifest's"])
+assert corpus_failures(worker_path=WORKER_PATH | {"different": 1}) == (
+    "present", ["images the worker's path decodes differently"])
+# Counts that could not be read are not a pass.
+assert corpus_failures(worker_path=gates.parse_worker_path("no summary")) == (
+    "present", ["images the worker's path decodes differently", "images the worker's path decodes the same"])
+# A partial corpus is named, and held to what it has: no failure, no difference, something measured.
+assert corpus_failures(corpus_with(summary={"missing": 30}, counts={"pass": 20})) == ("partial", [])
+assert corpus_failures(corpus_with(summary={"missing": 68}, counts={"pass": 0})) == ("partial", ["images measured"])
+# Elsewhere than macOS HEIC is not decoded yet: the floor is not applied, the other checks are.
+assert corpus_failures(corpus_with(counts={"pass": 30}), platform_name="windows") == ("present", [])
+assert corpus_failures(corpus_with(counts={"pass": 30, "fail": 2}), platform_name="x11")[1] == [
+    "images that fail criterion 3"]
+# A report without a corpus section, as a run without the corpus writes it, passes nothing.
+assert corpus_failures({"corpus": {"status": "skipped"}})[1] != []
+assert gates.parse_worker_path("a.heic: the pixels differ\n61 the same, 11 refused by both, 1 different\n") == {
+    "same": 61, "refusedByBoth": 11, "different": 1}
+assert gates.SKIPPED == 77 and gates.CRITERION3_PASS_MIN == 46
+assert len(gates.CORPUS_CHECKS) == 2
+
+print("v2 gates self-test: autotest checks per platform, AX snapshot lines and diff, budgets, samples, percentiles "
+      "and the corpus gate passed")

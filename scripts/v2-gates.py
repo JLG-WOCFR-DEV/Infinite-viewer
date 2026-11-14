@@ -7,6 +7,7 @@
     python3 scripts/v2-gates.py ax-focus [--update]      # same build, macOS only: what VoiceOver announces on ⌘F, Tab
     python3 scripts/v2-gates.py measure        # needs a product release build (no features)
     python3 scripts/v2-gates.py measure-open   # opening time of a generated 24 MP JPEG; published, not gated
+    python3 scripts/v2-gates.py corpus         # criterion 3 and the worker's path on the photo corpus (lot C2)
 
 Every run uses a fresh data directory and no catalogue, so the window is the same on every machine. Reports go to
 `artifacts/v2/local-gates/`, named after the platform (`autotest-gate-wayland.json`), and never record a local path,
@@ -17,6 +18,10 @@ its checks fails, and prints why.
 The checks depend on the platform the layer runs on (`host_platform`): macOS and Windows have a scripted driver,
 Wayland has none (no client API resizes, hit-tests or posts input for another surface), and X11 has no layer at all.
 What a platform cannot measure is published or left to the manual checks (W1-W6, L1-L7), never passed by default.
+
+`corpus` needs the photo corpus of `tests/v2-corpus/manifest.json`, which is not in the repository: its folder is
+named by `INFINITE_VIEWER_V2_CORPUS`. Without it the gate says so, writes a report that says so, and exits 77: a run
+without the corpus is a run that did not check the photos, and must read as one.
 """
 
 from __future__ import annotations
@@ -66,6 +71,20 @@ CONFORMANCE = ROOT / "target" / "release" / f"v2-decode-conformance{EXE_SUFFIX}"
 # fit is below 100 % and the photo can be moved at 100 %.
 AUTOTEST_IMAGE_SIZE = (3000, 2000)
 ASYNC_PRESENTS_MIN = 120
+# The corpus gate (lot C2). The exit code of a gate that could not run, as automake and others use it: the gate
+# runner reads it as « skipped », never as « passed ».
+SKIPPED = 77
+CORPUS_ENV = "INFINITE_VIEWER_V2_CORPUS"
+CORPUS_LABEL = "local-gate"
+CORPUS_REPORT = ROOT / "artifacts" / "v2" / "conformance" / f"{CORPUS_LABEL}.json"
+# Images of the corpus that met exit criterion 3 at the end of phase 2, on macOS, with the whole corpus. Fewer is a
+# regression; more, after the manifest grows, is the time to raise this.
+CRITERION3_PASS_MIN = 46
+# What the corpus gate checks, as the report of a skipped run lists it.
+CORPUS_CHECKS = (
+    "exit criterion 3 on each photo of the corpus (mean ΔE2000 below 1 in SDR, mean luminance error below 1 % in HDR)",
+    "the decode worker's path against the one-step decode, bit for bit, on each photo of the corpus",
+)
 BUDGETS = {
     "first_frame_p50_ms": 250.0,
     "first_frame_p95_ms": 600.0,
@@ -263,6 +282,102 @@ def write_json(path: Path, value: dict) -> None:
 
 def check(name: str, ok: bool, value, expectation: str) -> dict:
     return {"check": name, "ok": bool(ok), "value": value, "expected": expectation}
+
+
+# ---- corpus ---------------------------------------------------------------------------------------------------
+
+
+def evaluate_corpus(report: dict, worker_path: dict, platform_name: str = "macos") -> tuple[list[dict], str]:
+    """Checks of one conformance report on the corpus and of the worker's path on it, and whether the corpus was
+    whole (`present`) or lacked files (`partial`). The floor on passing images holds on macOS with the whole corpus:
+    elsewhere HEIC is not decoded yet, and a partial corpus cannot reach it."""
+    summary = report.get("corpus", {}).get("summary") or {}
+    counts = report.get("criterion3", {}).get("counts") or {}
+    missing = summary.get("missing")
+    state = "present" if missing == 0 else "partial"
+    checks = [
+        check("corpus files that are not the manifest's", summary.get("hashMismatches") == 0,
+              summary.get("hashMismatches"), "0"),
+        check("images measured", (counts.get("pass", 0) + counts.get("fail", 0)) > 0,
+              counts.get("pass", 0) + counts.get("fail", 0), "> 0"),
+        check("images that fail criterion 3", counts.get("fail") == 0, counts.get("fail"), "0"),
+        check("images the worker's path decodes differently", worker_path.get("different") == 0,
+              worker_path.get("different"), "0"),
+        check("images the worker's path decodes the same", (worker_path.get("same") or 0) > 0,
+              worker_path.get("same"), "> 0"),
+    ]
+    if platform_name == "macos" and state == "present":
+        checks.append(check("images that meet criterion 3", counts.get("pass", 0) >= CRITERION3_PASS_MIN,
+                            counts.get("pass"), f">= {CRITERION3_PASS_MIN}"))
+    return checks, state
+
+
+def parse_worker_path(output: str) -> dict:
+    """The counts `v2-decode-conformance staged` prints last: `61 the same, 11 refused by both, 0 different`."""
+    found = re.search(r"(\d+) the same, (\d+) refused by both, (\d+) different", output)
+    if found is None:
+        return {"same": None, "refusedByBoth": None, "different": None}
+    same, refused, different = (int(value) for value in found.groups())
+    return {"same": same, "refusedByBoth": refused, "different": different}
+
+
+def corpus_report(state: str, extra: dict) -> dict:
+    return {
+        "schema": "infinite-viewer/v2/local-gates/corpus@1",
+        "platform": host_platform(),
+        **provenance(),
+        "machine": machine(),
+        "corpus": state,
+        **extra,
+    }
+
+
+def run_corpus() -> int:
+    target = OUT / f"corpus-gate-{sys.platform}.json"
+    root = os.environ.get(CORPUS_ENV, "")
+    if not root or not Path(root).is_dir():
+        why = f"{CORPUS_ENV} is not set" if not root else f"{CORPUS_ENV} does not name a folder"
+        write_json(target, corpus_report("absent", {"why": why, "notChecked": list(CORPUS_CHECKS)}))
+        print(f"SKIPPED corpus: {why}. Not checked:")
+        for item in CORPUS_CHECKS:
+            print(f"  - {item}")
+        print(f"Set {CORPUS_ENV} to the folder of tests/v2-corpus/manifest.json to check them.")
+        return SKIPPED
+    lacking = [tool for tool in ("djxl", "ffmpeg") if shutil.which(tool) is None]
+    if lacking:
+        print(f"FAIL corpus: {' and '.join(lacking)} not found; four corpus files are compared with their output")
+        return 1
+    CORPUS_REPORT.unlink(missing_ok=True)
+    harness = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "v2-decode-conformance.py"), "--label", CORPUS_LABEL, "--corpus", root],
+        cwd=ROOT, check=False,
+    )
+    if harness.returncode != 0 or not CORPUS_REPORT.exists():
+        print(f"FAIL corpus: the conformance harness exited with {harness.returncode}")
+        return 1
+    report = json.loads(CORPUS_REPORT.read_text(encoding="utf-8"))
+    require_binary(CONFORMANCE)
+    staged = subprocess.run([str(CONFORMANCE), "staged", root], cwd=ROOT, capture_output=True, text=True, check=False)
+    worker_path = parse_worker_path(staged.stdout)
+    # A file that differs is named by its file name only; no path is printed.
+    for line in staged.stdout.splitlines():
+        print(f"worker path: {line}")
+    platform_name = host_platform()
+    checks, state = evaluate_corpus(report, worker_path, platform_name)
+    summary = report["corpus"].get("summary") or {}
+    write_json(target, corpus_report(state, {
+        "images": summary.get("images"),
+        "missing": summary.get("missing"),
+        "decoded": summary.get("v2Decoded"),
+        "criterion3": report.get("criterion3", {}).get("counts"),
+        "workerPath": worker_path,
+        "conformanceReport": str(CORPUS_REPORT.relative_to(ROOT)),
+        "checks": checks,
+    }))
+    if state == "partial":
+        print(f"corpus: {summary.get('missing')} of its files are missing; what follows covers the others only")
+    passed = report_checks("corpus", checks)
+    return 0 if passed and staged.returncode == 0 else 1
 
 
 def gradient_png(width: int, height: int) -> bytes:
@@ -999,7 +1114,7 @@ def run_measure_open() -> int:
 
 
 def main(arguments: list[str]) -> int:
-    modes = ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure", "measure-open")
+    modes = ("autotest", "autotest-image", "ax-snapshot", "ax-focus", "measure", "measure-open", "corpus")
     if not arguments or arguments[0] not in modes:
         print(__doc__)
         return 2
@@ -1016,6 +1131,8 @@ def main(arguments: list[str]) -> int:
         return run_ax_focus("--update" in arguments)
     if arguments[0] == "measure-open":
         return run_measure_open()
+    if arguments[0] == "corpus":
+        return run_corpus()
     return run_measure()
 
 

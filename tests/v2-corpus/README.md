@@ -36,3 +36,7 @@ chemins du manifeste sont relatifs à cette racine.
 - **Vérification :** `shasum -a 256` sur chaque fichier doit donner l'empreinte du manifeste.
 - **Harnais :** `python3 scripts/v2-decode-conformance.py` vérifie chaque empreinte avant de décoder, compare
   chaque fichier à sa `reference` et écrit son rapport sous `artifacts/v2/conformance/`, sans chemin local.
+- **Gate :** `python3 scripts/v2-gates.py corpus`, que lance le profil `v2`, passe ce harnais puis compare le
+  chemin du worker au décodage en une étape sur chaque fichier. Il échoue si une image manque le critère 3 ou
+  diffère. Sans `INFINITE_VIEWER_V2_CORPUS`, il sort avec le code 77 : le profil le marque « sauté » et son
+  rapport dit que les photos n'ont pas été vérifiées.
