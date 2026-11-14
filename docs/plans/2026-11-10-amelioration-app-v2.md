@@ -90,12 +90,9 @@ Les tailles sont des estimations en jours d'agent.
     `scripts/v2-cross-clippy.sh`, `npm run format:check` et la suite `fast` (7 groupes sur 7, arbre propre).
     `cargo v2-build` produit les deux binaires côte à côte.
   - Reste ouvert :
-    - Le temps de premier rendu, la mémoire au repos et la taille du binaire `release-v2-thin` ne sont pas
-      remesurés. Le worker ne démarre pas avant une demande, mais l'app lie maintenant `media-transport` et
-      `decoded-image`. Le binaire `release` simple (ni LTO thin, ni strip) fait 30,47 Mo, contre 30,37 Mo pour un
-      build du 7 novembre à un autre commit. Ce n'est qu'une indication, pas une mesure du budget. Le prochain
-      `npm run quality:v2` tranchera.
-    - Le parcours de focus et le dump AX macOS sont à confirmer par ce même passage.
+    - Le temps de premier rendu, la mémoire au repos, la taille du binaire, le parcours de focus et le dump AX
+      macOS ont été remesurés le 14 novembre 2026 : tous dans leur budget ou identiques à leur version suivie.
+      Voir « Profil vert complet du 14 novembre 2026 ».
     - Une demande bloque un fil du pool de GPUI pendant le décodage, jusqu'à 2 minutes pour 100 MP. A5 et son
       décodage d'avance pourront demander un fil dédié.
     - Le fichier de session (`decode-worker.session`, dans le dossier de données) n'a pas de test avec deux
@@ -134,8 +131,8 @@ Les tailles sont des estimations en jours d'agent.
       lecture. Le temps n'est pas mesuré ; A5 le mesurera avec le temps d'ouverture.
     - Une demande occupe maintenant deux fils du pool de GPUI, puis un troisième pour l'écriture.
     - L'aperçu d'une image plus petite que 2048 px est l'image entière : le cache l'écrit quand même.
-    - Le temps de premier rendu, la mémoire au repos et la taille du binaire ne sont pas remesurés : l'app lie
-      maintenant `preview-cache`. Le prochain `npm run quality:v2` tranchera, comme pour A1.
+    - Le temps de premier rendu, la mémoire au repos et la taille du binaire ont été remesurés le
+      14 novembre 2026, dans leur budget. Voir « Profil vert complet du 14 novembre 2026 ».
 
 #### A3. Passe d'image dans la couche — 4 j
 
@@ -192,7 +189,7 @@ Les tailles sont des estimations en jours d'agent.
     - Les couleurs hors du gamut d'une sortie SDR sont écrêtées par canal. `color-core` a un `soft_clip` qui
       désature au lieu d'écrêter ; il n'est pas branché.
     - Sans image ouverte, le viewport montre encore la mire. Un état vide de produit reste à dessiner, avec A5.
-    - Le profil vert n'a pas été rejoué depuis A1 : l'app lie maintenant le renderer.
+    - Le profil vert a été rejoué le 14 novembre 2026, vert. Voir « Profil vert complet du 14 novembre 2026 ».
 
 #### A4. Caméra et gestes — 2 j
 
@@ -245,7 +242,7 @@ Les tailles sont des estimations en jours d'agent.
     - Le pincement n'a pas de test : le harnais ne le simule pas.
     - L'autotest ne vérifie pas les pixels de l'image, seulement qu'elle est sur la couche.
     - Après un redimensionnement, le libellé de zoom suit avec une image de retard.
-    - Le profil vert complet n'a pas été rejoué depuis A1.
+    - Le profil vert complet a été rejoué le 14 novembre 2026, vert.
 
 #### A5. Ouvrir et parcourir un dossier — 2 j
 
@@ -377,7 +374,7 @@ Les tailles sont des estimations en jours d'agent.
     - Un dépôt de plusieurs fichiers n'ouvre que le premier.
     - Le panneau d'ouverture ne filtre pas les types de fichiers.
     - Pendant le listage d'un très gros dossier, la place n'est pas encore affichée ; ce temps n'est pas mesuré.
-    - Le profil vert complet n'a pas été rejoué depuis A1.
+    - Le profil vert complet a été rejoué le 14 novembre 2026, vert.
 
 #### A6. Parcourir une source du catalogue — 1 j
 
@@ -645,8 +642,9 @@ Les tailles sont des estimations en jours d'agent.
       La seconde change le rendu des couleurs et demande de repasser le critère 3.
     - **AVIF :** notre conversion YUV vers RVB coûte plus de processeur que libdav1d. Non touchée.
     - **JPEG XL :** les images en entiers (sans perte) gardent le flux de `jxl-oxide`, un échantillon à la fois.
-    - **Temps d'horloge à refaire machine au repos,** avec le profil vert : `target/b3-base/` garde l'ancien
-      binaire, sinon le reconstruire à `4526f81`.
+    - **Temps d'horloge à refaire machine au repos :** `target/b3-base/` garde l'ancien binaire, sinon le
+      reconstruire à `4526f81`. Le profil vert du 14 novembre 2026 ne les donne pas : il ne compare pas deux
+      binaires, et la machine était chargée.
 
 ### Piste C : outillage
 
@@ -698,8 +696,9 @@ Les tailles sont des estimations en jours d'agent.
     résumé), sens de chaque code de sortie, relevé de couverture dans les cas présent, partiel, absent et
     interrompu, et les mêmes chemins avec de vrais processus. Auto-test des gates : 12 cas du gate du corpus.
   - Reste ouvert :
-    - Le premier profil vert complet produira le rapport réel ; il attend ton signal que la machine est au repos.
-      Lance-le avec `INFINITE_VIEWER_V2_CORPUS` défini, sinon il dira que les photos n'ont pas été vérifiées.
+    - Le premier profil vert complet avec ce relevé a tourné le 14 novembre 2026 : 321 tests, corpus présent.
+      Lance-le toujours avec `INFINITE_VIEWER_V2_CORPUS` défini, sinon il dira que les photos n'ont pas été
+      vérifiées.
     - Seul le profil `v2` compte ses tests. Les profils du V1 ne le font pas.
     - Le gate du corpus demande `djxl` et `ffmpeg`, comme le harnais : quatre fichiers leur sont comparés.
 
@@ -770,6 +769,46 @@ Le spike répond à sept questions, sur une branche jamais fusionnée :
 7. Les backends GTK 4 et Win32 compilent-ils depuis le Mac, comme le fait `v2-cross-clippy.sh` ?
 
 **Sortie :** un rapport avec ces sept réponses et une recommandation. Un non à la question 1 ou 5 clôt le spike.
+
+### Profil vert complet du 14 novembre 2026
+
+`INFINITE_VIEWER_V2_CORPUS=… npm run quality:v2`, au commit `6c0e005`, arbre propre. Le premier passage complet
+depuis le lot A1.
+
+- **Résultat : vert, 12 étapes sur 12, en 9 min 15 s.** Rapport : `artifacts/validation/local-gates-v2.json`.
+- **Ce qui a été couvert.** 321 tests lancés, 321 réussis. Un test est sauté par le lanceur : une mesure de
+  `media-transport` marquée `ignore`, qui prend 800 Mo de mémoire partagée. Corpus présent, 68 images, aucune
+  manquante.
+- **Corpus.** Critère 3 : 46 images le tiennent, 0 échoue, 3 sont à lire avec leur tolérance, 1 n'est pas
+  mesurable. Chemin du worker : 61 images décodées à l'identique, 11 refusées des deux côtés, 0 différente.
+- **Couche native.** Les deux autotests passent, sans image puis avec une image et la caméra : 236 images de
+  redimensionnement sur 236 présentées dans la transaction de l'hôte, aucun événement reçu par la couche, 179
+  présentations asynchrones en 3 s, 122 commandes de vue présentées.
+- **Accessibilité.** Le dump `NSAccessibility` (27 nœuds) et le parcours de focus (18 pas) sont identiques à
+  leurs versions suivies. Le doute laissé par A1 et A2 est levé.
+- **Budgets,** sur le binaire `release-v2-thin` :
+
+  | Mesure                           | Valeur               | Budget | 26 octobre (phase 1) |
+  | -------------------------------- | -------------------- | ------ | -------------------- |
+  | Premier rendu, p50               | 225,3 ms             | 250 ms | 163,6 ms             |
+  | Premier rendu, p95               | 407,2 ms             | 600 ms | 206,4 ms             |
+  | Premier rendu, p99 et maximum    | 464,7 ms et 479,1 ms | sans   | —                    |
+  | Mémoire au repos, p50            | 58,2 Mio             | 64 Mio | 57,2 Mio             |
+  | Binaire de l'app, sans symboles  | 22,28 Mo             | 25 Mo  | 24,40 Mo             |
+  | Binaire du worker, sans symboles | 8,53 Mo              | 10 Mo  | —                    |
+
+  20 lancements, 5 relevés de mémoire. Rapport brut : `artifacts/v2/local-gates/startup-memory-size-macos.json`.
+
+- **La machine n'était pas au repos.** Charge moyenne de 15 au lancement et de 37 à la fin : un émulateur
+  Android tournait, et le profil compile lui-même pendant cinq minutes. Les budgets tiennent malgré cela, mais le
+  premier rendu est à 25 ms de son budget en p50. Cette exécution ne dit pas quelle part des 62 ms de plus
+  qu'en phase 1 vient de la charge et quelle part vient de ce que l'app lie depuis (worker, cache, renderer). À
+  refaire machine au repos avant de conclure, dans un sens ou dans l'autre.
+- **Reste ouvert :**
+  - Le temps de premier rendu machine au repos, pour savoir s'il a réellement monté depuis la phase 1.
+  - Les vérifications humaines M1 à M7 et VoiceOver A1 à A11 : le profil ne les remplace pas.
+  - Le profil ne mesure ni le temps d'ouverture d'une photo, ni la navigation, ni la mémoire avec une photo
+    affichée : ce sont `measure-open` et `measure-browse`, publiés sans budget.
 
 ## 4. Ordre et parallélisme
 
