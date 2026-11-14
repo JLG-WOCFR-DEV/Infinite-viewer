@@ -314,7 +314,7 @@ Les tailles sont des estimations en jours d'agent.
       | Passage à la photo suivante, médiane  | 341 ms   | 116 ms   |
       | Passage à la photo suivante, pire cas | 587 ms   | 160 ms   |
       | Première ouverture, médiane           | 372 ms   | 378 ms   |
-      | Pic de mémoire de l'app               | 1,36 Gio | 1,55 Gio |
+      | Pic de mémoire de l'app               | 1,32 Gio | 1,51 Gio |
 
       Rapport du gate, deux lancements chacun, pris à `155c14b` sur la même machine chargée :
       `artifacts/v2/local-gates/browse-time-macos.json` (p50 117 ms contre 624 ms, p95 154 ms contre 1 234 ms).
@@ -324,9 +324,9 @@ Les tailles sont des estimations en jours d'agent.
       redécodé, demande qui attend le décodage d'avance, décodage d'avance abandonné ou en échec, budget et nombre
       de voisines, et les mêmes parcours depuis l'interface. 1 pour la photo à précharger selon la direction.
     - Reste ouvert :
-      - **Mémoire de l'app (D20).** 1,36 Gio de pic en feuilletant des photos de 24 MP sans préchargement, pour une
-        image de 0,19 Gio : c'est la première mesure avec une photo affichée, et elle demande un lot à elle. Le
-        préchargement y ajoute 0,19 Gio.
+      - **Mémoire de l'app (D20).** 1,32 Gio de pic en feuilletant des photos de 24 MP sans préchargement, pour une
+        image de 0,18 Gio. Traité le même jour, voir « Mémoire de l'app » ci-dessous. Ces deux chiffres étaient
+        d'abord écrits 1,36 et 1,55 Gio : des Mio divisés par 1000 au lieu de 1024.
       - **Pas d'annulation.** Un décodage d'avance devenu inutile va au bout. Pour un format lourd que le budget
         du worker fait passer seul (JPEG XL ou JPEG 2000 de 100 MP), la demande suivante attend derrière lui.
         L'annuler demande une commande de plus dans le protocole du worker.
@@ -334,6 +334,45 @@ Les tailles sont des estimations en jours d'agent.
         cette autre photo échoue aussi, sans nouvel essai.
       - Une seule photo d'avance ; la fenêtre de `viewer-session` en prévoit jusqu'à quatre.
       - Les 512 Mio sont une valeur de départ, pas une décision mesurée.
+  - **Mémoire de l'app, fait le 14 novembre 2026**, commit `c290648`.
+    - **Le constat,** avec `footprint`, une photo de 24 MP affichée et rien de préchargé : 678 Mio au repos, dont
+      la texture et ses mipmaps (251), les pixels décodés que le worker a écrits en mémoire partagée (184), et
+      deux blocs évitables de 183 Mio.
+    - **Le tampon d'envoi de wgpu.** `write_texture` copie ce qu'on lui donne dans un tampon de même taille, relâché
+      quand on interroge le périphérique une fois la copie faite. Plus rien ne l'interrogeait une fois la photo
+      affichée : le tampon restait aussi longtemps qu'elle. La texture s'écrit maintenant par bandes de 32 Mio,
+      chacune soumise puis attendue.
+    - **La copie prémultipliée.** Préparer une image recopiait tous ses pixels pour y multiplier l'alpha. Un pixel
+      opaque est déjà sa forme prémultipliée : une image opaque sans gain map part au GPU depuis là où elle est.
+      Une image translucide est prémultipliée en une copie au lieu de deux.
+    - **L'envoi a quitté le fil d'interface.** Attendre le GPU n'y a pas sa place : la tâche de fond prépare et
+      envoie la texture, et le fil d'interface ne fait plus que l'échanger. Il ne copie plus 184 Mio à l'arrivée
+      de chaque photo.
+    - **Mesure,** mêmes conditions qu'au-dessus, machine chargée (charge de 26 à 37) :
+
+      | Mesure                                     | Avant    | Après    |
+      | ------------------------------------------ | -------- | -------- |
+      | Une photo de 24 MP affichée, au repos      | 678 Mio  | 518 Mio  |
+      | Pic en feuilletant, sans préchargement     | 1,32 Gio | 1,11 Gio |
+      | Pic en feuilletant, avec préchargement     | 1,51 Gio | 1,28 Gio |
+      | Photo suivante avec préchargement, médiane | 116 ms   | 108 ms   |
+
+      Le temps « après » compte l'attente du GPU, que le temps « avant » ne comptait pas : il s'arrêtait à la
+      fin des appels d'envoi. Rapport : `artifacts/v2/local-gates/browse-time-macos.json`, pris à `c290648`,
+      qui porte maintenant la mémoire avec une photo affichée (`one_photo_shown`).
+
+    - **Tests.** 2 nouveaux : une image opaque est lue là où elle est, une translucide est copiée et
+      prémultipliée comme avant ; une image envoyée en plusieurs bandes depuis un autre fil arrive entière, sur
+      le vrai GPU, et une texture envoyée pour une autre passe est refusée.
+    - Reste ouvert :
+      - **Les 518 Mio restants** sont la texture en f16 avec ses mipmaps (251) et les pixels décodés gardés à
+        côté (184). Une image SDR 8 bits tiendrait dans une texture quatre fois plus petite, et les pixels d'une
+        image sans gain map ne servent plus au rendu une fois la texture faite. Les deux changent la conception
+        du rendu : à décider (D20).
+      - **Le pic** garde l'ancienne et la nouvelle texture ensemble pendant le changement de photo, pour ne pas
+        montrer de vide.
+      - `half` est compilé avec sa prise en charge de `bytemuck`, pour lire des f16 comme des octets sans code
+        `unsafe`. Aucun téléchargement : la crate était déjà verrouillée.
   - Reste ouvert :
     - Un dépôt de plusieurs fichiers n'ouvre que le premier.
     - Le panneau d'ouverture ne filtre pas les types de fichiers.
@@ -775,17 +814,17 @@ C4 et E : après A6, avant la phase 5
 
 ## 6. Décisions attendues
 
-| #   | Décision                                           | Proposition                                                                                                                                                                                 |
-| --- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                                                                                      |
-| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                                                                                       |
-| D17 | Budget mémoire du worker                           | **Décidée le 11 novembre 2026 :** 6 Gio, un décodage seul toujours admis                                                                                                                    |
-| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                                                                             |
-| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                                                                                |
-| D20 | Budget de mémoire avec une photo affichée          | Garder 64 Mio pour la fenêtre vide ; ajouter une mesure « une photo de 24 MP affichée »                                                                                                     |
-| D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2 |
-| D22 | Décodeur JPEG 2000 sur plusieurs fils              | Garder `hayro-jpeg2000` pour l'instant : OpenJPEG irait plus vite, mais c'est une dépendance native à télécharger et le codec est partagé avec le V1                                        |
-| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                                                                              |
+| #   | Décision                                           | Proposition                                                                                                                                                                                                                                                    |
+| --- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D15 | Tranche verticale avant le renderer complet        | **Décidée le 10 novembre 2026 : oui.** La piste A passe avant les tuiles, BC7 et les 100 000 vignettes                                                                                                                                                         |
+| D16 | Spike Native Shell                                 | Oui, borné à 3 jours, après A6 et avant la phase 5 ; pas de bascule avant son rapport                                                                                                                                                                          |
+| D17 | Budget mémoire du worker                           | **Décidée le 11 novembre 2026 :** 6 Gio, un décodage seul toujours admis                                                                                                                                                                                       |
+| D18 | PSD de 100 MP, refusé par la limite de `psd-codec` | Laisser en place tant que le V1 existe : la limite est partagée                                                                                                                                                                                                |
+| D19 | Opérateur de compression des hautes lumières       | Appliquée telle que proposée en A3 (EETF BT.2390 sur la plus grande composante Rec.2020) ; à valider à l'œil                                                                                                                                                   |
+| D20 | Budget de mémoire avec une photo affichée          | Mesuré le 14 novembre 2026 : 518 Mio pour une photo de 24 MP, après suppression de 160 Mio évitables. Garder 64 Mio pour la fenêtre vide ; fixer un budget « une photo affichée » demande de choisir entre texture f16 pour tout et texture 8 bits pour le SDR |
+| D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2                                                                    |
+| D22 | Décodeur JPEG 2000 sur plusieurs fils              | Garder `hayro-jpeg2000` pour l'instant : OpenJPEG irait plus vite, mais c'est une dépendance native à télécharger et le codec est partagé avec le V1                                                                                                           |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                                                                                                                                                 |
 
 ## 7. Risques
 
