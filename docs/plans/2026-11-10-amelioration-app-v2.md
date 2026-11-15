@@ -742,6 +742,51 @@ Les tailles sont des estimations en jours d'agent.
   GPUI que la 0.9.1 épingle. Comparer démarrage, mémoire et taille avant et après.
 - **Fait quand.** Profil vert avant et après, avec les deux rapports bruts. Ce lot télécharge des crates : il
   attend l'accord explicite.
+- **État : fait le 15 novembre 2026**, commit `c904f7f`, rien n'est poussé. Téléchargement accordé le 14 novembre.
+  - **Versions.** `gpui-kit` 0.8.0 → 0.9.1, qui épingle `gpui-pre` 0.3.12 (zed `d2a4fb6`) au lieu de 0.3.9. `wgpu`
+    reste à 30.0.1. 58 crates téléchargées, depuis crates.io seulement.
+  - **Le V1 ne bouge pas.** Son arbre de dépendances et de fonctionnalités est identique avant et après
+    (4 076 lignes de `cargo tree`, aucune différence). La résolution par défaut montait les crates ICU de 2.3 à
+    2.4, et le V1 les partage : `icu_segmenter` est retenu à 2.3.0 pour l'éviter. Le gate des octets du V1 passe.
+  - **Patch D5 : il s'applique encore, mais sur un renderer réécrit.** GPUI est passé à `objc2-metal` et dessine
+    maintenant ses images courantes dans le drawable que lui donne un `CAMetalDisplayLink`. Le patch est la même
+    règle au même endroit, la fin de `MetalRenderer::draw`. L'autotest le confirme : 114 images de mise en page
+    sur 114 et 236 images de redimensionnement sur 236 dans la transaction de l'hôte, comme avant.
+  - **Un second patch, imprévu.** `gpui-pre-macos` 0.3.12 appelle trois fois `Option::map_or_default`, que Rust
+    1.96 n'a pas : 1.97.1 le refuse, 1.99.0 l'accepte. La chaîne d'outils est épinglée à 1.96.0 et partagée avec
+    le V1 gelé, donc elle ne bouge pas. `third_party/gpui-pre-macos` reprend la crate publiée avec ces trois
+    appels écrits `.map(..).unwrap_or_default()`. Il part dès que la chaîne d'outils monte. Voir D23.
+  - **Ce que l'API a cassé chez nous.**
+    - `KeyBinding::new` demande une chaîne statique aux modificateurs explicites, et ne résout plus
+      `secondary-` : il aurait paniqué au démarrage. Le keymap de l'app charge ses raccourcis par l'app
+      (`KeyBinding::load`), qui résout `secondary-` selon l'OS. La table de `ui-kit` écrit `cmd` ou `ctrl`.
+    - `ScrollWheelEvent` et `on_scroll_wheel` s'appellent `ScrollEvent` et `on_scroll`.
+  - **Profil vert avant et après,** tous deux 12 étapes sur 12, 321 tests, corpus présent, mêmes comptes pour
+    le critère 3 (46) et le chemin du worker (61 identiques, 0 différente). Dump AX et parcours de focus
+    identiques à leurs versions suivies. Rapports bruts : `artifacts/v2/c4-gpui-kit-0.9.1/before/` et `after/`.
+  - **Démarrage, mémoire et taille.** Les deux profils ont tourné sous des charges différentes, donc leurs temps
+    ne se comparent pas. La comparaison vient de lancements alternés des deux binaires `release-v2-thin`, vingt
+    chacun, l'ordre alternant aussi (`artifacts/v2/c4-gpui-kit-0.9.1/compare-startup.json`) :
+
+    | Mesure                          | 0.8.0    | 0.9.1    |
+    | ------------------------------- | -------- | -------- |
+    | Premier rendu, p50              | 194,6 ms | 194,4 ms |
+    | Premier rendu, p95              | 306,0 ms | 243,6 ms |
+    | Mémoire au repos, p50           | 57,9 Mio | 58,0 Mio |
+    | Binaire de l'app, sans symboles | 22,28 Mo | 22,63 Mo |
+
+    Le démarrage et la mémoire ne changent pas. Le binaire prend 0,35 Mo et reste à 2,4 Mo de son budget. La
+    machine était chargée (charge moyenne de 23 à 44) : le p95 dit la charge, pas la version.
+
+  - Passent : `cargo fmt`, `cargo v2-clippy`, le Clippy du V1, `cargo v2-test` (321), les deux
+    `scripts/v2-cross-clippy.sh`, `npm run format:check`, la suite `fast` (8 groupes sur 8, arbre propre) et le
+    profil vert.
+  - Reste ouvert :
+    - **D23 :** garder le patch de `gpui-pre-macos`, ou monter la chaîne d'outils du dépôt, V1 compris.
+    - La courte passe VoiceOver que l'ADR 0035 demande à chaque montée de version : elle te revient.
+    - M3 à l'écran, pour confirmer de visu que la couture ne revient pas avec le nouveau lien d'affichage.
+    - Les notices de distribution ne partent que des paquets du V1 : rien n'est à régénérer, et la v2 reste à y
+      ajouter avant de la distribuer.
 
 ### Piste D : ce qui te revient
 
@@ -863,7 +908,8 @@ C4 et E : après A6, avant la phase 5
 | D20 | Budget de mémoire avec une photo affichée          | Mesuré le 14 novembre 2026 : 518 Mio pour une photo de 24 MP, après suppression de 160 Mio évitables. Garder 64 Mio pour la fenêtre vide ; fixer un budget « une photo affichée » demande de choisir entre texture f16 pour tout et texture 8 bits pour le SDR |
 | D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2                                                                    |
 | D22 | Décodeur JPEG 2000 sur plusieurs fils              | Garder `hayro-jpeg2000` pour l'instant : OpenJPEG irait plus vite, mais c'est une dépendance native à télécharger et le codec est partagé avec le V1                                                                                                           |
-| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | À accorder ou non avant le lot                                                                                                                                                                                                                                 |
+| D23 | Rust 1.96 et GPUI 0.3.12                           | Garder le patch de trois lignes de `gpui-pre-macos` tant que le V1 est gelé ; le retirer quand la chaîne d'outils monte à 1.99 ou plus                                                                                                                         |
+| C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | **Accordé le 14 novembre 2026, lot fait le 15.**                                                                                                                                                                                                               |
 
 ## 7. Risques
 
