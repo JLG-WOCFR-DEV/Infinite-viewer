@@ -324,9 +324,9 @@ Les tailles sont des estimations en jours d'agent.
       - **Mémoire de l'app (D20).** 1,32 Gio de pic en feuilletant des photos de 24 MP sans préchargement, pour une
         image de 0,18 Gio. Traité le même jour, voir « Mémoire de l'app » ci-dessous. Ces deux chiffres étaient
         d'abord écrits 1,36 et 1,55 Gio : des Mio divisés par 1000 au lieu de 1024.
-      - **Pas d'annulation.** Un décodage d'avance devenu inutile va au bout. Pour un format lourd que le budget
-        du worker fait passer seul (JPEG XL ou JPEG 2000 de 100 MP), la demande suivante attend derrière lui.
-        L'annuler demande une commande de plus dans le protocole du worker.
+      - **Pas d'annulation.** Un décodage d'avance devenu inutile allait au bout, et la demande suivante attendait
+        derrière lui. Traité le 15 novembre 2026, voir « Annulation » ci-dessous : résolu pour le PNG et le TIFF,
+        pas pour le JPEG XL ni le JPEG 2000.
       - **Worker tué par la photo d'avance.** Si elle fait mourir le worker pendant qu'une autre photo se décode,
         cette autre photo échoue aussi, sans nouvel essai.
       - Une seule photo d'avance ; la fenêtre de `viewer-session` en prévoit jusqu'à quatre.
@@ -370,6 +370,60 @@ Les tailles sont des estimations en jours d'agent.
         montrer de vide.
       - `half` est compilé avec sa prise en charge de `bytemuck`, pour lire des f16 comme des octets sans code
         `unsafe`. Aucun téléchargement : la crate était déjà verrouillée.
+  - **Annulation, fait le 15 novembre 2026**, commit `1272702`.
+    - **Ce qui déclenche.** Une demande pour une autre photo abandonne les décodages d'avance en cours : la session
+      va ailleurs. Une demande qui attendait le décodage d'avance de sa propre photo, puis qu'une demande plus
+      récente a remplacée, n'en relance pas un : elle répond « remplacée » (`ViewerError::Superseded`), que le
+      shell n'affiche jamais.
+    - **Protocole 2.** Une commande `cancel` et un événement `cancelled`. L'appel de l'hôte répond tout de suite.
+      Son créneau reste pris jusqu'à la réponse du worker pour cette tâche : sans cela, une tâche abandonnée
+      pouvait retirer le nom d'une région qu'un nouveau bail venait de créer sous le même créneau.
+    - **Où le worker s'arrête.**
+      - Tout de suite, tant que la tâche attend un fil de décodage ou le budget mémoire. La file des tâches et
+        l'attente du budget se quittent maintenant.
+      - Avant chaque bande, pour les formats décodés une bande à la fois : PNG non entrelacé et TIFF en bandes.
+      - Sinon, une fois le codec terminé. Un codec lancé ne s'interrompt pas : nous l'appelons en une fois, pour
+        toute l'image.
+      - Une tâche abandonnée ne laisse aucune région.
+    - **Mesure,** `scripts/v2-cancel-measures.py`, fichiers générés de 100 MP, un décodage à la fois, médiane de
+      trois passages. « Derrière » est le temps d'un second décodage demandé 300 ms après un premier.
+      `artifacts/v2/bench/cancel-100mp.json` :
+
+      | Format       | Seul    | Derrière | Derrière un décodage abandonné | Arrêt du premier |
+      | ------------ | ------- | -------- | ------------------------------ | ---------------- |
+      | PNG 16 bits  | 1,18 s  | 1,86 s   | 1,09 s                         | 16 ms            |
+      | TIFF f32     | 1,04 s  | 1,88 s   | 0,97 s                         | 9 ms             |
+      | JPEG         | 1,57 s  | 2,62 s   | 2,41 s                         | 0,74 s           |
+      | JPEG XL PQ   | 2,83 s  | 6,12 s   | 5,19 s                         | 2,40 s           |
+      | JPEG 2000 PQ | 20,40 s | 43,24 s  | 39,71 s                        | 20,72 s          |
+
+      Machine chargée (charge moyenne de 35 à 28) : les temps absolus sont gonflés, les rapports entre colonnes
+      tiennent. Un premier passage sous une charge de 54 à 79 est gardé à côté (`cancel-100mp-run1.json`) ; il
+      dit la même chose avec plus de bruit.
+
+    - **Ce que cela donne.** Pour le PNG et le TIFF, la photo suivante n'attend plus : elle arrive comme si elle
+      était seule. Pour le JPEG, le JPEG XL et le JPEG 2000, le gain est de 8 à 15 % : on économise la conversion,
+      pas le codec. Le cas que ce plan citait, JPEG XL et JPEG 2000 de 100 MP, n'est donc pas résolu.
+    - **Tests.** 12 nouveaux : la file des tâches (4), l'attente du budget quittée en tête ou au milieu de la file
+      (2), la conversion arrêtée avant sa bande suivante (1), le worker parlé ligne à ligne, abandonné depuis la
+      file, depuis le budget et après son codec (1), le client (2), le service d'images (2).
+    - **Un test instable corrigé au passage.** `decodes_are_admitted_in_the_order_they_asked` a échoué une fois,
+      sous une charge de plus de 40. Son petit décodage tenait à côté du grand : les deux étaient admis ensemble,
+      et le test lisait une course entre leurs fils. Le petit ne tient plus à côté du grand, donc l'ordre lu est
+      celui de l'admission. Huit passages de suite verts ensuite.
+    - Passent : `cargo fmt`, `cargo v2-clippy`, le Clippy du V1, `cargo v2-test` (333), les deux
+      `scripts/v2-cross-clippy.sh`, `npm run format:check`.
+    - **Suite `fast` : rouge une fois, verte une fois, sur le même commit.** Au premier passage, un test du V1,
+      `large-query-rename-cleanup.test.ts`, a dépassé son délai de 5 s sous une charge de 60 ; rien de ce lot ne
+      le touche. Au second passage, 8 groupes sur 8. Ce test dépend donc du temps : il reste à corriger, et le
+      second passage ne vaut pas preuve à lui seul.
+    - Reste ouvert :
+      - **Arrêter un codec lancé (D24).** Le worker est un processus à part : quand la tâche abandonnée est la
+        seule en cours, l'hôte peut le tuer et le relancer, quel que soit le format. Le temps de relance n'est pas
+        mesuré. À décider : c'est un changement de la reprise après panne.
+      - Une demande au premier plan remplacée par une plus récente va toujours au bout, et sa photo est gardée
+        comme voisine. L'abandonner aussi aiderait quand on garde la flèche enfoncée.
+      - Le profil vert n'a pas été rejoué après ce lot.
   - Reste ouvert :
     - Un dépôt de plusieurs fichiers n'ouvre que le premier.
     - Le panneau d'ouverture ne filtre pas les types de fichiers.
@@ -909,6 +963,7 @@ C4 et E : après A6, avant la phase 5
 | D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2                                                                    |
 | D22 | Décodeur JPEG 2000 sur plusieurs fils              | Garder `hayro-jpeg2000` pour l'instant : OpenJPEG irait plus vite, mais c'est une dépendance native à télécharger et le codec est partagé avec le V1                                                                                                           |
 | D23 | Rust 1.96 et GPUI 0.3.12                           | **Décidée le 15 novembre 2026 : garder le patch** de trois lignes de `gpui-pre-macos` tant que le V1 est gelé ; le retirer quand la chaîne d'outils monte à 1.99 ou plus                                                                                       |
+| D24 | Arrêter un codec déjà lancé                        | Tuer et relancer le worker quand la tâche abandonnée est la seule en cours ; sinon rester à l'arrêt coopératif, qui ne gagne rien sur JPEG XL et JPEG 2000                                                                                                     |
 | C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | **Accordé le 14 novembre 2026, lot fait le 15.**                                                                                                                                                                                                               |
 
 ## 7. Risques
