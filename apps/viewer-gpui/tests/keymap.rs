@@ -8,6 +8,7 @@ use infinite_viewer_gpui::keymap::{
     gpui_keystroke,
 };
 use ui_kit::Keystroke;
+use ui_kit::gpui::OperatingSystem;
 
 /// One registry entry as written in the TypeScript file.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -152,11 +153,11 @@ fn v1_keys_convert_to_gpui_keystrokes() {
 #[test]
 fn every_key_of_every_entry_parses() {
     for shortcut in keymap::all_shortcuts() {
-        for mac in [true, false] {
+        for (mac, os) in [(true, OperatingSystem::Mac), (false, OperatingSystem::Linux)] {
             for key in shortcut.platform_keys(mac) {
                 let keystroke = gpui_keystroke(key);
                 assert!(
-                    Keystroke::parse(&keystroke).is_ok(),
+                    Keystroke::parse_with_os(&keystroke, os).is_ok(),
                     "{} ({key} -> {keystroke}) does not parse",
                     shortcut.help_id
                 );

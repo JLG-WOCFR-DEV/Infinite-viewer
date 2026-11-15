@@ -30,7 +30,8 @@ use crate::error::ViewerError;
 /// Returns [`ViewerError::Chrome`] when the bundled theme cannot be loaded.
 pub fn init(mode: Mode, cx: &mut App) -> Result<(), ViewerError> {
     ui_kit::init(mode, cx).map_err(|error| ViewerError::Chrome(error.into()))?;
-    cx.bind_keys(keymap::key_bindings(cfg!(target_os = "macos")));
+    let bindings = keymap::key_bindings(cx);
+    cx.bind_keys(bindings);
     menus::install(cx);
     Ok(())
 }

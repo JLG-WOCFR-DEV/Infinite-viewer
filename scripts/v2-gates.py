@@ -1033,7 +1033,7 @@ def run_measure() -> int:
             **provenance(),
             "machine": machine(),
             "duration_s": round(time.perf_counter() - started, 2),
-            "pin": {"gpui-kit": "=0.8.0", "gpui-pre": "=0.3.9", "wgpu": "=30.0.1"},
+            "pin": {"gpui-kit": "=0.9.1", "gpui-pre": "=0.3.12", "wgpu": "=30.0.1"},
             "cargo_profile": PROFILE,
             "binary": binary,
             "startup": startup,

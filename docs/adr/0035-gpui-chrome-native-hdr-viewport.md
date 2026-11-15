@@ -39,8 +39,9 @@ step.
 ### Chrome
 
 - GPUI draws the chrome in SDR on a transparent window background.
-- The dependency set is pinned exactly: `gpui-kit =0.8.0`, `gpui-pre =0.3.9` and zed
-  `93d745668805029476e6d7fbb19652116fed51de`. `Cargo.lock` is committed.
+- The dependency set is pinned exactly: `gpui-kit =0.9.1`, `gpui-pre =0.3.12` and zed
+  `d2a4fb6ded7c470be25d1541281da3882495b65b` (since 2026-11-15; `gpui-kit =0.8.0`, `gpui-pre =0.3.9` and zed
+  `93d745668805029476e6d7fbb19652116fed51de` before). `Cargo.lock` is committed.
 - All chrome code goes through the in-house `ui-kit` crate. It is the only crate that names `gpui_component`
   types. It enforces three rules:
   - Quiet Gallery tokens;
@@ -105,6 +106,9 @@ comes from wgpu and is re-read when the window changes display.
 - GPUI breaks its API weekly. Upgrades are scheduled at most once a month, one gpui-kit minor at a time. Each
   upgrade is gated by the headless UI tests, the AX tree snapshot, the surface autotest and a short VoiceOver pass,
   and reapplies the D5 patch (or drops it once GPUI offers transactional presents).
+- GPUI may ask for a newer Rust than the workspace pins. `gpui-pre-macos` 0.3.12 needs Rust 1.98 for three calls,
+  and the toolchain (1.96.0) is shared with the frozen V1: a second local patch (`third_party/gpui-pre-macos`,
+  `PATCH.md`) rewrites those calls and goes away when the toolchain moves.
   `gpui-pre` has a single publisher; the fallback is a git dependency on the same zed revision.
 - Every codec wrapper must change its output stage: `to_rgba8()` disappears, and each wrapper gets a test with a
   fixture deeper than 8 bits. `avif-rust` 0.0.6 and `jxl-oxide` 0.12 fail on valid 24 MP files. That is a V1

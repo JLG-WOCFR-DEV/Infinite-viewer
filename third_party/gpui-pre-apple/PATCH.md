@@ -1,8 +1,8 @@
-# Local patch of gpui-pre-apple 0.3.9 (D5)
+# Local patch of gpui-pre-apple 0.3.12 (D5)
 
-Upstream crate `gpui-pre-apple` 0.3.9, checksum
-`b52f58893fe1a0836464428dfad2b5eaf42c9c303a9638f4c2aced5a69072a15`, the crates.io snapshot of
-zed-industries/zed 93d745668805029476e6d7fbb19652116fed51de that gpui-kit 0.8.0 pins.
+Upstream crate `gpui-pre-apple` 0.3.12, checksum
+`a460605ec4e8cbcc9b213462a84b1d6cc3efe4ed8f0e18669659f07b2d5c6aec`, the crates.io snapshot of
+zed-industries/zed d2a4fb6ded7c470be25d1541281da3882495b65b that gpui-kit 0.9.1 pins.
 
 GPUI's Metal renderer presents inside the current Core Animation transaction only when GPUI asks for
 it: frames drawn from `displayLayer:`, that is during a window resize. Frames driven by the display
@@ -16,6 +16,10 @@ presented in the transaction when the renderer's own `CAMetalLayer` has `present
 set. `viewport-surface` (feature `transactional-host`) sets that flag on GPUI's layer for the frames
 in which the viewport geometry changes, and clears it on the next frame. Without the flag, behaviour
 is unchanged. The unit test `a_host_set_layer_flag_makes_the_frame_transactional` covers the rule.
+
+History: first applied to 0.3.9 (gpui-kit 0.8.0). Between 0.3.9 and 0.3.12 upstream rewrote the
+renderer on `objc2-metal` and draws display-link frames into the drawable a `CAMetalDisplayLink`
+hands out; the patch is the same rule at the same place, the end of `MetalRenderer::draw` (lot C4).
 
 Do not edit the Cargo registry copy. The workspace `[patch.crates-io]` entry points here; drop it
 and this directory when upstream GPUI offers a way to present a frame transactionally, or at the

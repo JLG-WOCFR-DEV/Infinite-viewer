@@ -21,7 +21,7 @@ use ui_kit::theme::{self, Mode};
 use ui_kit::{
     AnyWindowHandle, App, Bounds, ButtonStyle, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
     KeyUpEvent, MenuBar, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
-    Render, Role, ScrollWheelEvent, SharedString, Subscription, Table, TableColumn, TableEvent, TableSource,
+    Render, Role, ScrollEvent, SharedString, Subscription, Table, TableColumn, TableEvent, TableSource,
     TextFieldEvent, TextFieldState, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
     button, canvas, decorative_text, div, point, px, relative, rgb, rgba, size, text, text_field,
     text_with_id, toggle_button,
@@ -840,7 +840,7 @@ impl Shell {
             }
         });
         let input = self.input.clone();
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, _| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, _, _| {
             if phase.bubble() {
                 let mut input = input.borrow_mut();
                 input.scroll += 1;
@@ -1082,7 +1082,7 @@ impl Shell {
     }
 
     /// A trackpad scroll moves the photo; a wheel, or a scroll with ⌘ or Ctrl held, zooms about the pointer.
-    fn on_viewport_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn on_viewport_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(position) = self.viewport_point(event.position) else {
             return;
         };
@@ -1357,7 +1357,7 @@ impl Shell {
             .on_mouse_move(cx.listener(Self::on_viewport_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_viewport_release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_viewport_release))
-            .on_scroll_wheel(cx.listener(Self::on_viewport_scroll))
+            .on_scroll(cx.listener(Self::on_viewport_scroll))
             .on_pinch(cx.listener(Self::on_viewport_pinch))
             .flex_1()
             .h_full()

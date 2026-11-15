@@ -6,6 +6,7 @@ exclude = [
   "artifacts/**",
   ".cache/**",
   "third_party/gpui-pre-apple/**", # Vendored crate: its generated manifest stays as published.
+  "third_party/gpui-pre-macos/**", # Vendored crate: its generated manifest stays as published.
 ]
 
 [formatting]

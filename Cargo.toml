@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
-exclude = [ "third_party/gpui-pre-apple", "third_party/tauri-plugin-wdio-webdriver" ]
+exclude = [
+  "third_party/gpui-pre-apple",
+  "third_party/gpui-pre-macos",
+  "third_party/tauri-plugin-wdio-webdriver",
+]
 members = [
   "apps/desktop/src-tauri",
   "apps/delivery-lab",
@@ -181,14 +185,14 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 uuid = { version = "1.23.0", features = [ "serde", "v4" ] }
 walkdir = "2.5.0"
 wgpu = "29.0.3"
-# v2 (ADR 0035). GPUI Kit 0.8.0 pins gpui-pre =0.3.9, the crates.io snapshot of zed-industries/zed
-# 93d745668805029476e6d7fbb19652116fed51de (2026-10-10). If gpui-pre stops publishing, depend on that zed
+# v2 (ADR 0035). GPUI Kit 0.9.1 pins gpui-pre =0.3.12, the crates.io snapshot of zed-industries/zed
+# d2a4fb6ded7c470be25d1541281da3882495b65b. If gpui-pre stops publishing, depend on that zed
 # revision by git and map `gpui-pre*` to the git crates with `[patch.crates-io]`: same code, checked through the
 # `zed-rev` metadata (phase 0 chrome spike report, section 4). Upgrades follow ADR 0035: at most monthly, one
 # gpui-kit minor at a time, as their own change.
-gpui-kit = "=0.8.0"
-gpui = { package = "gpui-pre", version = "=0.3.9" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.9" }
+gpui-kit = "=0.9.1"
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12" }
 # The exact wgpu GPUI renders with on Linux, so an X11 fallback can share its device. V1 stays on `wgpu` 29.
 wgpu-v2 = { package = "wgpu", version = "=30.0.1" }
 windows-sys = "0.61.2"
@@ -220,6 +224,9 @@ unwrap_used = "deny"
 tauri-plugin-wdio-webdriver = { path = "third_party/tauri-plugin-wdio-webdriver" }
 # D5: GPUI's Metal renderer also honours its layer's presentsWithTransaction (third_party/gpui-pre-apple/PATCH.md).
 gpui-pre-apple = { path = "third_party/gpui-pre-apple" }
+# gpui-pre-macos 0.3.12 calls `Option::map_or_default`, which the pinned Rust 1.96 does not have
+# (third_party/gpui-pre-macos/PATCH.md).
+gpui-pre-macos = { path = "third_party/gpui-pre-macos" }
 
 # v2 release candidates (point 4 of the macOS refocus, measured before one becomes the product build). `release`
 # stays as it is: the frozen V1 builds with it.

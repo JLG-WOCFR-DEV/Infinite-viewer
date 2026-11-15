@@ -178,7 +178,7 @@ pub fn about_lines() -> Vec<String> {
     vec![
         format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")),
         "Préversion de la v2 : chrome GPUI au-dessus d’un viewport HDR natif (ADR 0035).".to_owned(),
-        "GPUI : gpui-pre 0.3.9 (zed 93d7456), gpui-kit 0.8.0 · wgpu 30.0.1".to_owned(),
+        "GPUI : gpui-pre 0.3.12 (zed d2a4fb6), gpui-kit 0.9.1 · wgpu 30.0.1".to_owned(),
         "Le catalogue de la version 1 est ouvert en lecture seule.".to_owned(),
     ]
 }

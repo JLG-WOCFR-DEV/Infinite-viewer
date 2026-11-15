@@ -59,13 +59,19 @@ mod actions {
 #[must_use]
 pub fn key_bindings() -> Vec<KeyBinding> {
     let context = Some(KEY_CONTEXT);
+    // GPUI's static bindings take explicit modifiers: the `secondary-` alias needs the running app to resolve.
+    let (first, last) = if cfg!(target_os = "macos") {
+        ("cmd-up", "cmd-down")
+    } else {
+        ("ctrl-up", "ctrl-down")
+    };
     vec![
         KeyBinding::new("up", SelectPrevious, context),
         KeyBinding::new("down", SelectNext, context),
         KeyBinding::new("home", SelectFirst, context),
         KeyBinding::new("end", SelectLast, context),
-        KeyBinding::new("secondary-up", SelectFirst, context),
-        KeyBinding::new("secondary-down", SelectLast, context),
+        KeyBinding::new(first, SelectFirst, context),
+        KeyBinding::new(last, SelectLast, context),
         KeyBinding::new("pageup", SelectPageUp, context),
         KeyBinding::new("pagedown", SelectPageDown, context),
     ]

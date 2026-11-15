@@ -56,10 +56,10 @@ pub use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Application, AsyncApp, Bounds, ClickEvent, Context,
     Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding,
     KeyDownEvent, KeyUpEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollWheelEvent, SharedString,
-    Size, Stateful, Styled, Subscription, Text, TitlebarOptions, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility,
-    canvas, div, point, px, relative, rgb, rgba, size, transparent_black,
+    MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollEvent, SharedString, Size,
+    Stateful, Styled, Subscription, Text, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, canvas, div, point, px,
+    relative, rgb, rgba, size, transparent_black,
 };
 
 /// Registers an element for headless test queries; inert without the `test-support` feature.

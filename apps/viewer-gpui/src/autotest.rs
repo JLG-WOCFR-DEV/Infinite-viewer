@@ -144,7 +144,7 @@ pub fn write_report_to(shell: &Shell, label: &str, out: &Path) -> String {
         "label": label,
         "git_sha": git_sha,
         "git_dirty": command("git", &["status", "--porcelain"]).map(|status| !status.is_empty()),
-        "gpui": "gpui-pre 0.3.9 = zed-industries/zed@93d745668805029476e6d7fbb19652116fed51de",
+        "gpui": "gpui-pre 0.3.12 = zed-industries/zed@d2a4fb6ded7c470be25d1541281da3882495b65b",
         "wgpu": "30.0.1",
         "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "machine": machine_identity(),

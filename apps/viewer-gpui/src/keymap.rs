@@ -8,7 +8,10 @@
 //! live in [`VIEWER_CONTEXT`], the whole window. Plain keys (`?`, Escape, calibration letters) live in
 //! [`PANE_CONTEXT`], the sidebar and the viewport, so typing them in a text field never triggers them.
 
-use ui_kit::KeyBinding;
+use std::rc::Rc;
+
+use ui_kit::gpui::KeyBindingContextPredicate;
+use ui_kit::{Action, App, KeyBinding};
 
 /// Key context of the whole window.
 pub const VIEWER_CONTEXT: &str = "Viewer";
@@ -483,7 +486,7 @@ pub fn shortcut(help_id: &str) -> Option<&'static Shortcut> {
 /// Whether this build binds `help_id` to an action.
 #[must_use]
 pub fn is_bound(help_id: &str) -> bool {
-    binding(help_id, "a", None).is_some()
+    action(help_id).is_some()
 }
 
 /// `key` (V1 syntax) in GPUI keystroke syntax: `primary+shift+o` becomes `secondary-shift-o`.
@@ -583,54 +586,69 @@ pub fn context_for(key: &str) -> &'static str {
     }
 }
 
-/// The binding of `help_id` to its action, or `None` when this build has no such action yet.
-fn binding(help_id: &str, keystroke: &str, context: Option<&str>) -> Option<KeyBinding> {
+/// The action `help_id` runs, or `None` when this build has no such action yet.
+fn action(help_id: &str) -> Option<Box<dyn Action>> {
     Some(match help_id {
-        "find" => KeyBinding::new(keystroke, FocusSearch, context),
-        "palette" => KeyBinding::new(keystroke, OpenPalette, context),
-        "help" => KeyBinding::new(keystroke, ShowShortcutHelp, context),
-        "close" => KeyBinding::new(keystroke, CloseOverlay, context),
-        "fullscreen" => KeyBinding::new(keystroke, ToggleFullscreen, context),
-        "diagnostics" => KeyBinding::new(keystroke, ShowDiagnostics, context),
-        "sidebar" | "calibration-sidebar" => KeyBinding::new(keystroke, ToggleSidebar, context),
-        "theme" => KeyBinding::new(keystroke, ToggleTheme, context),
-        "open-image" => KeyBinding::new(keystroke, OpenImage, context),
-        "next" => KeyBinding::new(keystroke, NextPhoto, context),
-        "previous" => KeyBinding::new(keystroke, PreviousPhoto, context),
-        "zoom-in" => KeyBinding::new(keystroke, ZoomIn, context),
-        "zoom-out" => KeyBinding::new(keystroke, ZoomOut, context),
-        "fit" => KeyBinding::new(keystroke, FitPhoto, context),
-        "actual" => KeyBinding::new(keystroke, ActualSize, context),
-        "toggle-inspect" => KeyBinding::new(keystroke, ToggleFit, context),
-        "quit" => KeyBinding::new(keystroke, Quit, context),
-        "calibration-animation" => KeyBinding::new(keystroke, ToggleAnimation, context),
-        "calibration-popover" => KeyBinding::new(keystroke, TogglePopover, context),
-        "calibration-readback" => KeyBinding::new(keystroke, ReadBack, context),
-        "calibration-report" => KeyBinding::new(keystroke, WriteReport, context),
+        "find" => Box::new(FocusSearch),
+        "palette" => Box::new(OpenPalette),
+        "help" => Box::new(ShowShortcutHelp),
+        "close" => Box::new(CloseOverlay),
+        "fullscreen" => Box::new(ToggleFullscreen),
+        "diagnostics" => Box::new(ShowDiagnostics),
+        "sidebar" | "calibration-sidebar" => Box::new(ToggleSidebar),
+        "theme" => Box::new(ToggleTheme),
+        "open-image" => Box::new(OpenImage),
+        "next" => Box::new(NextPhoto),
+        "previous" => Box::new(PreviousPhoto),
+        "zoom-in" => Box::new(ZoomIn),
+        "zoom-out" => Box::new(ZoomOut),
+        "fit" => Box::new(FitPhoto),
+        "actual" => Box::new(ActualSize),
+        "toggle-inspect" => Box::new(ToggleFit),
+        "quit" => Box::new(Quit),
+        "calibration-animation" => Box::new(ToggleAnimation),
+        "calibration-popover" => Box::new(TogglePopover),
+        "calibration-readback" => Box::new(ReadBack),
+        "calibration-report" => Box::new(WriteReport),
         _ => return None,
     })
 }
 
-/// The bindings of every entry this build implements, for `mac` or the other platforms.
+/// The bindings of every entry this build implements, for the platform `cx` runs on.
+///
+/// GPUI resolves `secondary-` from the host it reports, and so does the choice between an entry's macOS keys and
+/// its other keys. A keystroke GPUI refuses is logged and left unbound; a test parses every key of the registry.
 #[must_use]
-pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
+pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let mac = cx.platform_info().is_mac();
     let mut bindings = Vec::new();
     for shortcut in all_shortcuts() {
         for key in shortcut.platform_keys(mac) {
             // `?` is Shift-/ on the layouts GPUI matches by key code; bind both spellings.
-            let keystrokes: &[&str] = if *key == "?" { &["?", "shift-/"] } else { &[] };
-            let converted = gpui_keystroke(key);
-            let keystrokes = if keystrokes.is_empty() {
-                vec![converted.as_str()]
+            let keystrokes = if *key == "?" {
+                vec!["?".to_owned(), "shift-/".to_owned()]
             } else {
-                keystrokes.to_vec()
+                vec![gpui_keystroke(key)]
             };
             for keystroke in keystrokes {
-                if let Some(binding) = binding(shortcut.help_id, keystroke, Some(context_for(key))) {
-                    bindings.push(binding);
+                let Some(action) = action(shortcut.help_id) else {
+                    continue;
+                };
+                match bind(&keystroke, action, context_for(key), cx) {
+                    Ok(binding) => bindings.push(binding),
+                    Err(error) => {
+                        tracing::error!(help_id = shortcut.help_id, %keystroke, %error, "shortcut left unbound");
+                    }
                 }
             }
         }
     }
     bindings
+}
+
+/// `keystroke` bound to `action` in the key context `context`.
+fn bind(keystroke: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Result<KeyBinding, String> {
+    let predicate = KeyBindingContextPredicate::parse(context).map_err(|error| error.to_string())?;
+    KeyBinding::load(keystroke, action, Some(Rc::new(predicate)), false, None, cx)
+        .map_err(|error| error.to_string())
 }
