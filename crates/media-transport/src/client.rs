@@ -3,8 +3,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -70,6 +71,63 @@ struct Grant {
     lease: Lease,
     job: u64,
     answer: SyncSender<Outcome>,
+    /// The holder gave the decode up and left. The slot stays taken until the worker answers for this job: only
+    /// then is it certain that the worker writes nothing more under the slot's name.
+    abandoned: bool,
+}
+
+/// A way to give a decode up ([`DecodeClient::decode_unless`]). Cloning shares it. It serves one decode at a time.
+#[derive(Clone, Default)]
+pub struct Cancellation(Arc<CancellationState>);
+
+#[derive(Default)]
+struct CancellationState {
+    cancelled: AtomicBool,
+    /// The decode in flight, while there is one.
+    target: Mutex<Option<Target>>,
+}
+
+struct Target {
+    shared: Weak<Shared>,
+    lease: Lease,
+    job: u64,
+}
+
+impl Cancellation {
+    /// Gives the decode up. The call that waits for it answers [`TransportError::Cancelled`] at once, unless the
+    /// worker's answer had already arrived; the worker is told, and stops as soon as it can. A decode started
+    /// with this cancellation afterwards is given up before it is asked of the worker.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        self.abandon_target();
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    fn target(&self) -> MutexGuard<'_, Option<Target>> {
+        self.0.target.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn abandon_target(&self) {
+        let target = self.target().take();
+        if let Some(target) = target
+            && let Some(shared) = target.shared.upgrade()
+        {
+            shared.abandon(target.lease, target.job);
+        }
+    }
+}
+
+impl std::fmt::Debug for Cancellation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Cancellation")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -84,6 +142,7 @@ struct Shared {
     session: u64,
     state: Mutex<State>,
     freed: Condvar,
+    stdin: Mutex<Option<ChildStdin>>,
 }
 
 impl Shared {
@@ -111,7 +170,12 @@ impl Shared {
                 };
                 let job = state.next_job;
                 let (answer, outcome) = mpsc::sync_channel(1);
-                state.slots[index] = Some(Grant { lease, job, answer });
+                state.slots[index] = Some(Grant {
+                    lease,
+                    job,
+                    answer,
+                    abandoned: false,
+                });
                 return Ok((index, lease, job, outcome));
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -126,12 +190,13 @@ impl Shared {
         }
     }
 
-    /// Ends a lease. Its generation is dead from here on, whatever the worker still sends.
+    /// Ends a lease. Its generation is dead from here on, whatever the worker still sends. A lease whose decode
+    /// was given up stays until the worker answers ([`Self::deliver`]).
     fn release(&self, index: usize, generation: u64) {
         let mut state = self.state();
         if state.slots[index]
             .as_ref()
-            .is_some_and(|grant| grant.lease.generation == generation)
+            .is_some_and(|grant| grant.lease.generation == generation && !grant.abandoned)
         {
             state.slots[index] = None;
         }
@@ -139,9 +204,37 @@ impl Shared {
         self.freed.notify_all();
     }
 
+    /// Gives the decode of `lease` up: its holder is answered [`TransportError::Cancelled`] and the worker is told.
+    /// Nothing happens when the worker's answer is already there, or the lease is over.
+    fn abandon(&self, lease: Lease, job: u64) {
+        let mut state = self.state();
+        let abandoned = match state.slots.get_mut(usize::from(lease.slot)) {
+            Some(Some(grant)) if grant.lease == lease && grant.job == job && !grant.abandoned => {
+                // A full channel holds the worker's answer: the decode was faster than its cancellation.
+                grant.abandoned = grant.answer.try_send(Err(TransportError::Cancelled)).is_ok();
+                grant.abandoned
+            }
+            _ => false,
+        };
+        drop(state);
+        if abandoned {
+            // A worker that cannot be told is gone, and `worker_exited` then ends every lease.
+            let _ = self.send(&Command::Cancel { job });
+        }
+    }
+
     fn deliver(&self, lease: Lease, job: u64, outcome: Outcome) {
-        let state = self.state();
-        match state.slots.get(usize::from(lease.slot)) {
+        let mut state = self.state();
+        let index = usize::from(lease.slot);
+        match state.slots.get(index) {
+            Some(Some(grant)) if grant.lease == lease && grant.job == job && grant.abandoned => {
+                // The worker is done with a decode that was given up: whatever it published is removed, and the
+                // slot is free again.
+                state.slots[index] = None;
+                drop(state);
+                crate::region::remove_slot(self.session, lease.slot);
+                self.freed.notify_all();
+            }
             Some(Some(grant)) if grant.lease == lease && grant.job == job => {
                 // The holder may have just given up: nothing is waiting then, and it cleans up.
                 let _ = grant.answer.try_send(outcome);
@@ -156,12 +249,28 @@ impl Shared {
         }
     }
 
+    fn send(&self, command: &Command) -> Result<(), TransportError> {
+        let mut line = serde_json::to_vec(command).map_err(|e| TransportError::Protocol(e.to_string()))?;
+        line.push(b'\n');
+        let mut guard = self.stdin.lock().unwrap_or_else(PoisonError::into_inner);
+        let stdin = guard.as_mut().ok_or(TransportError::WorkerExited)?;
+        let written = stdin.write_all(&line).and_then(|()| stdin.flush());
+        drop(guard);
+        written.map_err(|_| TransportError::WorkerExited)
+    }
+
     /// The worker is gone: nothing it wrote will be claimed.
     fn worker_exited(&self) {
         let mut state = self.state();
         state.exited = true;
         for grant in state.slots.iter().flatten() {
             let _ = grant.answer.try_send(Err(TransportError::WorkerExited));
+        }
+        // Nothing will answer for the decodes that were given up.
+        for slot in &mut state.slots {
+            if slot.as_ref().is_some_and(|grant| grant.abandoned) {
+                *slot = None;
+            }
         }
         drop(state);
         remove_session(self.session);
@@ -176,7 +285,6 @@ pub struct DecodeClient {
     shared: Arc<Shared>,
     options: ClientOptions,
     child: Child,
-    stdin: Mutex<Option<ChildStdin>>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -211,6 +319,7 @@ impl DecodeClient {
             session,
             state: Mutex::default(),
             freed: Condvar::new(),
+            stdin: Mutex::new(Some(stdin)),
         });
         let (ready, greeted) = mpsc::sync_channel(1);
         let listener = Arc::clone(&shared);
@@ -219,7 +328,6 @@ impl DecodeClient {
             shared,
             options,
             child,
-            stdin: Mutex::new(Some(stdin)),
             reader: Some(reader),
         };
         match greeted.recv_timeout(WORKER_GRACE) {
@@ -239,8 +347,26 @@ impl DecodeClient {
     /// Returns [`TransportError::Decode`] when the file cannot be decoded, [`TransportError::WorkerExited`] when the
     /// worker died, [`TransportError::LeaseExpired`] when it took too long, and any failure of the region's checks.
     pub fn decode(&self, path: &Path) -> Result<DecodedImage, TransportError> {
+        self.decode_unless(path, &Cancellation::default())
+    }
+
+    /// [`Self::decode`], which `cancellation` may give up from another thread.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode`], and [`TransportError::Cancelled`] when the decode was given up: this call then answers
+    /// at once, without waiting for the worker to stop.
+    pub fn decode_unless(
+        &self,
+        path: &Path,
+        cancellation: &Cancellation,
+    ) -> Result<DecodedImage, TransportError> {
+        if cancellation.is_cancelled() {
+            return Err(TransportError::Cancelled);
+        }
         let (index, lease, job, outcome) = self.shared.acquire(self.options.slot_timeout)?;
-        let result = self.run(lease, job, path, &outcome);
+        let result = self.run(lease, job, path, &outcome, cancellation);
+        cancellation.target().take();
         self.shared.release(index, lease.generation);
         result
     }
@@ -251,6 +377,7 @@ impl DecodeClient {
         job: u64,
         path: &Path,
         outcome: &mpsc::Receiver<Outcome>,
+        cancellation: &Cancellation,
     ) -> Result<DecodedImage, TransportError> {
         let name = RegionName::new(self.shared.session, lease.slot);
         self.send(&Command::Decode {
@@ -259,6 +386,16 @@ impl DecodeClient {
             path: path.to_owned(),
             max_pixels: self.options.max_pixels,
         })?;
+        // The worker knows the job from here on: giving it up now tells the worker, which answers for it.
+        *cancellation.target() = Some(Target {
+            shared: Arc::downgrade(&self.shared),
+            lease,
+            job,
+        });
+        if cancellation.is_cancelled() {
+            // Given up while the command was on its way: `cancel` found nothing to abandon then.
+            cancellation.abandon_target();
+        }
         match outcome.recv_timeout(self.options.lease_timeout) {
             Ok(Ok(byte_len)) => {
                 ImageRegion::open(&name, self.shared.session, lease.generation, byte_len)?.into_image()
@@ -273,13 +410,7 @@ impl DecodeClient {
     }
 
     fn send(&self, command: &Command) -> Result<(), TransportError> {
-        let mut line = serde_json::to_vec(command).map_err(|e| TransportError::Protocol(e.to_string()))?;
-        line.push(b'\n');
-        let mut guard = self.stdin.lock().unwrap_or_else(PoisonError::into_inner);
-        let stdin = guard.as_mut().ok_or(TransportError::WorkerExited)?;
-        let written = stdin.write_all(&line).and_then(|()| stdin.flush());
-        drop(guard);
-        written.map_err(|_| TransportError::WorkerExited)
+        self.shared.send(command)
     }
 
     /// Whether the worker is still running.
@@ -296,7 +427,13 @@ impl DecodeClient {
 
     fn stop(&mut self) {
         let _ = self.send(&Command::Shutdown);
-        drop(self.stdin.lock().unwrap_or_else(PoisonError::into_inner).take());
+        drop(
+            self.shared
+                .stdin
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
         let deadline = Instant::now() + WORKER_GRACE;
         while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
             thread::sleep(EXIT_POLL);
@@ -343,6 +480,7 @@ fn listen(
             Ok(Event::Failed { job, lease, message }) => {
                 shared.deliver(lease, job, Err(TransportError::Decode(message)));
             }
+            Ok(Event::Cancelled { job, lease }) => shared.deliver(lease, job, Err(TransportError::Cancelled)),
             // A worker that writes anything else cannot be trusted with the next lease either.
             Err(error) => {
                 tracing::warn!(%error, "the worker sent an unreadable event");

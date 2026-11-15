@@ -9,6 +9,10 @@
 //! - the host maps the region, removes its name at once, checks everything against its lease, and hands out a
 //!   [`DecodedImage`](decoded_image::DecodedImage) that reads the mapping directly.
 //!
+//! The host may give a decode up ([`Cancellation`]). Its call answers at once; the slot stays taken until the worker
+//! has answered for that job, so that a decode given up never writes under a name that already serves another
+//! lease.
+//!
 //! Slot names are few and known, so whatever is left behind by a crash can be removed: by the host when the worker
 //! dies, by the worker when the host dies, and at the next start when both did. Generations reject what a stale
 //! lease left in a recycled slot.
@@ -21,7 +25,7 @@ mod description;
 mod protocol;
 mod region;
 
-pub use client::{ClientOptions, DecodeClient};
+pub use client::{Cancellation, ClientOptions, DecodeClient};
 pub use description::ImageDescription;
 pub use protocol::{Command, Event, Lease, PROTOCOL_VERSION};
 pub use region::{
@@ -65,4 +69,6 @@ pub enum TransportError {
     NoFreeSlot,
     #[error("the decode failed: {0}")]
     Decode(String),
+    #[error("the decode was given up")]
+    Cancelled,
 }

@@ -25,6 +25,9 @@
 //! from memory, without the worker, when the file has not changed since. A request for a photo whose decode ahead
 //! is still running waits for it instead of decoding the file twice. The worker's own memory budget (lot B1)
 //! bounds what decodes at once; nothing is decoded ahead of a photo too large to be kept.
+//!
+//! A decode ahead is given up as soon as a request arrives for another file: the session is going elsewhere, and
+//! that request must not wait behind it in the worker. The worker stops as soon as it can (`decode-worker`).
 
 use std::fs::File;
 use std::io::BufReader;
@@ -34,7 +37,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use decoded_image::DecodedImage;
-use media_transport::{ClientOptions, DecodeClient, TransportError};
+use media_transport::{Cancellation, ClientOptions, DecodeClient, TransportError};
 use preview_cache::{DEFAULT_BUDGET_BYTES, DEFAULT_MAX_EDGE, PreviewCache, PreviewKey, Stored};
 
 use crate::catalog::group_digits;
@@ -239,6 +242,8 @@ struct Ahead {
     path: PathBuf,
     done: Mutex<bool>,
     finished: Condvar,
+    /// Gives the decode up when the session goes to another photo.
+    cancellation: Cancellation,
 }
 
 /// A decode ahead of a photo the session will show next, planned on the UI thread and run off it.
@@ -258,11 +263,15 @@ impl Prefetch {
         let Some(stamp) = FileStamp::of(path) else {
             return false;
         };
-        match self.service.decode_in_worker(path) {
+        match self.service.decode_in_worker(path, &self.ahead.cancellation) {
             Ok(image) => {
                 let image = Arc::new(image);
                 self.service.remember_unsaved(path, None, &image);
                 self.service.keep(path, Some(stamp), image)
+            }
+            Err(ViewerError::Superseded) => {
+                tracing::info!(target: "images", "the decode ahead was given up: the session went elsewhere");
+                false
             }
             Err(error) => {
                 tracing::info!(target: "images", %error, "the photo ahead could not be decoded");
@@ -392,15 +401,21 @@ impl ImageService {
     /// [`ViewerError::WorkerUnavailable`] when the worker cannot start, [`ViewerError::WorkerDied`] when it died
     /// during this decode, and the other decode variants of [`ViewerError::from_decode`].
     pub fn decode(&self, ticket: Ticket, path: &Path) -> Result<ImageInfo, ViewerError> {
+        // The session is going to `path`: a decode ahead of another file is no longer wanted, and this request
+        // must not wait behind it.
+        self.give_up_prefetches_except(path);
         // A decode ahead of this very file is running: its answer is this request's.
-        self.wait_for_prefetch(path);
+        let waited = self.wait_for_prefetch(path);
         let stamp = FileStamp::of(path);
         let kept = stamp.and_then(|stamp| self.take_neighbour(path, stamp));
         let image = if let Some(image) = kept {
             tracing::info!(target: "images", "image taken from the decoded neighbours");
             image
+        } else if waited && !self.is_latest(ticket) {
+            // The decode ahead it waited for was given up by a later request, which replaced this one too.
+            return Err(ViewerError::Superseded);
         } else {
-            Arc::new(self.decode_in_worker(path)?)
+            Arc::new(self.decode_in_worker(path, &Cancellation::default())?)
         };
         let info = ImageInfo::of(file_name(path), &image);
         tracing::info!(
@@ -421,16 +436,35 @@ impl ImageService {
         Ok(info)
     }
 
-    /// Asks the worker for `path`, starting it if needed. **Blocks.**
-    fn decode_in_worker(&self, path: &Path) -> Result<DecodedImage, ViewerError> {
+    /// Asks the worker for `path`, starting it if needed. **Blocks**, until `cancellation` gives the decode up:
+    /// the answer is then [`ViewerError::Superseded`].
+    fn decode_in_worker(
+        &self,
+        path: &Path,
+        cancellation: &Cancellation,
+    ) -> Result<DecodedImage, ViewerError> {
         let client = self.client()?;
         self.inner.decodes.fetch_add(1, Ordering::AcqRel);
-        client.decode(path).map_err(|error| {
+        client.decode_unless(path, cancellation).map_err(|error| {
             let error = ViewerError::from_decode(error, client.is_alive());
-            let causes = crate::error::causes(&error);
-            tracing::warn!(target: "images", %error, %causes, "decode failed");
+            if !matches!(error, ViewerError::Superseded) {
+                let causes = crate::error::causes(&error);
+                tracing::warn!(target: "images", %error, %causes, "decode failed");
+            }
             error
         })
+    }
+
+    /// Gives up the decodes ahead of every file but `path`.
+    fn give_up_prefetches_except(&self, path: &Path) {
+        let unwanted: Vec<Cancellation> = lock(&self.inner.ahead)
+            .iter()
+            .filter(|ahead| ahead.path != path)
+            .map(|ahead| ahead.cancellation.clone())
+            .collect();
+        for cancellation in unwanted {
+            cancellation.cancel();
+        }
     }
 
     /// Makes `image` the current one when `ticket` is still the latest request, and keeps the image it replaces
@@ -511,6 +545,7 @@ impl ImageService {
             path: path.to_owned(),
             done: Mutex::new(false),
             finished: Condvar::new(),
+            cancellation: Cancellation::default(),
         });
         running.push(Arc::clone(&ahead));
         drop(running);
@@ -520,20 +555,21 @@ impl ImageService {
         })
     }
 
-    /// Waits for the decode ahead of `path`, if one is running. **Blocks.**
-    fn wait_for_prefetch(&self, path: &Path) {
+    /// Waits for the decode ahead of `path`, if one is running, and answers whether it waited. **Blocks.**
+    fn wait_for_prefetch(&self, path: &Path) -> bool {
         let running = lock(&self.inner.ahead)
             .iter()
             .find(|ahead| ahead.path == path)
             .map(Arc::clone);
         let Some(ahead) = running else {
-            return;
+            return false;
         };
         let mut done = lock(&ahead.done);
         while !*done {
             done = ahead.finished.wait(done).unwrap_or_else(PoisonError::into_inner);
         }
         drop(done);
+        true
     }
 
     /// Notes that the preview of `image` is still to write, when the service has a preview cache.

@@ -135,6 +135,9 @@ pub enum DecodeError {
     Conversion(#[from] ConversionError),
     #[error(transparent)]
     Contract(#[from] ContractError),
+    /// The caller asked the conversion to stop ([`Staged::convert_into_while`]): the file is not at fault.
+    #[error("the decode was stopped")]
+    Stopped,
 }
 
 /// Recognises a container from its file extension, then its leading bytes, as the V1 worker does: RAW families

@@ -1,7 +1,7 @@
 //! The budget's admission rules, with real threads where an order must be shown.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -87,14 +87,17 @@ fn decodes_are_admitted_in_the_order_they_asked() {
     };
     // Let the large one take its place in the queue.
     thread::sleep(SETTLE);
+    // The small one fits beside the decode running, not beside the large one: once the large one is admitted,
+    // the small one can only follow it, so the order the test reads is the order of admission and not a race
+    // between two threads that were admitted together.
     assert!(
-        budget.try_admit(GIB).is_none(),
+        budget.try_admit(2 * GIB).is_none(),
         "a small decode does not jump the queue, though it would fit"
     );
     let small = {
         let budget = Arc::clone(&budget);
         thread::spawn(move || {
-            let permit = budget.admit(GIB);
+            let permit = budget.admit(2 * GIB);
             let _ = admitted.send("small");
             drop(permit);
         })
@@ -140,4 +143,89 @@ fn several_waiting_decodes_that_fit_start_together() {
     for thread in waiting {
         assert!(thread.join().is_ok());
     }
+}
+
+/// A decode given up while it waits leaves the queue at once, and the one behind it takes its turn.
+#[test]
+fn a_decode_given_up_while_it_waits_lets_the_next_one_through() {
+    let budget = Arc::new(Budget::new(GIB));
+    let running = budget.admit(GIB);
+    let wanted = Arc::new(AtomicBool::new(true));
+    let (answers, answered) = mpsc::channel();
+    let given_up = {
+        let (budget, wanted, answers) = (Arc::clone(&budget), Arc::clone(&wanted), answers.clone());
+        thread::spawn(move || {
+            let permit = budget.admit_while(GIB, &|| wanted.load(Ordering::SeqCst));
+            let _ = answers.send(("given up", permit.is_some()));
+        })
+    };
+    thread::sleep(SETTLE);
+    let behind = {
+        let budget = Arc::clone(&budget);
+        thread::spawn(move || {
+            let permit = budget.admit_while(GIB, &|| true);
+            let _ = answers.send(("behind", permit.is_some()));
+        })
+    };
+    thread::sleep(SETTLE);
+    assert!(answered.try_recv().is_err(), "both wait for the decode running");
+    wanted.store(false, Ordering::SeqCst);
+    budget.wake();
+    assert_eq!(
+        answered.recv_timeout(SETTLE * 10),
+        Ok(("given up", false)),
+        "it leaves without waiting for room"
+    );
+    assert!(
+        answered.try_recv().is_err(),
+        "the one behind still waits for room"
+    );
+    drop(running);
+    assert_eq!(answered.recv_timeout(SETTLE * 10), Ok(("behind", true)));
+    for thread in [given_up, behind] {
+        assert!(thread.join().is_ok());
+    }
+    assert_eq!(budget.load(), (0, 0));
+    assert!(budget.try_admit(1).is_some(), "nobody is left in the queue");
+}
+
+/// A decode given up further back in the queue is skipped when its turn comes.
+#[test]
+fn a_decode_given_up_behind_another_is_skipped_at_its_turn() {
+    let budget = Arc::new(Budget::new(GIB));
+    let running = budget.admit(GIB);
+    let wanted = Arc::new(AtomicBool::new(true));
+    let (answers, answered) = mpsc::channel();
+    let wait = |name: &'static str, wanted: Option<Arc<AtomicBool>>| {
+        let (budget, answers) = (Arc::clone(&budget), answers.clone());
+        let thread = thread::spawn(move || {
+            let permit = budget.admit_while(GIB, &|| {
+                wanted.as_ref().is_none_or(|wanted| wanted.load(Ordering::SeqCst))
+            });
+            let _ = answers.send((name, permit.is_some()));
+            // Held until the test has seen who ran.
+            thread::sleep(SETTLE);
+        });
+        thread::sleep(SETTLE);
+        thread
+    };
+    let threads = [
+        wait("first", None),
+        wait("given up", Some(Arc::clone(&wanted))),
+        wait("last", None),
+    ];
+    wanted.store(false, Ordering::SeqCst);
+    budget.wake();
+    assert_eq!(answered.recv_timeout(SETTLE * 10), Ok(("given up", false)));
+    drop(running);
+    assert_eq!(answered.recv_timeout(SETTLE * 10), Ok(("first", true)));
+    assert_eq!(
+        answered.recv_timeout(SETTLE * 10),
+        Ok(("last", true)),
+        "its place is skipped"
+    );
+    for thread in threads {
+        assert!(thread.join().is_ok());
+    }
+    assert_eq!(budget.load(), (0, 0));
 }

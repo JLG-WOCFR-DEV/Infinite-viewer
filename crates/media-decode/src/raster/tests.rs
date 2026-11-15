@@ -8,7 +8,8 @@ use decoded_image::{GainMap, GainMapChannel, GainMapMetadata, f16};
 use image::metadata::Orientation;
 
 use super::{
-    Pixels, Raster, RowSource, Samples, content_peak, convert_pixels, finish, orient_gain_map, turned_size,
+    Pixels, Raster, RowSource, Samples, content_peak, convert_pixels, convert_pixels_while, finish,
+    orient_gain_map, turned_size,
 };
 use crate::DecodeError;
 use crate::readers::plain_source;
@@ -145,6 +146,44 @@ fn rows_are_read_a_band_at_a_time() -> TestResult {
         // Three rows a band: 39 pixels of 13 across.
         convert_pixels(staged, &source, 39, &mut pixels)?;
         assert_eq!(asked.get(), (3, samples().len()), "{orientation:?}");
+    }
+    Ok(())
+}
+
+/// A conversion that is no longer wanted stops before its next band: the codec is asked for no more rows.
+#[test]
+fn a_conversion_that_is_no_longer_wanted_stops_before_its_next_band() -> TestResult {
+    let (width, height) = SIZE;
+    for orientation in [Orientation::NoTransforms, Orientation::Rotate90] {
+        let source = plain_source("tiff", 16, false, None, orientation)?;
+        let mut pixels = vec![f16::ZERO; samples().len()];
+        let asked = Asked::default();
+        let staged = || Pixels::Rows {
+            width,
+            height,
+            channels: 4,
+            rows: Box::new(Rows::new(&asked)),
+        };
+        // Wanted before the work and before the first band of three rows, then no longer.
+        let answers = Cell::new(0);
+        let wanted = || {
+            answers.set(answers.get() + 1);
+            answers.get() <= 2
+        };
+        assert!(
+            matches!(
+                convert_pixels_while(staged(), &source, 39, &mut pixels, &wanted),
+                Err(DecodeError::Stopped)
+            ),
+            "{orientation:?}"
+        );
+        assert_eq!(asked.get(), (3, 3 * 13 * 4), "one band was read, {orientation:?}");
+        // Not wanted from the start: nothing is read.
+        assert!(matches!(
+            convert_pixels_while(staged(), &source, 39, &mut pixels, &|| false),
+            Err(DecodeError::Stopped)
+        ));
+        assert_eq!(asked.get(), (3, 3 * 13 * 4), "{orientation:?}");
     }
     Ok(())
 }

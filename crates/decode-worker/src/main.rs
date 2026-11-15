@@ -6,17 +6,20 @@
 //!
 //! Decodes are admitted by a memory budget ([`budget`], lot B1): each is costed from its file's header, and waits
 //! when it does not fit beside those running. `--memory-budget <bytes>` sets the budget.
+//!
+//! The host may give a decode up ([`jobs`]). One that waits for a decode thread or for the budget stops at once.
+//! One that runs stops at its next check: before the codec, after it, and before each band of an image converted
+//! a band at a time. A codec that has started is not interrupted. A decode given up leaves no region.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use media_decode::{Limits, decode_staged, probe};
+use media_decode::{DecodeError, Limits, decode_staged, probe};
 use media_transport::{
-    Command, Event, ImageDescription, Lease, PROTOCOL_VERSION, Publication, RegionName, RegionWriter, Stage,
+    Command, Event, ImageDescription, PROTOCOL_VERSION, Publication, RegionName, RegionWriter, Stage,
     remove_session,
 };
 
@@ -25,17 +28,25 @@ use media_transport::{
 const DECODE_THREADS: usize = 2;
 
 mod budget;
+mod jobs;
 
 use budget::{Budget, DEFAULT_MEMORY_BUDGET};
+use jobs::{Cancelled, Job, Jobs};
 
 #[cfg(feature = "fault-injection")]
 mod fault;
 
-struct Job {
-    id: u64,
-    lease: Lease,
-    path: std::path::PathBuf,
-    max_pixels: u64,
+/// Why a decode published nothing.
+enum Failure {
+    /// The host gave it up.
+    GivenUp,
+    Failed(String),
+}
+
+impl Failure {
+    fn of(error: &impl ToString) -> Self {
+        Self::Failed(error.to_string())
+    }
 }
 
 fn main() -> ExitCode {
@@ -70,16 +81,15 @@ fn main() -> ExitCode {
     if send(&output, &ready).is_err() {
         return ExitCode::FAILURE;
     }
-    let (jobs, queue) = mpsc::channel();
-    let queue = Arc::new(Mutex::new(queue));
+    let jobs = Arc::new(Jobs::default());
     let workers: Vec<_> = (0..DECODE_THREADS)
         .map(|_| {
-            let (queue, output, budget) = (Arc::clone(&queue), Arc::clone(&output), Arc::clone(&budget));
-            thread::spawn(move || work(session, &queue, &output, &budget))
+            let (jobs, output, budget) = (Arc::clone(&jobs), Arc::clone(&output), Arc::clone(&budget));
+            thread::spawn(move || work(session, &jobs, &output, &budget))
         })
         .collect();
-    read_commands(&jobs);
-    drop(jobs);
+    read_commands(&jobs, &output, &budget);
+    jobs.close();
     for worker in workers {
         let _ = worker.join();
     }
@@ -87,8 +97,9 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Queues decodes until a shutdown, or until stdin ends because the host is gone.
-fn read_commands(jobs: &Sender<Job>) {
+/// Queues decodes and gives up those the host no longer wants, until a shutdown, or until stdin ends because the
+/// host is gone.
+fn read_commands(jobs: &Jobs, output: &Mutex<std::io::Stdout>, budget: &Budget) {
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         match serde_json::from_str::<Command>(&line) {
@@ -97,17 +108,21 @@ fn read_commands(jobs: &Sender<Job>) {
                 lease,
                 path,
                 max_pixels,
-            }) => {
-                let job = Job {
-                    id: job,
-                    lease,
-                    path,
-                    max_pixels,
-                };
-                if jobs.send(job).is_err() {
-                    break;
+            }) => jobs.push(Job::new(job, lease, path, max_pixels)),
+            Ok(Command::Cancel { job }) => match jobs.cancel(job) {
+                Cancelled::BeforeItStarted(job) => {
+                    let event = Event::Cancelled {
+                        job: job.id,
+                        lease: job.lease,
+                    };
+                    if send(output, &event).is_err() {
+                        break;
+                    }
                 }
-            }
+                // It may be waiting for the budget.
+                Cancelled::WhileItRuns => budget.wake(),
+                Cancelled::Unknown => {}
+            },
             Ok(Command::Shutdown) => break,
             Err(error) => {
                 tracing::error!(%error, "unreadable command");
@@ -117,22 +132,28 @@ fn read_commands(jobs: &Sender<Job>) {
     }
 }
 
-fn work(session: u64, queue: &Mutex<Receiver<Job>>, output: &Mutex<std::io::Stdout>, budget: &Budget) {
-    loop {
-        let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(job) = job else { return };
+fn work(session: u64, jobs: &Jobs, output: &Mutex<std::io::Stdout>, budget: &Budget) {
+    while let Some(job) = jobs.next() {
         let event = match decode(session, &job, budget) {
             Ok(byte_len) => Event::Decoded {
                 job: job.id,
                 lease: job.lease,
                 byte_len,
             },
-            Err(message) => Event::Failed {
+            Err(Failure::GivenUp) => {
+                tracing::debug!(job = job.id, "decode given up");
+                Event::Cancelled {
+                    job: job.id,
+                    lease: job.lease,
+                }
+            }
+            Err(Failure::Failed(message)) => Event::Failed {
                 job: job.id,
                 lease: job.lease,
                 message,
             },
         };
+        jobs.answered(job.id);
         #[cfg(feature = "fault-injection")]
         fault::before_report();
         if send(output, &event).is_err() {
@@ -141,12 +162,23 @@ fn work(session: u64, queue: &Mutex<Receiver<Job>>, output: &Mutex<std::io::Stdo
     }
 }
 
-fn read(job: &Job) -> Result<Vec<u8>, String> {
-    std::fs::read(&job.path).map_err(|error| format!("the file cannot be read: {}", error.kind()))
+fn read(job: &Job) -> Result<Vec<u8>, Failure> {
+    std::fs::read(&job.path)
+        .map_err(|error| Failure::Failed(format!("the file cannot be read: {}", error.kind())))
+}
+
+/// `Ok` while the host still wants the job.
+fn still_wanted(job: &Job) -> Result<(), Failure> {
+    if job.wanted() {
+        Ok(())
+    } else {
+        Err(Failure::GivenUp)
+    }
 }
 
 /// Reads, decodes and publishes one file. Messages name no path: the host knows which file it asked for.
-fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
+fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, Failure> {
+    still_wanted(job)?;
     let bytes = read(job)?;
     let extension = Path::new(&job.path)
         .extension()
@@ -163,14 +195,17 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
         // While it waits for room, the decode holds nothing: the file is read again once it is admitted.
         drop(bytes);
         tracing::info!(job = job.id, cost, "decode waits for the memory budget");
-        let permit = budget.admit(cost);
+        let permit = budget
+            .admit_while(cost, &|| job.wanted())
+            .ok_or(Failure::GivenUp)?;
         (permit, read(job)?)
     };
     let (running, in_flight) = budget.load();
     tracing::debug!(job = job.id, cost, running, in_flight, "decode admitted");
+    still_wanted(job)?;
     // The staged image takes the file: it frees it once the codec has run, or reads it band by band as it
     // converts, when the codec can.
-    let staged = decode_staged(bytes, extension, limits).map_err(|error| error.to_string())?;
+    let staged = decode_staged(bytes, extension, limits).map_err(|error| Failure::of(&error))?;
     let name = RegionName::new(session, job.lease.slot);
     let publication = Publication {
         name: &name,
@@ -179,24 +214,34 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
     };
     #[cfg(feature = "fault-injection")]
     fault::before_publishing();
-    let pixel_samples = staged.pixel_samples().map_err(|error| error.to_string())?;
+    // The codec has run, and cannot be interrupted: this is the first point where a decode given up meanwhile
+    // stops.
+    still_wanted(job)?;
+    let pixel_samples = staged.pixel_samples().map_err(|error| Failure::of(&error))?;
     let mut writer = RegionWriter::create(
         &publication,
         pixel_samples,
         staged.gain_map_samples(),
         &mut reached,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| Failure::of(&error))?;
     // The pixels are converted straight into the shared region: the f16 image is held once, not twice.
-    let (pixels, map) = writer.samples_mut().map_err(|error| error.to_string())?;
-    let converted = staged.convert_into(pixels).map_err(|error| error.to_string())?;
+    let (pixels, map) = writer.samples_mut().map_err(|error| Failure::of(&error))?;
+    let converted = staged
+        .convert_into_while(pixels, &|| job.wanted())
+        .map_err(|error| match error {
+            DecodeError::Stopped => Failure::GivenUp,
+            other => Failure::of(&other),
+        })?;
     if let Some(gain_map) = &converted.gain_map {
         if map.len() != gain_map.samples().len() {
-            return Err("the gain map changed size".to_owned());
+            return Err(Failure::Failed("the gain map changed size".to_owned()));
         }
         map.copy_from_slice(gain_map.samples());
     }
     reached(Stage::HalfWritten);
+    // A writer dropped here removes its region: the host holds the slot until this job is answered.
+    still_wanted(job)?;
     let description = ImageDescription::of_parts(
         converted.width,
         converted.height,
@@ -206,7 +251,7 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, String> {
     );
     let published = writer
         .finish(&description, &mut reached)
-        .map_err(|error| error.to_string());
+        .map_err(|error| Failure::of(&error));
     // The share is given back once the region is complete and the decode's own copies are gone.
     drop(converted);
     drop(permit);

@@ -43,6 +43,10 @@ pub enum ViewerError {
     /// The worker answered, but its image could not be received (a region check failed, or no slot came free).
     #[error("the decoded image cannot be received")]
     ImageTransport(#[source] TransportError),
+    /// The request was given up because a later one replaced it. The shell keeps only the latest request's answer,
+    /// so this one is never shown.
+    #[error("the request was replaced by a later one")]
+    Superseded,
     /// A folder was opened and none of its files is an image candidate.
     #[error("the opened folder holds no image candidate")]
     NoPhotoInFolder,
@@ -55,8 +59,9 @@ impl ViewerError {
     /// Classifies a failure of [`media_transport::DecodeClient::decode`]. `worker_alive` is the client's state
     /// after the failure: an error from a worker that died is reported as its death, whatever it was.
     #[must_use]
-    pub const fn from_decode(error: TransportError, worker_alive: bool) -> Self {
+    pub fn from_decode(error: TransportError, worker_alive: bool) -> Self {
         match error {
+            TransportError::Cancelled => Self::Superseded,
             TransportError::WorkerExited => Self::WorkerDied(error),
             _ if !worker_alive => Self::WorkerDied(error),
             TransportError::Decode(_) => Self::Undecodable(error),
@@ -117,6 +122,7 @@ impl ViewerError {
             Self::ImageTransport(_) => {
                 "L’image décodée n’a pas pu être reçue. Le journal de diagnostic donne le détail."
             }
+            Self::Superseded => "Cette demande a été remplacée par une plus récente.",
             Self::NoPhotoInFolder => "Ce dossier ne contient aucune image.",
             Self::FolderUnreadable(_) => {
                 "Ce dossier ne peut pas être lu. Le journal de diagnostic donne le détail."

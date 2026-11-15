@@ -6,12 +6,12 @@ use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use decoded_image::DecodedImage;
 use media_decode::{Limits, decode_working};
-use media_transport::{ClientOptions, DecodeClient, SLOTS, TransportError, region_exists};
+use media_transport::{Cancellation, ClientOptions, DecodeClient, SLOTS, TransportError, region_exists};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -273,6 +273,146 @@ mod faults {
             client.decode(&path)?,
             decode_working(&avif()?, Limits::default())?
         );
+        assert_no_region(client.session());
+        Ok(())
+    }
+
+    /// How long a decode that was given up may take to say so: far less than the stall of the job in its way.
+    const PROMPT: Duration = Duration::from_millis(900);
+
+    /// The worker alone, spoken to line by line: a job given up answers `cancelled` from wherever it was, and leaves
+    /// no region. With a budget of one byte the jobs run one at a time: the first stalls after its codec, the
+    /// second waits for the budget on the other decode thread, the third waits for a thread.
+    #[test]
+    fn a_job_given_up_answers_from_the_queue_from_the_budget_and_after_its_codec() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = file(directory.path(), "a.avif", &avif()?)?;
+        let session = 0x0c0a_0b0d_u64 ^ (u64::from(std::process::id()) << 32);
+        let mut worker = Process::new(WORKER)
+            .args(["--session", &format!("{session:016x}")])
+            .args(["--fault", "stall", "--memory-budget", "1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut stdin = worker.stdin.take().ok_or("stdin")?;
+        let mut stdout = BufReader::new(worker.stdout.take().ok_or("stdout")?);
+        let mut next_event = || -> Result<serde_json::Value, Box<dyn Error>> {
+            let mut line = String::new();
+            stdout.read_line(&mut line)?;
+            Ok(serde_json::from_str(&line)?)
+        };
+        assert_eq!(next_event()?["event"], "ready");
+        for job in 1..=3_u8 {
+            let command = serde_json::json!({
+                "command": "decode", "job": job, "lease": { "slot": job, "generation": job }, "path": path,
+                "maxPixels": 1_000_000,
+            });
+            writeln!(stdin, "{command}")?;
+            // Each job is where the test wants it before the next one is asked.
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let cancel = |job: u8| serde_json::json!({ "command": "cancel", "job": job });
+        // A job never asked is ignored.
+        writeln!(stdin, "{}", cancel(99))?;
+        writeln!(stdin, "{}", cancel(3))?;
+        let from_the_queue = next_event()?;
+        assert_eq!(
+            (&from_the_queue["event"], &from_the_queue["job"]),
+            (&"cancelled".into(), &3.into())
+        );
+        writeln!(stdin, "{}", cancel(2))?;
+        let from_the_budget = next_event()?;
+        assert_eq!(
+            (&from_the_budget["event"], &from_the_budget["job"]),
+            (&"cancelled".into(), &2.into())
+        );
+        // Neither waited for the job that stalls: it is still to answer, and was not even given up yet. Had they
+        // waited, its `decoded` would have come first.
+        // The job that runs is in its stall, past its codec: it stops there instead of publishing.
+        writeln!(stdin, "{}", cancel(1))?;
+        let after_the_codec = next_event()?;
+        assert_eq!(
+            (&after_the_codec["event"], &after_the_codec["job"]),
+            (&"cancelled".into(), &1.into())
+        );
+        assert_no_region(session);
+        // The worker goes on, and the budget is whole again.
+        let command = serde_json::json!({
+            "command": "decode", "job": 4, "lease": { "slot": 1, "generation": 4 }, "path": path,
+            "maxPixels": 1_000_000,
+        });
+        writeln!(stdin, "{command}")?;
+        let decoded = next_event()?;
+        assert_eq!(
+            (&decoded["event"], &decoded["job"]),
+            (&"decoded".into(), &4.into())
+        );
+        drop(stdin);
+        assert!(worker.wait()?.success());
+        assert_no_region(session);
+        Ok(())
+    }
+
+    /// From the host's side: the call answers at once, the slot comes back when the worker has answered, and the
+    /// worker serves the next decode.
+    #[test]
+    fn a_decode_given_up_answers_its_caller_at_once_and_leaks_nothing() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = file(directory.path(), "a.avif", &avif()?)?;
+        let client = DecodeClient::spawn(options(&["--fault", "stall"]))?;
+        let expected = decode_working(&avif()?, Limits::default())?;
+        let cancellation = Cancellation::default();
+        let started = Instant::now();
+        let given_up = std::thread::scope(|scope| {
+            let decode = scope.spawn(|| client.decode_unless(&path, &cancellation));
+            // The worker is in its stall.
+            std::thread::sleep(Duration::from_millis(200));
+            cancellation.cancel();
+            decode.join()
+        });
+        assert!(
+            matches!(given_up, Ok(Err(TransportError::Cancelled))),
+            "{given_up:?}"
+        );
+        assert!(started.elapsed() < PROMPT, "{:?}", started.elapsed());
+        // The slot of the decode given up is not reused while the worker may still write under its name.
+        assert_eq!(client.decode(&path)?, expected);
+        // Giving it up again, or after the fact, changes nothing.
+        cancellation.cancel();
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(client.is_alive());
+        assert_no_region(client.session());
+        // Every slot is free again: as many decodes as there are slots, at once.
+        std::thread::scope(|scope| -> TestResult {
+            let handles: Vec<_> = (0..SLOTS).map(|_| scope.spawn(|| client.decode(&path))).collect();
+            for handle in handles {
+                assert_eq!(handle.join().map_err(|_| "a decode panicked")??, expected);
+            }
+            Ok(())
+        })?;
+        assert_no_region(client.session());
+        Ok(())
+    }
+
+    /// A decode that is over before it is given up keeps its image; a cancellation used before the decode starts
+    /// asks nothing of the worker.
+    #[test]
+    fn a_cancellation_that_comes_too_late_or_too_early_is_harmless() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = file(directory.path(), "a.avif", &avif()?)?;
+        let client = DecodeClient::spawn(options(&[]))?;
+        let expected = decode_working(&avif()?, Limits::default())?;
+        let late = Cancellation::default();
+        assert_eq!(client.decode_unless(&path, &late)?, expected);
+        late.cancel();
+        assert!(late.is_cancelled());
+        let early = Cancellation::default();
+        early.cancel();
+        assert!(matches!(
+            client.decode_unless(&path, &early),
+            Err(TransportError::Cancelled)
+        ));
+        assert_eq!(client.decode(&path)?, expected);
         assert_no_region(client.session());
         Ok(())
     }

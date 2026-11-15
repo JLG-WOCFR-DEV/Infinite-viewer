@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on any change to these messages or to the region layout.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The right to fill one named slot, once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +25,11 @@ pub enum Command {
         lease: Lease,
         path: PathBuf,
         max_pixels: u64,
+    },
+    /// The host no longer wants `job`. The worker answers [`Event::Cancelled`] when it gave the job up, or the
+    /// job's own answer when it was too late; a job it does not know is ignored.
+    Cancel {
+        job: u64,
     },
     Shutdown,
 }
@@ -47,5 +52,10 @@ pub enum Event {
         job: u64,
         lease: Lease,
         message: String,
+    },
+    /// The job was given up at the host's request, and left no region.
+    Cancelled {
+        job: u64,
+        lease: Lease,
     },
 }

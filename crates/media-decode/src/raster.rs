@@ -284,6 +284,22 @@ impl Staged {
     /// Returns a [`DecodeError`] when `pixels` has another size, the conversion fails or the result breaks the
     /// decoding contract.
     pub fn convert_into(self, pixels: &mut [f16]) -> Result<Converted, DecodeError> {
+        self.convert_into_while(pixels, &|| true)
+    }
+
+    /// [`Self::convert_into`], given up as soon as `wanted` answers `false`. It is asked before each band of an
+    /// image converted a band at a time, where a band is also the codec's work for these rows; an upright image
+    /// decoded whole converts in one pass and is asked once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::convert_into`], and [`DecodeError::Stopped`] when `wanted` answered `false`: `pixels` is then
+    /// partly written.
+    pub fn convert_into_while(
+        self,
+        pixels: &mut [f16],
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Converted, DecodeError> {
         if pixels.len() != self.pixel_samples()? {
             return Err(DecodeError::Layout("the output does not match the dimensions"));
         }
@@ -293,7 +309,7 @@ impl Staged {
         } = self;
         let (stored_width, stored_height) = staged.size();
         // The conversion takes the samples and frees them as it returns.
-        let peak = convert_pixels(staged, &source, STREAM_BAND_PIXELS, pixels)?;
+        let peak = convert_pixels_while(staged, &source, STREAM_BAND_PIXELS, pixels, wanted)?;
         let (width, height) = turned_size(stored_width, stored_height, source.orientation);
         let working = DecodedImage::working_description(content_peak(peak))?;
         let gain_map = source
@@ -317,12 +333,28 @@ impl Staged {
 /// `band_pixels` at a time, so that only one band of the codec's samples is held. A turned image is converted a band
 /// at a time too, into a scratch band that is then put in its place: no second copy of the image is held, which
 /// a turn of the whole image needed.
+#[cfg(test)]
 fn convert_pixels(
-    mut staged: Pixels,
+    staged: Pixels,
     source: &Source,
     band_pixels: usize,
     pixels: &mut [f16],
 ) -> Result<f32, DecodeError> {
+    convert_pixels_while(staged, source, band_pixels, pixels, &|| true)
+}
+
+/// [`convert_pixels`], given up with [`DecodeError::Stopped`] as soon as `wanted` answers `false`: it is asked once
+/// before the work, and before each band.
+fn convert_pixels_while(
+    mut staged: Pixels,
+    source: &Source,
+    band_pixels: usize,
+    pixels: &mut [f16],
+    wanted: &dyn Fn() -> bool,
+) -> Result<f32, DecodeError> {
+    if !wanted() {
+        return Err(DecodeError::Stopped);
+    }
     let prepared = source.resolved.conversion().prepare(staged.kind());
     let turned = source.orientation != Orientation::NoTransforms;
     if let (Pixels::Whole(raster), false) = (&staged, turned) {
@@ -343,6 +375,9 @@ fn convert_pixels(
     ];
     let mut peak = 0.0_f32;
     for first_row in (0..height).step_by(band_rows) {
+        if !wanted() {
+            return Err(DecodeError::Stopped);
+        }
         let rows_here = band_rows.min(height - first_row);
         let output = if turned {
             &mut scratch[..rows_here * row_samples]

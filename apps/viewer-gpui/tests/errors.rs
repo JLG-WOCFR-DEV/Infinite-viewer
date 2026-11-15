@@ -24,6 +24,7 @@ fn every_variant() -> Vec<ViewerError> {
         ViewerError::Undecodable(TransportError::Decode("bad header".to_owned())),
         ViewerError::DecodeTimedOut(TransportError::LeaseExpired),
         ViewerError::ImageTransport(TransportError::Corrupted),
+        ViewerError::Superseded,
         ViewerError::NoPhotoInFolder,
         ViewerError::FolderUnreadable(viewer_session::EnumerateError::NotAFile),
     ]
@@ -42,6 +43,11 @@ fn decode_failures_are_classified() {
     assert!(matches!(late, ViewerError::DecodeTimedOut(_)));
     let transport = ViewerError::from_decode(TransportError::Corrupted, true);
     assert!(matches!(transport, ViewerError::ImageTransport(_)));
+    // A decode that was given up says so, whatever became of the worker meanwhile.
+    for worker_alive in [true, false] {
+        let given_up = ViewerError::from_decode(TransportError::Cancelled, worker_alive);
+        assert!(matches!(given_up, ViewerError::Superseded));
+    }
 }
 
 #[test]
