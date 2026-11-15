@@ -755,7 +755,7 @@ Les tailles sont des estimations en jours d'agent.
   - **Un second patch, imprévu.** `gpui-pre-macos` 0.3.12 appelle trois fois `Option::map_or_default`, que Rust
     1.96 n'a pas : 1.97.1 le refuse, 1.99.0 l'accepte. La chaîne d'outils est épinglée à 1.96.0 et partagée avec
     le V1 gelé, donc elle ne bouge pas. `third_party/gpui-pre-macos` reprend la crate publiée avec ces trois
-    appels écrits `.map(..).unwrap_or_default()`. Il part dès que la chaîne d'outils monte. Voir D23.
+    appels écrits `.map(..).unwrap_or_default()`. Il part dès que la chaîne d'outils monte (D23, décidée).
   - **Ce que l'API a cassé chez nous.**
     - `KeyBinding::new` demande une chaîne statique aux modificateurs explicites, et ne résout plus
       `secondary-` : il aurait paniqué au démarrage. Le keymap de l'app charge ses raccourcis par l'app
@@ -782,7 +782,7 @@ Les tailles sont des estimations en jours d'agent.
     `scripts/v2-cross-clippy.sh`, `npm run format:check`, la suite `fast` (8 groupes sur 8, arbre propre) et le
     profil vert.
   - Reste ouvert :
-    - **D23 :** garder le patch de `gpui-pre-macos`, ou monter la chaîne d'outils du dépôt, V1 compris.
+    - D23 est décidée le 15 novembre 2026 : le patch de `gpui-pre-macos` reste, la chaîne d'outils ne bouge pas.
     - La courte passe VoiceOver que l'ADR 0035 demande à chaque montée de version : elle te revient.
     - M3 à l'écran, pour confirmer de visu que la couture ne revient pas avec le nouveau lien d'affichage.
     - Les notices de distribution ne partent que des paquets du V1 : rien n'est à régénérer, et la v2 reste à y
@@ -908,7 +908,7 @@ C4 et E : après A6, avant la phase 5
 | D20 | Budget de mémoire avec une photo affichée          | Mesuré le 14 novembre 2026 : 518 Mio pour une photo de 24 MP, après suppression de 160 Mio évitables. Garder 64 Mio pour la fenêtre vide ; fixer un budget « une photo affichée » demande de choisir entre texture f16 pour tout et texture 8 bits pour le SDR |
 | D21 | Ordre des photos d'un dossier                      | Garder les deux ordres du V1 tant qu'il existe : naturel et sensible à la casse dans un dossier, par nom simple dans une source. Un ordre unique, comme le Finder, demande une politique v2                                                                    |
 | D22 | Décodeur JPEG 2000 sur plusieurs fils              | Garder `hayro-jpeg2000` pour l'instant : OpenJPEG irait plus vite, mais c'est une dépendance native à télécharger et le codec est partagé avec le V1                                                                                                           |
-| D23 | Rust 1.96 et GPUI 0.3.12                           | Garder le patch de trois lignes de `gpui-pre-macos` tant que le V1 est gelé ; le retirer quand la chaîne d'outils monte à 1.99 ou plus                                                                                                                         |
+| D23 | Rust 1.96 et GPUI 0.3.12                           | **Décidée le 15 novembre 2026 : garder le patch** de trois lignes de `gpui-pre-macos` tant que le V1 est gelé ; le retirer quand la chaîne d'outils monte à 1.99 ou plus                                                                                       |
 | C4  | Téléchargement de gpui-kit 0.9.1 et de ses crates  | **Accordé le 14 novembre 2026, lot fait le 15.**                                                                                                                                                                                                               |
 
 ## 7. Risques
