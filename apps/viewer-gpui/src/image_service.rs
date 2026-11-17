@@ -34,10 +34,10 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use decoded_image::DecodedImage;
-use media_transport::{Cancellation, ClientOptions, DecodeClient, TransportError};
+use media_transport::{Cancellation, ClientOptions, DecodeClient, GivenUp, TransportError};
 use preview_cache::{DEFAULT_BUDGET_BYTES, DEFAULT_MAX_EDGE, PreviewCache, PreviewKey, Stored};
 
 use crate::catalog::group_digits;
@@ -46,6 +46,9 @@ use crate::error::ViewerError;
 /// What the decoded neighbours may take in memory beside the current image: two photos of 24 MP, or one of 64 MP,
 /// in f16.
 pub const NEIGHBOUR_BYTES: u64 = 512 * 1024 * 1024;
+/// How long the worker has to stop a decode that was given up before it is killed and replaced (decision D24). A
+/// file decoded a band at a time stops in a few tens of milliseconds; a codec that has started does not stop.
+const GIVEN_UP_GRACE: Duration = Duration::from_millis(100);
 /// How many decoded neighbours are kept at most: the photo ahead and the one just left.
 const NEIGHBOURS: usize = 2;
 
@@ -271,6 +274,8 @@ impl Prefetch {
             }
             Err(ViewerError::Superseded) => {
                 tracing::info!(target: "images", "the decode ahead was given up: the session went elsewhere");
+                // This thread sees to it that the codec stops, so that the request that gave it up does not wait.
+                self.service.stop_given_up();
                 false
             }
             Err(error) => {
@@ -443,9 +448,20 @@ impl ImageService {
         path: &Path,
         cancellation: &Cancellation,
     ) -> Result<DecodedImage, ViewerError> {
-        let client = self.client()?;
+        let mut client = self.client()?;
+        // A decode that was given up may still hold the worker: it gets a moment to stop, then the worker is
+        // replaced, so that this decode does not wait behind a codec nobody wants the result of.
+        if client.stop_given_up(GIVEN_UP_GRACE) == GivenUp::Killed {
+            client = self.client()?;
+        }
         self.inner.decodes.fetch_add(1, Ordering::AcqRel);
-        client.decode_unless(path, cancellation).map_err(|error| {
+        let mut decoded = client.decode_unless(path, cancellation);
+        if matches!(decoded, Err(TransportError::WorkerStopped)) {
+            // Another request replaced the worker between the two steps: the file is not at fault, so once more.
+            client = self.client()?;
+            decoded = client.decode_unless(path, cancellation);
+        }
+        decoded.map_err(|error| {
             let error = ViewerError::from_decode(error, client.is_alive());
             if !matches!(error, ViewerError::Superseded) {
                 let causes = crate::error::causes(&error);
@@ -453,6 +469,17 @@ impl ImageService {
             }
             error
         })
+    }
+
+    /// Lets the running worker stop the decodes that were given up, and kills it when one still runs alone. The
+    /// next request starts another. **Blocks** for [`GIVEN_UP_GRACE`] at most.
+    fn stop_given_up(&self) {
+        let client = lock(&self.inner.client).as_ref().map(Arc::clone);
+        if let Some(client) = client
+            && client.stop_given_up(GIVEN_UP_GRACE) == GivenUp::Killed
+        {
+            tracing::info!(target: "images", "decode worker stopped: it ran a decode that was given up");
+        }
     }
 
     /// Gives up the decodes ahead of every file but `path`.
@@ -766,12 +793,17 @@ impl ImageService {
             return Ok(Arc::clone(client));
         }
         // Drop a dead worker before its successor starts: dropping removes the session file the new one writes.
-        let relaunch = slot.take().is_some();
+        let previous = slot.take();
+        let stopped = previous.as_ref().is_some_and(|client| client.was_stopped());
+        let relaunch = previous.is_some();
+        drop(previous);
         let launch = self.inner.launches.fetch_add(1, Ordering::AcqRel);
         let started = (self.inner.launcher)(launch).and_then(DecodeClient::spawn);
         match started {
             Ok(client) => {
-                if relaunch {
+                if stopped {
+                    tracing::info!(target: "images", launch, "decode worker replaced after it was stopped");
+                } else if relaunch {
                     tracing::warn!(target: "images", launch, "decode worker relaunched after it died");
                 } else {
                     tracing::info!(target: "images", "decode worker started");

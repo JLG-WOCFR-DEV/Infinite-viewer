@@ -136,6 +136,21 @@ struct State {
     next_generation: u64,
     next_job: u64,
     exited: bool,
+    /// The host stopped the worker itself ([`DecodeClient::stop_given_up`]): no file is at fault.
+    killed: bool,
+}
+
+/// What became of the decodes that were given up ([`DecodeClient::stop_given_up`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenUp {
+    /// None was in flight.
+    Nothing,
+    /// The worker stopped them all in time.
+    Stopped,
+    /// The worker still runs one, beside a decode that is wanted: it is left alone.
+    Busy,
+    /// The worker still ran one, and nothing else: it was killed. This client is over; start another.
+    Killed,
 }
 
 struct Shared {
@@ -159,7 +174,11 @@ impl Shared {
         let mut state = self.state();
         loop {
             if state.exited {
-                return Err(TransportError::WorkerExited);
+                return Err(if state.killed {
+                    TransportError::WorkerStopped
+                } else {
+                    TransportError::WorkerExited
+                });
             }
             if let Some(index) = state.slots.iter().position(Option::is_none) {
                 state.next_generation += 1;
@@ -284,7 +303,7 @@ impl Shared {
 pub struct DecodeClient {
     shared: Arc<Shared>,
     options: ClientOptions,
-    child: Child,
+    child: Mutex<Child>,
     reader: Option<JoinHandle<()>>,
 }
 
@@ -327,7 +346,7 @@ impl DecodeClient {
         let mut client = Self {
             shared,
             options,
-            child,
+            child: Mutex::new(child),
             reader: Some(reader),
         };
         match greeted.recv_timeout(WORKER_GRACE) {
@@ -425,6 +444,63 @@ impl DecodeClient {
         self.shared.session
     }
 
+    /// Whether the host stopped this worker itself, to end a decode that was given up.
+    #[must_use]
+    pub fn was_stopped(&self) -> bool {
+        self.shared.state().killed
+    }
+
+    /// Waits up to `grace` for the worker to answer for the decodes that were given up. A codec that has started
+    /// is not interrupted: when one is still running after `grace` and no wanted decode runs beside it, the
+    /// worker is killed, which is what a separate process allows. Every later decode of this client then answers
+    /// [`TransportError::WorkerStopped`], and a new client starts a new worker.
+    pub fn stop_given_up(&self, grace: Duration) -> GivenUp {
+        let deadline = Instant::now() + grace;
+        let mut state = self.shared.state();
+        let mut waited = false;
+        loop {
+            if state.exited {
+                return if state.killed {
+                    GivenUp::Killed
+                } else {
+                    GivenUp::Nothing
+                };
+            }
+            if !state.slots.iter().flatten().any(|grant| grant.abandoned) {
+                return if waited {
+                    GivenUp::Stopped
+                } else {
+                    GivenUp::Nothing
+                };
+            }
+            waited = true;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            state = self
+                .shared
+                .freed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if state.slots.iter().flatten().any(|grant| !grant.abandoned) {
+            return GivenUp::Busy;
+        }
+        // From here on no lease is granted: nothing wanted can be lost with the worker.
+        state.killed = true;
+        state.exited = true;
+        drop(state);
+        self.shared.freed.notify_all();
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(child);
+        remove_session(self.shared.session);
+        GivenUp::Killed
+    }
+
     fn stop(&mut self) {
         let _ = self.send(&Command::Shutdown);
         drop(
@@ -435,12 +511,13 @@ impl DecodeClient {
                 .take(),
         );
         let deadline = Instant::now() + WORKER_GRACE;
-        while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+        let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
             thread::sleep(EXIT_POLL);
         }
         // Killing what has already exited is harmless, and `wait` reaps it either way.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -451,7 +528,11 @@ impl DecodeClient {
 impl Drop for DecodeClient {
     fn drop(&mut self) {
         self.stop();
-        if let Some(file) = &self.options.session_file {
+        // Only its own record: the worker that replaced this one may have written the file since.
+        if let Some(file) = &self.options.session_file
+            && std::fs::read_to_string(file)
+                .is_ok_and(|recorded| recorded.trim() == format!("{:016x}", self.shared.session))
+        {
             let _ = std::fs::remove_file(file);
         }
     }

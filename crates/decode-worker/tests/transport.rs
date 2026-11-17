@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use decoded_image::DecodedImage;
 use media_decode::{Limits, decode_working};
-use media_transport::{Cancellation, ClientOptions, DecodeClient, SLOTS, TransportError, region_exists};
+use media_transport::{
+    Cancellation, ClientOptions, DecodeClient, GivenUp, SLOTS, TransportError, region_exists,
+};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -391,6 +393,58 @@ mod faults {
             Ok(())
         })?;
         assert_no_region(client.session());
+        Ok(())
+    }
+
+    /// D24: a codec that has started does not stop, so a worker that still runs a decode given up, and nothing
+    /// else, is killed. The client is then over: its decodes answer `WorkerStopped`, nothing leaks, and a new
+    /// client works.
+    #[test]
+    fn a_worker_running_only_a_decode_given_up_is_stopped() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = file(directory.path(), "a.avif", &avif()?)?;
+        let client = DecodeClient::spawn(options(&["--fault", "stall"]))?;
+        let cancellation = Cancellation::default();
+        assert_eq!(client.stop_given_up(Duration::from_millis(10)), GivenUp::Nothing);
+        std::thread::scope(|scope| {
+            let decode = scope.spawn(|| client.decode_unless(&path, &cancellation));
+            std::thread::sleep(Duration::from_millis(300));
+            cancellation.cancel();
+            assert!(matches!(decode.join(), Ok(Err(TransportError::Cancelled))));
+        });
+        let started = Instant::now();
+        assert_eq!(client.stop_given_up(Duration::from_millis(100)), GivenUp::Killed);
+        assert!(started.elapsed() < PROMPT, "{:?}", started.elapsed());
+        assert!(!client.is_alive() && client.was_stopped());
+        assert!(matches!(client.decode(&path), Err(TransportError::WorkerStopped)));
+        assert_eq!(client.stop_given_up(Duration::from_millis(10)), GivenUp::Killed);
+        assert_no_region(client.session());
+        let next = DecodeClient::spawn(options(&[]))?;
+        assert_eq!(next.decode(&path)?, decode_working(&avif()?, Limits::default())?);
+        Ok(())
+    }
+
+    /// With a wanted decode beside the one given up, the worker is left alone: the wanted one would be lost.
+    #[test]
+    fn a_worker_that_also_runs_a_wanted_decode_is_left_alone() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let path = file(directory.path(), "a.avif", &avif()?)?;
+        let client = DecodeClient::spawn(options(&["--fault", "stall"]))?;
+        let expected = decode_working(&avif()?, Limits::default())?;
+        let cancellation = Cancellation::default();
+        std::thread::scope(|scope| -> TestResult {
+            let given_up = scope.spawn(|| client.decode_unless(&path, &cancellation));
+            std::thread::sleep(Duration::from_millis(200));
+            // The second job is not stalled: it is wanted, and may be running while the first one is given up.
+            let wanted = scope.spawn(|| client.decode(&path));
+            cancellation.cancel();
+            assert!(matches!(given_up.join(), Ok(Err(TransportError::Cancelled))));
+            let outcome = client.stop_given_up(Duration::from_millis(20));
+            assert!(matches!(outcome, GivenUp::Busy | GivenUp::Stopped), "{outcome:?}");
+            assert_eq!(wanted.join().map_err(|_| "a decode panicked")??, expected);
+            Ok(())
+        })?;
+        assert!(client.is_alive() && !client.was_stopped());
         Ok(())
     }
 

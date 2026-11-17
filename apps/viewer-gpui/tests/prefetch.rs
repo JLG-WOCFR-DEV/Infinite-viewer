@@ -253,7 +253,8 @@ fn a_decode_ahead_is_given_up_when_the_session_goes_to_another_photo() {
     // The photo that was given up decodes like any other when it is asked for, on the same worker.
     let info = decode(&service, &second);
     assert_eq!(info.file_name, "photo 2.avif");
-    assert_eq!(service.launches(), 1);
+    // The codec of the photo given up was running alone: the worker was stopped and replaced (D24).
+    assert_eq!(service.launches(), 2);
 }
 
 /// A request for the photo being decoded ahead waits for it; when a later request for another photo gives that

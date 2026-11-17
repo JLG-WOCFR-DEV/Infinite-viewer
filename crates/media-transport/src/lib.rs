@@ -25,7 +25,7 @@ mod description;
 mod protocol;
 mod region;
 
-pub use client::{Cancellation, ClientOptions, DecodeClient};
+pub use client::{Cancellation, ClientOptions, DecodeClient, GivenUp};
 pub use description::ImageDescription;
 pub use protocol::{Command, Event, Lease, PROTOCOL_VERSION};
 pub use region::{
@@ -71,4 +71,6 @@ pub enum TransportError {
     Decode(String),
     #[error("the decode was given up")]
     Cancelled,
+    #[error("the host stopped the worker to end a decode that was given up")]
+    WorkerStopped,
 }
