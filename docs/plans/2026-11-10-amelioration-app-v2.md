@@ -450,7 +450,12 @@ Les tailles sont des estimations en jours d'agent.
       décodage voulu) ; le test du service d'images attend maintenant deux lancements.
     - Passent : `cargo fmt`, `cargo v2-clippy`, le Clippy du V1, `cargo v2-test` (335), les deux
       `scripts/v2-cross-clippy.sh`, `npm run format:check`, la suite `fast` (8 groupes sur 8).
-    - Reste ouvert : le temps de relance n'est pas isolé ; le profil vert n'a pas été rejoué ; à refaire machine
+    - **Profil vert rejoué le 17 novembre 2026** au commit `b1added`, arbre propre : 12 étapes sur 12, 335 tests,
+      corpus présent (46 images tiennent le critère 3, 0 échoue, chemin du worker : 61 identiques, 0 différente).
+      Dump AX et parcours de focus identiques ; atomicité 236/236 et 114/114. Premier rendu p50 210,1 ms (budget 250),
+      p95 299,3 ms (600), mémoire au repos 56,9 Mio (64), app 22,65 Mo (25), worker 8,53 Mo (10). Charge moyenne de
+      15 au lancement et de 29 à la fin (l'émulateur Android tournait), donc ces temps restent pessimistes.
+    - Reste ouvert : le temps de relance du worker n'est pas isolé ; les mesures de l'arrêt sont à refaire machine
       au repos.
   - Reste ouvert :
     - Un dépôt de plusieurs fichiers n'ouvre que le premier.
