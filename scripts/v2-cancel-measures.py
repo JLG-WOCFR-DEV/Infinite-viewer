@@ -11,6 +11,9 @@ one byte so that decodes run one at a time, as two heavy files do under the real
 - `behindMs`: a second decode asked 300 ms after a first one, which runs to its end;
 - `behindGivenUpMs`: the same, the first one given up as the second is asked;
 - `stopMs`: from giving the first one up to the worker's `cancelled`.
+- `behindReplacedMs` (D24): the same, but the worker is killed and a new one started when the first decode has not
+  answered 100 ms after it was given up, as `DecodeClient::stop_given_up` does; the second decode runs on the new
+  worker, and the time includes its start.
 
 A decode given up stops at the worker's next check: at once while it waits, before each band of a file decoded a band
 at a time, and otherwise only once its codec has run. `artifacts/v2/bench/cancel-<label>.json` names no path.
@@ -119,6 +122,37 @@ def behind(path: str, give_up: bool) -> dict:
     return {"ms": elapsed, "first": answers.get(1), "stopMs": stop_ms}
 
 
+GRACE_S = 0.1
+
+
+def behind_replaced(path: str) -> dict:
+    """The second decode's time when the worker is replaced if the first has not stopped within the grace."""
+    worker = Worker()
+    worker.decode(1, path)
+    time.sleep(HEAD_START_S)
+    started = time.monotonic()
+    worker.send({"command": "cancel", "job": 1})
+    deadline = started + GRACE_S
+    stopped = False
+    import select
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([worker.process.stdout], [], [], max(0.0, deadline - time.monotonic()))
+        if ready:
+            stopped = worker.event().get("event") == "cancelled"
+            break
+    replaced = not stopped
+    if replaced:
+        worker.process.kill()
+        worker.process.wait()
+        worker = Worker()
+    worker.decode(2, path)
+    while worker.event().get("job") != 2:
+        pass
+    elapsed = (time.monotonic() - started) * 1000
+    worker.close()
+    return {"ms": elapsed, "replaced": replaced}
+
+
 def median(values: list[float]) -> float:
     return round(statistics.median(values), 1)
 
@@ -140,26 +174,31 @@ def main(arguments: list[str]) -> int:
         if not found:
             raise SystemExit(f"no generated file for {image_id}: run scripts/v2-decode-measures.py first")
         path = str(found[0])
-        alone_ms, kept, given_up = [], [], []
+        alone_ms, kept, given_up, replaced = [], [], [], []
         for _ in range(runs):
             alone_ms.append(alone(path))
             kept.append(behind(path, give_up=False))
             given_up.append(behind(path, give_up=True))
+            replaced.append(behind_replaced(path))
         stops = [run["stopMs"] for run in given_up if run["stopMs"] is not None]
         case = {
             "id": image_id,
             "aloneMs": median(alone_ms),
             "behindMs": median([run["ms"] for run in kept]),
             "behindGivenUpMs": median([run["ms"] for run in given_up]),
+            "behindReplacedMs": median([run["ms"] for run in replaced]),
+            "workerReplaced": sum(run["replaced"] for run in replaced),
             "stopMs": median(stops) if stops else None,
             "firstWhenGivenUp": sorted({str(run["first"]) for run in given_up}),
             "samples": {"aloneMs": [round(value, 1) for value in alone_ms],
                         "behindMs": [round(run["ms"], 1) for run in kept],
-                        "behindGivenUpMs": [round(run["ms"], 1) for run in given_up]},
+                        "behindGivenUpMs": [round(run["ms"], 1) for run in given_up],
+                        "behindReplacedMs": [round(run["ms"], 1) for run in replaced]},
         }
         cases.append(case)
         print(f"{size} {image_id}: alone {case['aloneMs']} ms, behind {case['behindMs']} ms, behind a decode given up "
-              f"{case['behindGivenUpMs']} ms (stopped in {case['stopMs']} ms)", flush=True)
+              f"{case['behindGivenUpMs']} ms (stopped in {case['stopMs']} ms), with the worker replaced "
+              f"{case['behindReplacedMs']} ms ({case['workerReplaced']}/{runs} replaced)", flush=True)
     width, height = size.split("x")
     report = {
         "label": label,
