@@ -418,12 +418,40 @@ Les tailles sont des estimations en jours d'agent.
       le touche. Au second passage, 8 groupes sur 8. Ce test dépend donc du temps : il reste à corriger, et le
       second passage ne vaut pas preuve à lui seul.
     - Reste ouvert :
-      - **Arrêter un codec lancé (D24).** Le worker est un processus à part : quand la tâche abandonnée est la
-        seule en cours, l'hôte peut le tuer et le relancer, quel que soit le format. Le temps de relance n'est pas
-        mesuré. À décider : c'est un changement de la reprise après panne.
+      - D24 est traité juste après, voir « Arrêt du worker (D24) » ci-dessous.
       - Une demande au premier plan remplacée par une plus récente va toujours au bout, et sa photo est gardée
         comme voisine. L'abandonner aussi aiderait quand on garde la flèche enfoncée.
       - Le profil vert n'a pas été rejoué après ce lot.
+  - **Arrêt du worker (D24), fait le 17 novembre 2026**, commit `d3fb6d9`. Décidé par l'utilisateur.
+    - **Principe.** Un codec lancé ne s'interrompt pas. `DecodeClient::stop_given_up` attend 100 ms que le worker
+      réponde pour les décodages abandonnés, puis tue le worker si l'un d'eux tourne encore et qu'aucun décodage
+      voulu ne tourne à côté : on ne perd alors rien de voulu. Le client est fini (`WorkerStopped`), et le service
+      d'images en démarre un autre à la demande suivante. Un fichier décodé une bande à la fois s'arrête dans les
+      100 ms et garde son worker.
+    - **Où.** Dans le fil du décodage d'avance abandonné, et avant chaque décodage. Une demande qui croise l'arrêt
+      entre deux étapes recommence une fois au lieu de rapporter un fichier fautif. Un client ne retire plus le
+      fichier de session du worker qui l'a remplacé.
+    - **Mesure,** `scripts/v2-cancel-measures.py`, 100 MP, trois passages, charge de 100 au départ et de 32 à la
+      fin : les chiffres absolus sont très bruités (`cancel-d24-100mp.json`). Photo suivante, en secondes :
+
+      | Format       | Seule | Derrière, sans arrêt | Derrière, worker remplacé |
+      | ------------ | ----- | -------------------- | ------------------------- |
+      | PNG 16 bits  | 3,1   | 5,7                  | 1,5 (jamais remplacé)     |
+      | TIFF f32     | 1,7   | 3,8                  | 0,9 (jamais remplacé)     |
+      | JPEG         | 1,5   | 2,4                  | 2,1                       |
+      | JPEG XL PQ   | 6,9   | 10,7                 | 5,5                       |
+      | JPEG 2000 PQ | 21,2  | 55,3                 | 25,9                      |
+
+      La colonne du milieu sous cette charge n'est pas comparable à celle de la mesure précédente. Ce qui tient : le
+      worker remplacé ramène la photo suivante à peu près à son temps seule, relance comprise, pour JPEG XL et
+      JPEG 2000, ce que l'arrêt coopératif ne faisait pas.
+
+    - **Tests.** 2 nouveaux sur le vrai worker (arrêté quand il ne fait que cela ; laissé en paix à côté d'un
+      décodage voulu) ; le test du service d'images attend maintenant deux lancements.
+    - Passent : `cargo fmt`, `cargo v2-clippy`, le Clippy du V1, `cargo v2-test` (335), les deux
+      `scripts/v2-cross-clippy.sh`, `npm run format:check`, la suite `fast` (8 groupes sur 8).
+    - Reste ouvert : le temps de relance n'est pas isolé ; le profil vert n'a pas été rejoué ; à refaire machine
+      au repos.
   - Reste ouvert :
     - Un dépôt de plusieurs fichiers n'ouvre que le premier.
     - Le panneau d'ouverture ne filtre pas les types de fichiers.
