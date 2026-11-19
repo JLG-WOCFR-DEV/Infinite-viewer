@@ -57,3 +57,7 @@ Celles de `AGENTS.md`, et en particulier :
 - Le V1 est gelé : aucun fichier de `apps/desktop`, de `packages/` ni des crates de sa fermeture.
 - Un rapport d'un paragraphe en tête, puis les chiffres bruts : `artifacts/v2/<lot>-<date>/report.md`.
 - Arrêt et question à l'utilisateur dès qu'un fichier hors de la zone ou une décision humaine est nécessaire.
+
+## Résultat N1 du 19 novembre
+
+Pour les vignettes de hauteur fixe, étendre le tableau uniforme de ui-kit. Les trente-deux parcours ont atteint les deux extrémités de la grille. Le maximum observé est de 411 nœuds AX pour cette variante et de 428 pour la liste variable. Les échecs de transport restent consignés dans le bilan local. [Rapport N1](../../artifacts/v2/n1-2026-11-18/report.md)

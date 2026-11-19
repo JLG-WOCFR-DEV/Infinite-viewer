@@ -123,6 +123,14 @@ pub struct Table<S: TableSource> {
     selected: Option<usize>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    #[cfg(feature = "n1-benchmark")]
+    variable_rows: Option<VariableRows>,
+}
+
+#[cfg(feature = "n1-benchmark")]
+struct VariableRows {
+    scroll: gpui_kit::base::VirtualListScrollHandle,
+    sizes: std::rc::Rc<Vec<gpui_kit::Size<Pixels>>>,
 }
 
 impl<S: TableSource> EventEmitter<TableEvent> for Table<S> {}
@@ -148,7 +156,20 @@ impl<S: TableSource> Table<S> {
             selected: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            #[cfg(feature = "n1-benchmark")]
+            variable_rows: None,
         }
+    }
+
+    /// Runs the same rows through GPUI Base's variable-size list for the N1 benchmark.
+    #[cfg(feature = "n1-benchmark")]
+    #[must_use]
+    pub fn with_benchmark_variable_list(mut self) -> Self {
+        self.variable_rows = Some(VariableRows {
+            scroll: gpui_kit::base::VirtualListScrollHandle::new(),
+            sizes: std::rc::Rc::default(),
+        });
+        self
     }
 
     pub const fn source(&self) -> &S {
@@ -176,10 +197,19 @@ impl<S: TableSource> Table<S> {
         let row = row.min(count - 1);
         if self.selected != Some(row) {
             self.selected = Some(row);
-            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            self.scroll_to_row(row);
             cx.emit(TableEvent::Selected(row));
         }
         cx.notify();
+    }
+
+    fn scroll_to_row(&self, row: usize) {
+        #[cfg(feature = "n1-benchmark")]
+        if let Some(rows) = &self.variable_rows {
+            rows.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            return;
+        }
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
     }
 
     fn step(&mut self, forward: bool, rows: usize, cx: &mut Context<'_, Self>) {
@@ -256,6 +286,31 @@ impl<S: TableSource> Render for Table<S> {
         let columns = self.source.columns().to_vec();
         let count = self.source.row_count();
         let focused = self.focus.is_focused(window);
+        let uniform = || {
+            uniform_list(
+                "rows",
+                count,
+                cx.processor(|this, range: Range<usize>, _window, cx| this.render_rows(range, cx)),
+            )
+            .track_scroll(&self.scroll)
+            .flex_1()
+        };
+        #[cfg(feature = "n1-benchmark")]
+        let rows = if let Some(rows) = &mut self.variable_rows {
+            if rows.sizes.len() != count {
+                rows.sizes = std::rc::Rc::new(vec![gpui_kit::size(px(0.0), px(ROW_HEIGHT)); count]);
+            }
+            gpui_kit::base::v_virtual_list(cx.entity(), "rows", rows.sizes.clone(), |this, range, _, cx| {
+                this.render_rows(range, cx)
+            })
+            .track_scroll(&rows.scroll)
+            .flex_1()
+            .into_any_element()
+        } else {
+            uniform().into_any_element()
+        };
+        #[cfg(not(feature = "n1-benchmark"))]
+        let rows = uniform();
         div()
             .id(ElementId::Name(self.id.clone()))
             .test_support()
@@ -308,14 +363,6 @@ impl<S: TableSource> Render for Table<S> {
                             ))
                     })),
             )
-            .child(
-                uniform_list(
-                    "rows",
-                    count,
-                    cx.processor(|this, range: Range<usize>, _window, cx| this.render_rows(range, cx)),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1(),
-            )
+            .child(rows)
     }
 }

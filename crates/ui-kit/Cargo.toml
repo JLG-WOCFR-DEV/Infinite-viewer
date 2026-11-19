@@ -13,6 +13,9 @@ name = "ui_kit"
 
 [features]
 default = [  ]
+# Enables only the N1 comparison fixture.
+n1-benchmark = [  ]
+
 # Headless UI test API (`ui_kit::testing`) for the crates that build on ui-kit.
 test-support = [ "gpui-kit/test-support" ]
 
@@ -26,3 +29,8 @@ gpui-kit.workspace = true
 [dev-dependencies]
 gpui-kit = { workspace = true, features = [ "test-support" ] }
 serde_json.workspace = true
+
+[[bin]]
+name = "n1_grid"
+path = "benches/n1/grid.rs"
+required-features = [ "n1-benchmark" ]
