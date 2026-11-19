@@ -1,0 +1,38 @@
+{
+  "js_crates": [],
+  "gpui_crates": [],
+  "js_runtime_symbols": [],
+  "js_frameworks": [],
+  "bytes": {
+    "release": 49793792,
+    "release_stripped": 37199960,
+    "release_v2_thin_stripped": 33061152
+  },
+  "binary_sha256": "607c4e5e6bc27a46a5acf13a1d27143048331435c1a32c3c6220338e54706375",
+  "baseline": {
+    "main_to_first_frame_p50_ms": 163,
+    "idle_footprint_mib": 56.3,
+    "release_v2_thin_stripped_bytes": 21537880
+  },
+  "cross_checks": {
+    "linux-rust-1.96": "E0658",
+    "linux-rust-1.99": "passed",
+    "windows-rust-1.96": "E0658",
+    "windows-rust-1.99": "passed"
+  },
+  "headless_focus_test": "tab_stops_at_a_focusable_view_that_takes_no_presses",
+  "frame_sync_us": {
+    "p50": 776,
+    "p95": 2461,
+    "p99": 6148,
+    "maximum": 8864,
+    "sample_count": 385
+  },
+  "first_present_ms": {
+    "p50": 133.59912500000002,
+    "p95": 148.224167,
+    "p99": 148.224167,
+    "maximum": 148.224167,
+    "sample_count": 5
+  }
+}

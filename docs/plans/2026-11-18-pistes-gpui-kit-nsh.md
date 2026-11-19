@@ -57,3 +57,7 @@ Celles de `AGENTS.md`, et en particulier :
 - Le V1 est gelé : aucun fichier de `apps/desktop`, de `packages/` ni des crates de sa fermeture.
 - Un rapport d'un paragraphe en tête, puis les chiffres bruts : `artifacts/v2/<lot>-<date>/report.md`.
 - Arrêt et question à l'utilisateur dès qu'un fichier hors de la zone ou une décision humaine est nécessaire.
+
+## Résultat N2 du 19 novembre
+
+Conserver GPUI et D5. Le prototype AppKit héberge la surface HDR et trois contrôles Rust sans moteur JavaScript. Un lancement sur cinq a manqué 20 présentations, et la réserve lumineuse de l’écran était de 1,0. [Rapport N2 et réponses aux dix questions](../../artifacts/v2/n2-2026-11-18/report.md)
