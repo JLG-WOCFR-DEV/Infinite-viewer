@@ -1,4 +1,7 @@
+mod motion;
 mod scene;
+
+pub use motion::{CameraTransition, DEFAULT_CAMERA_SPRING_FREQUENCY};
 
 pub use scene::{SceneNode, SpatialHash, WorldRect};
 
@@ -205,6 +208,8 @@ pub struct ViewportController {
     drag: Option<DragState>,
     velocity_px_per_second: Vec2,
     friction_per_second: f32,
+    transition: Option<CameraTransition>,
+    reduced_motion: bool,
 }
 
 impl Default for ViewportController {
@@ -214,6 +219,8 @@ impl Default for ViewportController {
             drag: None,
             velocity_px_per_second: Vec2::ZERO,
             friction_per_second: 8.5,
+            transition: None,
+            reduced_motion: false,
         }
     }
 }
@@ -234,10 +241,12 @@ impl ViewportController {
             }
             ViewportInputEvent::PointerUp => self.pointer_up(),
             ViewportInputEvent::ScrollPan { delta_x, delta_y } => {
+                self.transition = None;
                 self.camera.pan_screen_delta(Vec2::new(delta_x, delta_y));
                 self.velocity_px_per_second = Vec2::ZERO;
             }
             ViewportInputEvent::Zoom { x, y, delta_log2 } => {
+                self.transition = None;
                 self.camera.zoom_at(Vec2::new(x, y), delta_log2);
                 self.velocity_px_per_second = Vec2::ZERO;
             }
@@ -255,6 +264,7 @@ impl ViewportController {
     }
 
     pub const fn pointer_down(&mut self, position_px: Vec2) {
+        self.transition = None;
         self.drag = Some(DragState { position_px });
         self.velocity_px_per_second = Vec2::ZERO;
     }
@@ -282,6 +292,17 @@ impl ViewportController {
             return;
         }
 
+        if let Some(transition) = self.transition.as_mut() {
+            let settled = transition.step(f64::from(dt_seconds));
+            let (world_center, log2_zoom) = transition.sample();
+            self.camera.world_center = world_center;
+            self.camera.log2_zoom = log2_zoom;
+            if settled {
+                self.transition = None;
+            }
+            return;
+        }
+
         if self.velocity_px_per_second.length_squared() < 0.25 {
             self.velocity_px_per_second = Vec2::ZERO;
             return;
@@ -298,18 +319,21 @@ impl ViewportController {
         self.camera.log2_zoom = log2_zoom.clamp(-8.0, 8.0);
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     pub const fn center_on(&mut self, world_center: DVec2) {
         self.camera.world_center = world_center;
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     pub const fn set_camera(&mut self, camera: Camera) {
         self.camera = camera;
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     /// Stop an active drag or inertial movement without changing the camera.
@@ -318,17 +342,96 @@ impl ViewportController {
     pub const fn cancel_motion(&mut self) {
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
         self.camera.fit_world_rect(rect, margin_px);
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
+    }
+
+    /// When enabled, every programmatic camera move lands immediately instead
+    /// of travelling. Direct manipulation (drag, wheel, pinch) is unaffected.
+    pub const fn set_reduced_motion(&mut self, reduced_motion: bool) {
+        self.reduced_motion = reduced_motion;
+        if reduced_motion && let Some(transition) = self.transition.take() {
+            let (world_center, log2_zoom) = transition.target();
+            self.camera.world_center = world_center;
+            self.camera.log2_zoom = log2_zoom;
+        }
+    }
+
+    #[must_use]
+    pub const fn reduced_motion(self) -> bool {
+        self.reduced_motion
+    }
+
+    /// Travel to a camera with an interruptible, critically damped spring.
+    ///
+    /// Re-targeting an in-flight transition keeps its velocity, so repeated
+    /// requests for the same destination never restart the motion. Any direct
+    /// manipulation cancels it.
+    pub fn animate_to(&mut self, world_center: DVec2, log2_zoom: f64) {
+        let log2_zoom = log2_zoom.clamp(-8.0, 8.0);
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+        if self.reduced_motion {
+            self.transition = None;
+            self.camera.world_center = world_center;
+            self.camera.log2_zoom = log2_zoom;
+            return;
+        }
+        let from = (self.camera.world_center, self.camera.log2_zoom);
+        let next = match self.transition {
+            Some(current) if current.targets(world_center, log2_zoom) => return,
+            Some(current) => current.retarget(from, (world_center, log2_zoom)),
+            None => CameraTransition::new(from, (world_center, log2_zoom), DEFAULT_CAMERA_SPRING_FREQUENCY),
+        };
+        self.transition = (!next.is_trivial(self.camera.zoom())).then_some(next);
+        if self.transition.is_none() {
+            self.camera.world_center = world_center;
+            self.camera.log2_zoom = log2_zoom;
+        }
+    }
+
+    pub fn animate_fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
+        let mut target = self.camera;
+        target.fit_world_rect(rect, margin_px);
+        self.animate_to(target.world_center, target.log2_zoom);
+    }
+
+    pub fn animate_center_on(&mut self, world_center: DVec2) {
+        let log2_zoom = self
+            .transition
+            .map_or(self.camera.log2_zoom, |transition| transition.target().1);
+        self.animate_to(world_center, log2_zoom);
+    }
+
+    pub fn animate_reset(&mut self, log2_zoom: f64) {
+        self.animate_to(DVec2::ZERO, log2_zoom);
+    }
+
+    /// The camera the controller is travelling towards, or the current one.
+    #[must_use]
+    pub const fn target_camera(self) -> Camera {
+        let mut camera = self.camera;
+        if let Some(transition) = self.transition {
+            (camera.world_center, camera.log2_zoom) = transition.target();
+        }
+        camera
+    }
+
+    #[must_use]
+    pub const fn is_transitioning(self) -> bool {
+        self.transition.is_some()
     }
 
     #[must_use]
     pub fn is_animating(self) -> bool {
-        self.drag.is_none() && self.velocity_px_per_second.length_squared() >= 0.25
+        self.drag.is_none()
+            && (self.transition.is_some() || self.velocity_px_per_second.length_squared() >= 0.25)
     }
 
     #[must_use]
@@ -527,6 +630,108 @@ mod tests {
 
         assert_eq!(controller.camera, camera);
         assert!(!controller.is_animating());
+    }
+
+    fn settle(controller: &mut ViewportController) -> f32 {
+        let mut elapsed = 0.0;
+        while controller.is_animating() {
+            controller.apply(ViewportInputEvent::Tick { dt_ms: 8.333 });
+            elapsed += 0.008_333;
+            assert!(elapsed < 3.0, "camera never settled");
+        }
+        elapsed
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "a settled flight lands exactly on the fitted camera, which is the contract"
+    )]
+    fn animated_fit_travels_then_lands_on_the_instant_fit() {
+        let rect = super::WorldRect {
+            min_x: 2_000.0,
+            min_y: 600.0,
+            max_x: 2_800.0,
+            max_y: 1_100.0,
+        };
+        let mut instant = ViewportController::default();
+        instant.camera.resize(Vec2::new(1_200.0, 800.0), 1.0);
+        instant.fit_world_rect(rect, 48.0);
+
+        let mut animated = ViewportController::default();
+        animated.camera.resize(Vec2::new(1_200.0, 800.0), 1.0);
+        animated.animate_fit_world_rect(rect, 48.0);
+        assert!(animated.is_animating());
+        assert_eq!(
+            animated.camera.world_center,
+            glam::DVec2::ZERO,
+            "the flight starts where the camera is"
+        );
+        assert_eq!(animated.target_camera(), instant.camera);
+
+        animated.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        let partway = animated.camera.world_center;
+        assert!(partway.x > 0.0 && partway.x < instant.camera.world_center.x);
+
+        let elapsed = settle(&mut animated);
+        assert!(elapsed < 1.0);
+        assert_eq!(animated.camera, instant.camera);
+    }
+
+    #[test]
+    fn direct_manipulation_interrupts_a_flight_where_it_is() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_000.0, 800.0), 1.0);
+        controller.animate_center_on(glam::DVec2::new(5_000.0, 0.0));
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        let caught = controller.camera.world_center;
+        controller.apply(ViewportInputEvent::PointerDown { x: 10.0, y: 10.0 });
+        assert!(!controller.is_transitioning());
+        controller.apply(ViewportInputEvent::PointerUp);
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        assert_eq!(controller.camera.world_center, caught);
+
+        controller.animate_center_on(glam::DVec2::new(5_000.0, 0.0));
+        controller.apply(ViewportInputEvent::Zoom {
+            x: 500.0,
+            y: 400.0,
+            delta_log2: 0.5,
+        });
+        assert!(!controller.is_animating());
+    }
+
+    #[test]
+    fn repeating_the_same_target_does_not_restart_the_flight() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_000.0, 800.0), 1.0);
+        controller.animate_to(glam::DVec2::new(1_200.0, 0.0), 1.0);
+        for _ in 0..10 {
+            controller.apply(ViewportInputEvent::Tick { dt_ms: 8.333 });
+        }
+        let before = controller.camera;
+        controller.animate_to(glam::DVec2::new(1_200.0, 0.0), 1.0);
+        assert_eq!(controller.camera, before);
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 8.333 });
+        assert!(controller.camera.world_center.x > before.world_center.x);
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "reduced motion must assign the exact destination"
+    )]
+    fn reduced_motion_lands_immediately() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_000.0, 800.0), 1.0);
+        controller.animate_to(glam::DVec2::new(300.0, 0.0), 0.0);
+        controller.set_reduced_motion(true);
+        assert!(!controller.is_animating());
+        assert_eq!(controller.camera.world_center, glam::DVec2::new(300.0, 0.0));
+
+        controller.animate_reset(-3.0);
+        assert!(!controller.is_animating());
+        assert_eq!(controller.camera.world_center, glam::DVec2::ZERO);
+        assert_eq!(controller.camera.log2_zoom, -3.0);
     }
 
     #[test]

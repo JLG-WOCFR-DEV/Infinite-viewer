@@ -27,6 +27,9 @@ pub struct ViewportSyncPayload {
     pub layout_mode: LayoutMode,
     pub theme: ThemeMode,
     pub instance_count: u32,
+    /// Mirrors `prefers-reduced-motion`; programmatic camera moves land instantly.
+    #[serde(default)]
+    pub reduced_motion: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

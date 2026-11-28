@@ -28,6 +28,7 @@ export const ViewportSyncPayloadSchema = Schema.Struct({
   layoutMode: LayoutModeSchema,
   theme: ThemeModeSchema,
   instanceCount: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  reducedMotion: Schema.optional(Schema.Boolean),
 });
 export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
 

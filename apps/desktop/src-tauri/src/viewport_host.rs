@@ -455,6 +455,7 @@ impl ViewportHost {
 
     pub fn sync(&mut self, payload: &ViewportSyncPayload) -> Result<ViewportSyncResult, String> {
         let previous_layout = self.last_payload.layout_mode;
+        self.controller.set_reduced_motion(payload.reduced_motion);
         if previous_layout != payload.layout_mode {
             self.canvas_interaction = None;
             self.camera_bookmarks
@@ -797,7 +798,7 @@ impl ViewportHost {
             && let Some(asset_key) = active_item_key
             && let Some(rect) = self.renderer.asset_rect(asset_key)
         {
-            self.controller.fit_world_rect(
+            self.controller.animate_fit_world_rect(
                 viewport_engine::WorldRect {
                     min_x: rect[0],
                     min_y: rect[1],
@@ -839,7 +840,7 @@ impl ViewportHost {
                 }))
             });
         if let Some(bounds) = bounds {
-            self.controller.fit_world_rect(bounds, margin_px);
+            self.controller.animate_fit_world_rect(bounds, margin_px);
         }
     }
 
@@ -1092,8 +1093,11 @@ impl ViewportHost {
             .renderer
             .asset_rect(asset_key)
             .ok_or_else(|| "requested item is not present in the viewport scene".to_owned())?;
-        self.controller
-            .center_on(revealed_camera_center(self.controller.camera, rect, 24.0));
+        self.controller.animate_center_on(revealed_camera_center(
+            self.controller.target_camera(),
+            rect,
+            24.0,
+        ));
         let payload = self.last_payload.clone();
         self.sync(&payload)
     }
@@ -1234,7 +1238,7 @@ impl ViewportHost {
             if let Some(asset_key) = active
                 && let Some(rect) = self.renderer.asset_rect(asset_key)
             {
-                self.controller.fit_world_rect(
+                self.controller.animate_fit_world_rect(
                     viewport_engine::WorldRect {
                         min_x: rect[0],
                         min_y: rect[1],
@@ -1248,7 +1252,7 @@ impl ViewportHost {
             let asset_keys = self.fitted_compare_selection.clone();
             self.fit_asset_keys(&asset_keys, 32.0);
         } else {
-            self.controller.reset(-3.0);
+            self.controller.animate_reset(-3.0);
         }
         self.render_current()
     }
@@ -1654,6 +1658,7 @@ mod tests {
             layout_mode: LayoutMode::Grid,
             theme: ThemeMode::Dark,
             instance_count: 3,
+            reduced_motion: false,
         });
         assert_eq!(rect.x, 360);
         assert_eq!(rect.y, 72);

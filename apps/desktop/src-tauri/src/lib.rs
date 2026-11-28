@@ -603,6 +603,11 @@ fn notify_pending_viewport_presentation(state: &ViewportState, host: &ViewportHo
     if host.presentation_pending() {
         state.presentation_notify.notify_one();
     }
+    // Scene, reveal and reset commands can start a camera flight; the frame
+    // loop sleeps until something is animating.
+    if host.is_animating() {
+        state.animation_notify.notify_one();
+    }
 }
 
 #[tauri::command]
@@ -705,10 +710,14 @@ async fn viewport_reveal_item(
     payload: ViewportRevealPayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
-    match host_guard.as_mut() {
-        Some(host) => host.reveal_item(&payload.item_id),
-        None => Err("viewport host must be initialized before revealing an asset".to_owned()),
-    }
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before revealing an asset".to_owned()),
+        |host| {
+            let result = host.reveal_item(&payload.item_id);
+            notify_pending_viewport_presentation(state.inner(), host);
+            result
+        },
+    )
 }
 
 #[tauri::command]
@@ -924,7 +933,11 @@ async fn viewport_reset_camera(state: State<'_, ViewportState>) -> Result<Viewpo
     let mut host_guard = state.host.lock().await;
     host_guard.as_mut().map_or_else(
         || Err("viewport host must be initialized before camera reset".to_owned()),
-        ViewportHost::reset_camera,
+        |host| {
+            let result = host.reset_camera();
+            notify_pending_viewport_presentation(state.inner(), host);
+            result
+        },
     )
 }
 
