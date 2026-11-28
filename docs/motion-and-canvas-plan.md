@@ -36,14 +36,23 @@ bornes de zoom.
 
 ## M2 — Rendu éditorial dans `renderer-wgpu`
 
-1. Rebasage caméra : positions d’instances relatives au centre calculées en `f64` côté CPU, pour garder la précision
-   sub-pixel loin de l’origine.
-2. Coins arrondis SDF anti-aliasés et ombre douce analytique ; élévation légère au survol et à la saisie sur le Canvas.
-3. Chaîne de mips de l’atlas et filtrage trilinéaire pour supprimer le scintillement au dézoom.
-4. Fondu de texture (couleur moyenne → 160 → 640 → pleine définition) au lieu d’un remplacement sec ; couleur moyenne
-   extraite au scan à la place de `color_seed`.
+Livré :
 
-Chaque point exige un rapport de benchmark optimisé (p50/p95/p99/max, échantillons, durée, SHA, machine).
+- Coins arrondis SDF anti-aliasés en pixels physiques, ombre portée douce analytique, anneau de sélection qui suit la
+  forme. Rayon et flou se réduisent avec la taille de la tuile à l’écran : une grille dézoomée reste nette et les ombres
+  ne débordent jamais sur la voisine. L’édition de recadrage garde des bords exacts.
+- `SurfaceStyle::DARK` / `LIGHT` choisi par le thème ; l’élément actif est légèrement plus élevé.
+- `cargo run -p infinite-viewer-renderer-wgpu --example surface_preview -- out.ppm [dark|light] [log2-zoom]` rend une
+  scène hors écran pour inspecter le résultat sans lancer le shell.
+
+Reste :
+
+1. Chaîne de mips de l’atlas (génération GPU, marge de padding adaptée) et filtrage trilinéaire contre le scintillement.
+2. Fondu de texture (couleur moyenne → 160 → 640 → pleine définition) ; nécessite un état d’animation par tuile côté
+   renderer et le réveil de la boucle de frame. Couleur moyenne extraite au scan à la place de `color_seed`.
+3. Élévation au survol (le renderer ne connaît pas encore le survol).
+4. Rebasage caméra `f64` : faible priorité, les coordonnées actuelles restent sous ±1e5 où la précision `f32` suffit.
+5. Benchmark GPU dédié : `bench:ci` ne mesure pas encore le coût fragment.
 
 ## M3 — Morphing de layout
 

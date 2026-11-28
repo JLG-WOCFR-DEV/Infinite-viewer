@@ -5,8 +5,16 @@ struct CameraUniform {
   window_size: vec2<f32>,
   zoom: f32,
   dpi_scale: f32,
-  _padding: vec2<f32>,
+  // x: drop-shadow opacity, y: corner radius in logical pixels.
+  surface_style: vec2<f32>,
 };
+
+// Logical pixels. Both shrink with the tile so dense, zoomed-out grids stay
+// crisp and shadows never reach a neighbour.
+const SHADOW_BLUR_PX: f32 = 14.0;
+const SHADOW_BLUR_TILE_FRACTION: f32 = 0.07;
+const CORNER_RADIUS_TILE_FRACTION: f32 = 0.06;
+const SHADOW_DROP: f32 = 0.35;
 
 struct VertexInput {
   @location(0) rect: vec4<f32>,
@@ -26,6 +34,9 @@ struct VertexOutput {
   @location(4) crop_rect: vec4<f32>,
   @location(5) @interpolate(flat) texture_layer: u32,
   @location(6) @interpolate(flat) flags: u32,
+  @location(7) @interpolate(flat) rect_px: vec2<f32>,
+  // x: shadow blur, y: corner radius, both in physical pixels.
+  @location(8) @interpolate(flat) surface_px: vec2<f32>,
 };
 
 @group(0) @binding(0)
@@ -74,7 +85,23 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
     vec2<f32>(1.0, 1.0),
   );
 
-  let corner = corners[vertex_index];
+  let crop_editing = (input.texture_info.y & 16u) != 0u;
+  let rect_px = max(input.rect.zw * camera.zoom * camera.dpi_scale, vec2<f32>(0.001, 0.001));
+  let min_side = min(rect_px.x, rect_px.y);
+  let shadow_px = select(
+    min(SHADOW_BLUR_PX * camera.dpi_scale, min_side * SHADOW_BLUR_TILE_FRACTION),
+    0.0,
+    crop_editing || camera.surface_style.x <= 0.0,
+  );
+  let radius_px = select(
+    min(camera.surface_style.y * camera.dpi_scale, min_side * CORNER_RADIUS_TILE_FRACTION),
+    0.0,
+    crop_editing,
+  );
+  // Grow the quad so the shadow has room; every downstream mapping is affine,
+  // so corners outside [0, 1] extrapolate exactly.
+  let expansion = (shadow_px * (1.0 + SHADOW_DROP)) / rect_px;
+  let corner = corners[vertex_index] * (vec2<f32>(1.0, 1.0) + expansion * 2.0) - expansion;
   let world_position = input.rect.xy + corner * input.rect.zw;
   let physical_viewport_size = camera.viewport_size * camera.dpi_scale;
   let local_position =
@@ -87,7 +114,6 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
     1.0 - (screen_position.y / camera.window_size.y) * 2.0,
   );
 
-  let crop_editing = (input.texture_info.y & 16u) != 0u;
   let display_corner = select(
     input.crop_rect.xy + corner * input.crop_rect.zw,
     corner,
@@ -110,6 +136,8 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
   output.crop_rect = input.crop_rect;
   output.texture_layer = input.texture_info.x;
   output.flags = input.texture_info.y;
+  output.rect_px = rect_px;
+  output.surface_px = vec2<f32>(shadow_px, radius_px);
   return output;
 }
 
@@ -131,6 +159,22 @@ fn crop_handle_distance(
   pixel_uv: vec2<f32>,
 ) -> f32 {
   return length((point - handle) / max(pixel_uv, vec2<f32>(0.000001, 0.000001)));
+}
+
+// Signed distance in pixels to a rounded rectangle centred on the origin.
+fn rounded_rect_distance(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+  let q = abs(point) - half_size + vec2<f32>(radius, radius);
+  return length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+// Straight-alpha composite of a tile over its own drop shadow.
+fn composite_surface(color: vec4<f32>, coverage: f32, shadow: f32) -> vec4<f32> {
+  let surface_alpha = color.a * coverage;
+  let alpha = surface_alpha + shadow * (1.0 - surface_alpha);
+  if alpha <= 0.0001 {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  return vec4<f32>(color.rgb * (surface_alpha / alpha), alpha);
 }
 
 @fragment
@@ -215,16 +259,29 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     } else {
       color = vec4<f32>(color.rgb * 0.28, color.a);
     }
-  } else if selected {
-    let edge = min(
-      min(input.local_uv.x, 1.0 - input.local_uv.x),
-      min(input.local_uv.y, 1.0 - input.local_uv.y),
-    );
-    let pixel_edge = max(fwidth(input.local_uv.x), fwidth(input.local_uv.y));
-    let border_width = select(pixel_edge * 1.5, pixel_edge * 3.5, is_active);
-    if edge < border_width {
-      return vec4<f32>(0.91, 0.85, 0.47, 1.0);
-    }
+    return color;
   }
-  return color;
+
+  let pixel = (input.local_uv - vec2<f32>(0.5, 0.5)) * input.rect_px;
+  let half_size = input.rect_px * 0.5;
+  let radius = input.surface_px.y;
+  let distance = rounded_rect_distance(pixel, half_size, radius);
+  let coverage = clamp(0.5 - distance, 0.0, 1.0);
+
+  if selected {
+    let ring_px = select(1.5, 3.5, is_active) * camera.dpi_scale;
+    let ring = clamp(distance + ring_px + 0.5, 0.0, 1.0);
+    color = mix(color, vec4<f32>(0.91, 0.85, 0.47, 1.0), ring);
+  }
+
+  var shadow = 0.0;
+  let blur = input.surface_px.x;
+  if blur > 0.0 {
+    let drop = vec2<f32>(0.0, blur * SHADOW_DROP);
+    let shadow_distance = rounded_rect_distance(pixel - drop, half_size, radius);
+    let elevation = select(1.0, 1.6, is_active);
+    shadow = camera.surface_style.x * elevation
+      * (1.0 - smoothstep(-blur * 0.5, blur, shadow_distance));
+  }
+  return composite_surface(color, coverage, min(shadow, 1.0));
 }

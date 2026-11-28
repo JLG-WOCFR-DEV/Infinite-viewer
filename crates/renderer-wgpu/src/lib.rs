@@ -113,10 +113,42 @@ pub struct CameraUniform {
     window_size: [f32; 2],
     zoom: f32,
     dpi_scale: f32,
-    _padding: [f32; 2],
+    surface_style: [f32; 2],
+}
+
+/// How tiles sit on the background: a soft drop shadow and rounded corners.
+/// Both fade out automatically as tiles get small on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceStyle {
+    pub shadow_opacity: f32,
+    pub corner_radius_px: f32,
+}
+
+impl SurfaceStyle {
+    /// Dark backgrounds need a denser shadow for the same perceived lift.
+    pub const DARK: Self = Self {
+        shadow_opacity: 0.55,
+        corner_radius_px: 6.0,
+    };
+    pub const LIGHT: Self = Self {
+        shadow_opacity: 0.16,
+        corner_radius_px: 6.0,
+    };
+}
+
+impl Default for SurfaceStyle {
+    fn default() -> Self {
+        Self::DARK
+    }
 }
 
 impl CameraUniform {
+    #[must_use]
+    pub const fn with_surface_style(mut self, style: SurfaceStyle) -> Self {
+        self.surface_style = [style.shadow_opacity, style.corner_radius_px];
+        self
+    }
+
     #[must_use]
     pub fn from_camera(camera: Camera, viewport_origin: [f32; 2], window_size: [f32; 2]) -> Self {
         Self {
@@ -126,7 +158,10 @@ impl CameraUniform {
             window_size,
             zoom: camera.zoom() as f32,
             dpi_scale: camera.dpi_scale,
-            _padding: [0.0; 2],
+            surface_style: [
+                SurfaceStyle::DARK.shadow_opacity,
+                SurfaceStyle::DARK.corner_radius_px,
+            ],
         }
     }
 }
@@ -273,7 +308,7 @@ impl SyntheticRenderer {
             window_size: [1.0; 2],
             zoom: 1.0,
             dpi_scale: 1.0,
-            _padding: [0.0; 2],
+            surface_style: [0.0; 2],
         };
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Atlas camera uniform"),
@@ -285,7 +320,7 @@ impl SyntheticRenderer {
             label: Some("Atlas camera bind group layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -1392,6 +1427,17 @@ mod tests {
         assert_eq!(uniform.window_size, [2_880.0, 1_800.0]);
         assert_eq!(uniform.dpi_scale, 2.0);
         assert_eq!(uniform.zoom, 2.0);
+        assert_eq!(uniform.surface_style, [0.55, 6.0]);
+
+        let light = uniform.with_surface_style(super::SurfaceStyle::LIGHT);
+        assert_eq!(light.surface_style, [0.16, 6.0]);
+        assert_eq!(light.zoom, uniform.zoom);
+    }
+
+    #[test]
+    fn camera_uniform_layout_matches_the_wgsl_struct() {
+        // The WGSL `CameraUniform` is 48 bytes: five vec2 fields and two f32.
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 48);
     }
 
     #[test]

@@ -24,7 +24,7 @@ use atlas_app::{
 use atlas_geometry_core::{CropDrag, CropDragConstraints, NormalizedRect, hit_test_crop_handle};
 use glam::{DVec2, Vec2};
 use renderer_wgpu::{
-    CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SyntheticRenderer, canvas_page_window,
+    CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SurfaceStyle, SyntheticRenderer, canvas_page_window,
     grid_page_window,
 };
 use tauri::WebviewWindow;
@@ -641,7 +641,8 @@ impl ViewportHost {
             self.controller.camera,
             [viewport[0] as f32, viewport[1] as f32],
             [self.config.width as f32, self.config.height as f32],
-        );
+        )
+        .with_surface_style(surface_style(payload.theme));
         self.renderer.update_camera(&self.queue, uniform);
         self.renderer.process_preview_uploads(&self.queue);
 
@@ -1521,6 +1522,13 @@ fn physical_viewport(payload: &ViewportSyncPayload, surface_width: u32, surface_
     let clamped_width = width.min(surface_width.saturating_sub(clamped_x));
     let clamped_height = height.min(surface_height.saturating_sub(clamped_y));
     [clamped_x, clamped_y, clamped_width, clamped_height]
+}
+
+const fn surface_style(theme: ThemeMode) -> SurfaceStyle {
+    match theme {
+        ThemeMode::Dark => SurfaceStyle::DARK,
+        ThemeMode::Light => SurfaceStyle::LIGHT,
+    }
 }
 
 fn clear_color(theme: ThemeMode) -> wgpu::Color {
