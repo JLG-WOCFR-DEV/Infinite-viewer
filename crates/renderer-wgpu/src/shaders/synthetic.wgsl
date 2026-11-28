@@ -7,6 +7,10 @@ struct CameraUniform {
   dpi_scale: f32,
   // x: drop-shadow opacity, y: corner radius in logical pixels.
   surface_style: vec2<f32>,
+  time_seconds: f32,
+  // Exponential rate (1/s) of the preview fade-in; 0 shows previews at once.
+  reveal_rate: f32,
+  _padding: vec2<f32>,
 };
 
 // Logical pixels. Both shrink with the tile so dense, zoomed-out grids stay
@@ -37,6 +41,7 @@ struct VertexOutput {
   @location(7) @interpolate(flat) rect_px: vec2<f32>,
   // x: shadow blur, y: corner radius, both in physical pixels.
   @location(8) @interpolate(flat) surface_px: vec2<f32>,
+  @location(9) @interpolate(flat) reveal: f32,
 };
 
 @group(0) @binding(0)
@@ -138,6 +143,12 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
   output.flags = input.texture_info.y;
   output.rect_px = rect_px;
   output.surface_px = vec2<f32>(shadow_px, radius_px);
+  let reveal_elapsed = max(camera.time_seconds - input.geometry_info.z, 0.0);
+  output.reveal = select(
+    1.0,
+    clamp(1.0 - exp(-camera.reveal_rate * reveal_elapsed), 0.0, 1.0),
+    camera.reveal_rate > 0.0 && reveal_elapsed < 60.0,
+  );
   return output;
 }
 
@@ -187,12 +198,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
   var color = input.color;
   if has_texture && valid_source {
-    color = textureSample(
+    let preview = textureSample(
       atlas_texture,
       atlas_sampler,
       input.uv,
       i32(input.texture_layer),
     );
+    color = mix(input.color, preview, input.reveal);
   } else if !valid_source {
     color = vec4<f32>(0.025, 0.025, 0.023, 1.0);
   }

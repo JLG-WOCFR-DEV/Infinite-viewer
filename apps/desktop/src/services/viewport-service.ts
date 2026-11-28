@@ -1,6 +1,7 @@
 import type {
   BenchmarkSnapshot,
   ViewportAccessibilitySnapshot,
+  ViewportCameraResetPayload,
   ViewportInputBatch,
   ViewportInputResult,
   ViewportPageWindow,
@@ -15,6 +16,8 @@ import type {
 } from '@infinite-viewer/contracts';
 import { VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
+
+import { lastInputWasKeyboard } from '../input-modality';
 
 const browserFallback: ViewportSyncResult = {
   ready: false,
@@ -59,7 +62,9 @@ export async function revealViewportItem(payload: ViewportRevealPayload): Promis
     return browserFallback;
   }
 
-  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.revealItem, { payload });
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.revealItem, {
+    payload: { ...payload, instant: payload.instant ?? lastInputWasKeyboard() },
+  });
 }
 
 export async function readViewportAccessibility(): Promise<ViewportAccessibilitySnapshot> {
@@ -91,7 +96,8 @@ export async function resetViewportCamera(): Promise<ViewportSyncResult> {
     return browserFallback;
   }
 
-  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.resetCamera);
+  const payload: ViewportCameraResetPayload = { instant: lastInputWasKeyboard() };
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.resetCamera, { payload });
 }
 
 export async function applyViewportInput(batch: ViewportInputBatch): Promise<ViewportInputResult> {

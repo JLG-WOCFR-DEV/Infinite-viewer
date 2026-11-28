@@ -12,7 +12,7 @@ pub use upload_budget::{UploadBudget, UploadBudgetSnapshot};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use viewport_engine::{
@@ -38,6 +38,14 @@ const MAX_UPLOAD_BYTES_PER_FRAME: u64 = 8 * 1_024 * 1_024;
 const MAX_UPLOADS_PER_FRAME: u32 = 2;
 pub const BROWSE_PREVIEW_LOD: u16 = 160;
 pub const FOCUS_PREVIEW_LOD: u16 = 640;
+/// Exponential rate (1/s) at which a newly arrived preview replaces its placeholder.
+///
+/// 95% after about 210 ms, the element-entry timing of the Presse motion guide.
+/// Opacity only, so it is kept under reduced motion.
+pub const PREVIEW_REVEAL_RATE: f32 = 14.0;
+const PREVIEW_REVEAL_SETTLED: f32 = 0.004;
+/// Reveal start for previews that should simply be shown.
+const PREVIEW_ALREADY_REVEALED: f32 = -1.0e9;
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x4,
     1 => Float32x4,
@@ -114,6 +122,9 @@ pub struct CameraUniform {
     zoom: f32,
     dpi_scale: f32,
     surface_style: [f32; 2],
+    time_seconds: f32,
+    reveal_rate: f32,
+    _padding: [f32; 2],
 }
 
 /// How tiles sit on the background: a soft drop shadow and rounded corners.
@@ -162,6 +173,9 @@ impl CameraUniform {
                 SurfaceStyle::DARK.shadow_opacity,
                 SurfaceStyle::DARK.corner_radius_px,
             ],
+            time_seconds: 0.0,
+            reveal_rate: PREVIEW_REVEAL_RATE,
+            _padding: [0.0; 2],
         }
     }
 }
@@ -284,6 +298,23 @@ pub struct SyntheticRenderer {
     overscan_indices: Vec<usize>,
     frame_latency: FrameLatencyWindow,
     stats: RenderStats,
+    clock_origin: Instant,
+    reveal_started: HashMap<u128, f32>,
+}
+
+/// Fraction of the preview shown `elapsed` seconds after it arrived.
+#[must_use]
+pub fn preview_reveal_progress(elapsed_seconds: f32, rate: f32) -> f32 {
+    if rate <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - (-rate * elapsed_seconds.max(0.0)).exp()).clamp(0.0, 1.0)
+}
+
+/// A preview reveals only when the asset had no texture at all; a sharper
+/// level of detail replacing a softer one must not flash the placeholder.
+fn preview_starts_reveal(allocations: &HashMap<PreviewKey, AtlasAllocation>, asset_key: u128) -> bool {
+    !allocations.keys().any(|key| key.asset_key == asset_key)
 }
 
 impl SyntheticRenderer {
@@ -309,6 +340,9 @@ impl SyntheticRenderer {
             zoom: 1.0,
             dpi_scale: 1.0,
             surface_style: [0.0; 2],
+            time_seconds: 0.0,
+            reveal_rate: PREVIEW_REVEAL_RATE,
+            _padding: [0.0; 2],
         };
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Atlas camera uniform"),
@@ -465,7 +499,22 @@ impl SyntheticRenderer {
                 upload_bytes: instances.len() as u64 * mem::size_of::<RenderInstance>() as u64,
                 ..RenderStats::default()
             },
+            clock_origin: Instant::now(),
+            reveal_started: HashMap::new(),
         }
+    }
+
+    fn clock_seconds(&self) -> f32 {
+        self.clock_origin.elapsed().as_secs_f32()
+    }
+
+    /// Whether a preview is still fading in, so the frame loop must keep running.
+    #[must_use]
+    pub fn is_revealing(&self) -> bool {
+        let now = self.clock_seconds();
+        self.reveal_started.values().any(|started| {
+            preview_reveal_progress(now - started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
+        })
     }
 
     pub fn set_layout(&mut self, queue: &wgpu::Queue, layout_mode: LayoutMode, instance_count: u32) {
@@ -657,6 +706,10 @@ impl SyntheticRenderer {
                     let Some(created) = self.atlas_allocator.allocate([upload.width, upload.height]) else {
                         continue;
                     };
+                    if preview_starts_reveal(&self.atlas_allocations, upload.key.asset_key) {
+                        let now = self.clock_seconds();
+                        self.reveal_started.insert(upload.key.asset_key, now);
+                    }
                     self.atlas_allocations.insert(upload.key, created);
                     scene_changed = true;
                     created
@@ -697,7 +750,13 @@ impl SyntheticRenderer {
         }
     }
 
-    pub fn update_camera(&self, queue: &wgpu::Queue, camera: CameraUniform) {
+    pub fn update_camera(&mut self, queue: &wgpu::Queue, mut camera: CameraUniform) {
+        let now = self.clock_seconds();
+        camera.time_seconds = now;
+        // Forget reveals that have finished so the map stays small.
+        self.reveal_started.retain(|_, started| {
+            preview_reveal_progress(now - *started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
+        });
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
     }
 
@@ -814,7 +873,12 @@ impl SyntheticRenderer {
         let instances = if self.scene_assets.is_empty() {
             generate_instances(self.layout_mode, fallback_instance_count.clamp(1, self.capacity))
         } else {
-            generate_scene_instances(self.layout_mode, &self.scene_assets, &self.atlas_allocations)
+            generate_scene_instances(
+                self.layout_mode,
+                &self.scene_assets,
+                &self.atlas_allocations,
+                &self.reveal_started,
+            )
         };
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
@@ -915,6 +979,7 @@ fn generate_scene_instances(
     layout_mode: LayoutMode,
     assets: &[SceneAsset],
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
+    reveal_started: &HashMap<u128, f32>,
 ) -> Vec<RenderInstance> {
     let compare_count = assets
         .iter()
@@ -937,15 +1002,19 @@ fn generate_scene_instances(
             };
             let oriented_aspect = oriented_aspect_ratio(asset.aspect_ratio, asset.quarter_turns);
             let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count);
-            let color = if asset.selected {
+            let allocation =
+                allocation_for_asset(allocations, asset.asset_key, desired_preview_lod(layout_mode));
+            // A textured tile fades in from its neutral placeholder, never from
+            // the selection colour.
+            let color = if asset.selected && allocation.is_none() {
                 [0.91, 0.85, 0.47, 1.0]
             } else {
                 seeded_color(asset.color_seed)
             };
-            Some(instance_from_parts(
+            let mut instance = instance_from_parts(
                 rect,
                 color,
-                allocation_for_asset(allocations, asset.asset_key, desired_preview_lod(layout_mode)),
+                allocation,
                 asset.selected,
                 asset.active,
                 asset.quarter_turns,
@@ -953,7 +1022,12 @@ fn generate_scene_instances(
                 oriented_aspect,
                 asset.crop_rect,
                 asset.crop_editing,
-            ))
+            );
+            instance.geometry_info[2] = reveal_started
+                .get(&asset.asset_key)
+                .copied()
+                .unwrap_or(PREVIEW_ALREADY_REVEALED);
+            Some(instance)
         })
         .collect()
 }
@@ -1248,7 +1322,7 @@ fn instance_from_parts(
         geometry_info: [
             straighten_degrees.to_radians(),
             oriented_aspect.clamp(0.1, 10.0),
-            0.0,
+            PREVIEW_ALREADY_REVEALED,
             0.0,
         ],
     }
@@ -1436,8 +1510,52 @@ mod tests {
 
     #[test]
     fn camera_uniform_layout_matches_the_wgsl_struct() {
-        // The WGSL `CameraUniform` is 48 bytes: five vec2 fields and two f32.
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 48);
+        // The WGSL `CameraUniform` is 64 bytes: six vec2 fields and four f32.
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 64);
+    }
+
+    #[test]
+    fn preview_reveal_is_quick_monotonic_and_complete() {
+        let rate = super::PREVIEW_REVEAL_RATE;
+        assert!(super::preview_reveal_progress(0.0, rate).abs() < f32::EPSILON);
+        assert!(super::preview_reveal_progress(-1.0, rate).abs() < f32::EPSILON);
+        let at_entry_timing = super::preview_reveal_progress(0.21, rate);
+        assert!(
+            (0.93..0.97).contains(&at_entry_timing),
+            "95% near 210 ms, got {at_entry_timing}"
+        );
+        let mut previous = 0.0;
+        for step in 1..=60 {
+            let progress = super::preview_reveal_progress(step as f32 / 120.0, rate);
+            assert!(progress >= previous);
+            previous = progress;
+        }
+        assert!(super::preview_reveal_progress(0.5, rate) > 1.0 - super::PREVIEW_REVEAL_SETTLED);
+        assert!((super::preview_reveal_progress(0.1, 0.0) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn only_the_first_texture_of_an_asset_starts_a_reveal() {
+        let mut allocations = std::collections::HashMap::new();
+        assert!(super::preview_starts_reveal(&allocations, 7));
+        allocations.insert(
+            super::PreviewKey {
+                asset_key: 7,
+                lod: super::BROWSE_PREVIEW_LOD,
+            },
+            AtlasAllocation {
+                page: 0,
+                x: 0,
+                y: 0,
+                width: 16,
+                height: 16,
+            },
+        );
+        assert!(
+            !super::preview_starts_reveal(&allocations, 7),
+            "a sharper LOD must not flash the placeholder"
+        );
+        assert!(super::preview_starts_reveal(&allocations, 8));
     }
 
     #[test]
@@ -1477,7 +1595,7 @@ mod tests {
             },
         );
         for layout in [LayoutMode::Grid, LayoutMode::Canvas] {
-            let instances = generate_scene_instances(layout, &assets, &allocations);
+            let instances = generate_scene_instances(layout, &assets, &allocations, &HashMap::new());
             assert_eq!(instances.len(), assets.len());
             assert!(
                 instances
@@ -1756,7 +1874,8 @@ mod tests {
                 active: true,
             },
         ];
-        let instances = generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new());
+        let instances =
+            generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new(), &HashMap::new());
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Focus, &assets);
 
         assert_eq!(instances.len(), 1);
@@ -1783,7 +1902,8 @@ mod tests {
                 active: index == 0,
             })
             .collect::<Vec<_>>();
-        let instances = generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new());
+        let instances =
+            generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new(), &HashMap::new());
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Compare, &assets);
 
         assert_eq!(instances.len(), 6);

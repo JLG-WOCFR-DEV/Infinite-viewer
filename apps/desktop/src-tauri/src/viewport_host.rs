@@ -591,7 +591,7 @@ impl ViewportHost {
             applied_events,
             world_center: self.controller.camera.world_center.to_array(),
             log2_zoom: self.controller.camera.log2_zoom,
-            animating: self.controller.is_animating(),
+            animating: self.is_animating(),
             crop_update,
             canvas_position_commit,
             viewport,
@@ -599,19 +599,22 @@ impl ViewportHost {
     }
 
     pub fn tick_animation(&mut self, elapsed: Duration) -> Result<bool, String> {
-        if !self.controller.is_animating() {
+        if !self.is_animating() {
             return Ok(false);
         }
-        self.controller.apply(ViewportInputEvent::Tick {
-            dt_ms: elapsed.as_secs_f32() * 1_000.0,
-        });
+        if self.controller.is_animating() {
+            self.controller.apply(ViewportInputEvent::Tick {
+                dt_ms: elapsed.as_secs_f32() * 1_000.0,
+            });
+        }
         self.render_current()?;
-        Ok(self.controller.is_animating())
+        Ok(self.is_animating())
     }
 
+    /// Camera motion or a preview fade-in keeps the frame loop running.
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        self.controller.is_animating()
+        self.controller.is_animating() || self.renderer.is_revealing()
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -1088,17 +1091,30 @@ impl ViewportHost {
         ViewportPickResult { item_id }
     }
 
-    pub fn reveal_item(&mut self, item_id: &str) -> Result<ViewportSyncResult, String> {
+    /// Run a programmatic camera move, landing it at once when `instant`.
+    /// Keyboard-started actions are instant: they repeat too often to wait for.
+    fn move_camera(&mut self, instant: bool, apply: impl FnOnce(&mut Self)) {
+        let reduced_motion = self.controller.reduced_motion();
+        if instant {
+            self.controller.set_reduced_motion(true);
+        }
+        apply(self);
+        self.controller.set_reduced_motion(reduced_motion);
+    }
+
+    pub fn reveal_item(&mut self, item_id: &str, instant: bool) -> Result<ViewportSyncResult, String> {
         let asset_key = stable_asset_key(item_id);
         let rect = self
             .renderer
             .asset_rect(asset_key)
             .ok_or_else(|| "requested item is not present in the viewport scene".to_owned())?;
-        self.controller.animate_center_on(revealed_camera_center(
-            self.controller.target_camera(),
-            rect,
-            24.0,
-        ));
+        self.move_camera(instant, |host| {
+            host.controller.animate_center_on(revealed_camera_center(
+                host.controller.target_camera(),
+                rect,
+                24.0,
+            ));
+        });
         let payload = self.last_payload.clone();
         self.sync(&payload)
     }
@@ -1229,7 +1245,12 @@ impl ViewportHost {
         self.sync(&payload).map(Some)
     }
 
-    pub fn reset_camera(&mut self) -> Result<ViewportSyncResult, String> {
+    pub fn reset_camera(&mut self, instant: bool) -> Result<ViewportSyncResult, String> {
+        self.move_camera(instant, Self::fit_reset_target);
+        self.render_current()
+    }
+
+    fn fit_reset_target(&mut self) {
         if self.last_payload.layout_mode == LayoutMode::Focus {
             let active = self
                 .scene_item_ids
@@ -1255,7 +1276,6 @@ impl ViewportHost {
         } else {
             self.controller.animate_reset(-3.0);
         }
-        self.render_current()
     }
 
     pub fn replay_input(&mut self, batch: ViewportInputBatch) -> ViewportReplayResult {

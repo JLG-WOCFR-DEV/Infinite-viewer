@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 
 use app_paths::app_data_directory;
 use atlas_app::{
-    PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot, ViewportInputBatch,
-    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
-    ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
-    ViewportVisibilitySnapshot,
+    PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
+    ViewportCameraResetPayload, ViewportInputBatch, ViewportInputResult, ViewportPageWindow,
+    ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportRevealPayload,
+    ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_type_host::FileTypeHostState;
@@ -713,7 +713,7 @@ async fn viewport_reveal_item(
     host_guard.as_mut().map_or_else(
         || Err("viewport host must be initialized before revealing an asset".to_owned()),
         |host| {
-            let result = host.reveal_item(&payload.item_id);
+            let result = host.reveal_item(&payload.item_id, payload.instant);
             notify_pending_viewport_presentation(state.inner(), host);
             result
         },
@@ -929,12 +929,15 @@ async fn viewport_load_cached_preview(
 }
 
 #[tauri::command]
-async fn viewport_reset_camera(state: State<'_, ViewportState>) -> Result<ViewportSyncResult, String> {
+async fn viewport_reset_camera(
+    state: State<'_, ViewportState>,
+    payload: Option<ViewportCameraResetPayload>,
+) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
     host_guard.as_mut().map_or_else(
         || Err("viewport host must be initialized before camera reset".to_owned()),
         |host| {
-            let result = host.reset_camera();
+            let result = host.reset_camera(payload.unwrap_or_default().instant);
             notify_pending_viewport_presentation(state.inner(), host);
             result
         },

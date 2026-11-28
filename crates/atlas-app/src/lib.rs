@@ -120,6 +120,16 @@ pub struct ViewportPickResult {
 #[serde(rename_all = "camelCase")]
 pub struct ViewportRevealPayload {
     pub item_id: String,
+    /// Land without a camera flight (keyboard-started actions).
+    #[serde(default)]
+    pub instant: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportCameraResetPayload {
+    #[serde(default)]
+    pub instant: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

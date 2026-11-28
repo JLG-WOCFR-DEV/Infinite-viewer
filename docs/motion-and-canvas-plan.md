@@ -12,9 +12,14 @@ plongée dans une image) tout en restant multi-OS. Ce plan corrige la première 
 - **Le mouvement passe avant tout.** Le ressenti Atlas tient d’abord à la caméra et aux transitions, pas au toolkit du
   chrome. Tout ce qui suit vit dans les crates Rust (`viewport-engine`, `renderer-wgpu`), jamais dans React, et ne
   transite jamais par IPC à chaque frame.
-- **Presse.** Cette app n’est accessible ni dans les sessions locales, ni dans les fils T3, ni dans Notion. Les
-  constantes de ressort ci-dessous sont des valeurs par défaut sobres ; elles seront recalées sur Presse dès qu’un lien
-  ou une capture sera disponible.
+- **Presse** ([site-demo-webgpu-novembre-2026](https://github.com/JLG-WOCFR-DEV/site-demo-webgpu-novembre-2026),
+  section « Mouvement » de `PRESSE.md`) sert de référence de mouvement. Ce qu’on en reprend :
+  - **le Gate** : une action fréquente ou déclenchée au clavier ne s’anime pas ;
+  - **durées** : déplacement à l’écran 200–300 ms, entrée d’un élément ≈ 220 ms en opacité, survol 150 ms (levée de
+    2 px et ombre), cascade 30–80 ms sur 8 éléments au plus, sortie plus courte que l’entrée, jamais d’ease-in ;
+  - **mouvement réduit = réduire, pas supprimer** : garder l’opacité, retirer déplacements et échelles ;
+  - à venir : un réglage « Douceur : aucune / subtile / expressive » dans la palette, un ralenti ×2–5 pour régler,
+    et un lint de mouvement.
 
 Diagnostic confirmé dans le code : seule l’inertie après glissement existe ; `fit_world_rect`, `center_on` et `reset`
 téléportent ; le centre caméra est envoyé en `f32` au shader ; l’atlas n’a qu’un niveau de mip ; LOD fixes 160 / 640 ;
@@ -30,6 +35,9 @@ pas de coins arrondis ni d’ombre dans `synthetic.wgsl`.
   boucle de frame existante (8,33 ms) est réveillée par les commandes qui démarrent un vol.
 - `prefers-reduced-motion` est transmis une fois dans `ViewportSyncPayload.reducedMotion` : les mouvements
   programmatiques arrivent alors instantanément.
+- Ressort à 18 rad/s : 95 % du trajet en ≈ 260 ms, dans la plage Presse.
+- Gate clavier : le frontend retient la dernière modalité d’entrée (`input-modality.ts`) ; révéler ou réinitialiser
+  depuis un raccourci ou la palette arrive sans vol (`instant`), depuis un clic le vol est conservé.
 
 Reste à faire en M1 : re-synchroniser quand la préférence système change en cours de session, et rubber-banding aux
 bornes de zoom.
@@ -42,22 +50,25 @@ Livré :
   forme. Rayon et flou se réduisent avec la taille de la tuile à l’écran : une grille dézoomée reste nette et les ombres
   ne débordent jamais sur la voisine. L’édition de recadrage garde des bords exacts.
 - `SurfaceStyle::DARK` / `LIGHT` choisi par le thème ; l’élément actif est légèrement plus élevé.
-- `cargo run -p infinite-viewer-renderer-wgpu --example surface_preview -- out.ppm [dark|light] [log2-zoom]` rend une
-  scène hors écran pour inspecter le résultat sans lancer le shell.
+- Fondu d’apparition : la première texture d’une image remplace son aplat en opacité à 14/s (95 % en ≈ 210 ms) ;
+  un LOD plus net ne relance pas le fondu. Gardé sous mouvement réduit (opacité seule). La boucle de frame tourne tant
+  qu’un fondu est en cours.
+- `cargo run -p infinite-viewer-renderer-wgpu --example surface_preview -- out.ppm [dark|light] [log2-zoom] [ms]` rend
+  une scène hors écran, `ms` après l’arrivée des textures, pour inspecter le résultat sans lancer le shell.
 
 Reste :
 
 1. Chaîne de mips de l’atlas (génération GPU, marge de padding adaptée) et filtrage trilinéaire contre le scintillement.
-2. Fondu de texture (couleur moyenne → 160 → 640 → pleine définition) ; nécessite un état d’animation par tuile côté
-   renderer et le réveil de la boucle de frame. Couleur moyenne extraite au scan à la place de `color_seed`.
-3. Élévation au survol (le renderer ne connaît pas encore le survol).
+2. Couleur moyenne extraite au scan à la place de `color_seed`, pour que le fondu parte d’un aplat juste ; fondu
+   enchaîné entre deux LOD.
+3. Élévation au survol, 150 ms, levée de 2 px et ombre (le renderer ne connaît pas encore le survol).
 4. Rebasage caméra `f64` : faible priorité, les coordonnées actuelles restent sous ±1e5 où la précision `f32` suffit.
 5. Benchmark GPU dédié : `bench:ci` ne mesure pas encore le coût fragment.
 
 ## M3 — Morphing de layout
 
 Grid ↔ Canvas ↔ Focus ↔ Compare : chaque instance garde `source_rect` et `target_rect` et suit le même ressort que la
-caméra, avec un léger décalage radial autour de l’élément actif. Les signets caméra par mode restent, mais la
+caméra, avec une cascade radiale autour de l’élément actif (30–80 ms entre anneaux, 8 au plus, jamais bloquante). Les signets caméra par mode restent, mais la
 transition d’entrée en Focus part de la caméra Grid courante pour donner l’effet de plongée dans l’image.
 
 ## M4 — Canvas à grande échelle

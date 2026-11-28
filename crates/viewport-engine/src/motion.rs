@@ -8,9 +8,12 @@
 
 use glam::DVec2;
 
-/// Natural frequency in radians per second. A critically damped spring at
-/// 15 rad/s covers 99% of its travel in roughly 0.44 s and never overshoots.
-pub const DEFAULT_CAMERA_SPRING_FREQUENCY: f64 = 15.0;
+/// Natural frequency of camera flights, in radians per second.
+///
+/// A critically damped spring at 18 rad/s covers 95% of its travel in about
+/// 260 ms, inside the 200–300 ms on-screen movement range of the Presse motion
+/// guide, and never overshoots.
+pub const DEFAULT_CAMERA_SPRING_FREQUENCY: f64 = 18.0;
 
 /// Logical pixels used to compare pan distances with zoom octaves.
 const PAN_REFERENCE_PX: f64 = 512.0;

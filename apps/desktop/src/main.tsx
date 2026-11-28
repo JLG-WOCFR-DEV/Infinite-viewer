@@ -4,10 +4,12 @@ import { createRoot } from 'react-dom/client';
 import { App } from './app';
 import { installDiagnosticConsoleBridge } from './diagnostics/install-console-bridge';
 import { isE2EMode } from './e2e-mode';
+import { installInputModalityTracking } from './input-modality';
 import './global.css';
 
 async function bootstrap(): Promise<void> {
   installDiagnosticConsoleBridge();
+  installInputModalityTracking();
   const e2eMode = isE2EMode(
     import.meta.env.MODE,
     import.meta.env['VITE_INFINITE_VIEWER_E2E'],

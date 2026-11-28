@@ -71,8 +71,15 @@ export type ViewportPickResult = typeof ViewportPickResultSchema.Type;
 
 export const ViewportRevealPayloadSchema = Schema.Struct({
   itemId: Schema.UUID,
+  /** Land without a camera flight, e.g. when the action came from the keyboard. */
+  instant: Schema.optional(Schema.Boolean),
 });
 export type ViewportRevealPayload = typeof ViewportRevealPayloadSchema.Type;
+
+export const ViewportCameraResetPayloadSchema = Schema.Struct({
+  instant: Schema.optional(Schema.Boolean),
+});
+export type ViewportCameraResetPayload = typeof ViewportCameraResetPayloadSchema.Type;
 
 export const ViewportPageWindowSchema = Schema.Struct({
   offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
