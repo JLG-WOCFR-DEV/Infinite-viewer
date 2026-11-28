@@ -56,6 +56,10 @@ Livré :
 - Mipmaps de l’atlas : 4 niveaux générés sur le GPU après chaque envoi (moyenne 2×2 en lumière linéaire), filtrage
   trilinéaire. Chaque aperçu occupe un bloc aligné sur 8 texels dont la marge de 8 px répète ses pixels de bord : aucun
   niveau ne mélange deux images voisines. Coût : environ 19 % de miniatures en moins par page d’atlas.
+- Élévation au survol (souris seulement) : levée de 2 px, ombre plus basse et plus dense, montée à 20/s (≈ 150 ms),
+  descente à 30/s (sortie plus courte). Animée sur le GPU à partir d’instants dans l’uniforme ; un survol qui ne change
+  pas de tuile ne redessine rien. Mouvement réduit : l’ombre seule. Événements `pointerHover` / `pointerLeave` envoyés
+  par le frontend (macOS) et par l’overlay natif Linux ; l’overlay Windows reste à brancher (non compilable ici).
 - `cargo run -p infinite-viewer-renderer-wgpu --example surface_preview -- out.ppm [dark|light] [log2-zoom] [ms]` rend
   une scène hors écran, `ms` après l’arrivée des textures, pour inspecter le résultat sans lancer le shell.
 
@@ -63,9 +67,8 @@ Reste :
 
 1. Couleur moyenne extraite au scan à la place de `color_seed`, pour que le fondu parte d’un aplat juste ; fondu
    enchaîné entre deux LOD.
-2. Élévation au survol, 150 ms, levée de 2 px et ombre (le renderer ne connaît pas encore le survol).
-3. Rebasage caméra `f64` : faible priorité, les coordonnées actuelles restent sous ±1e5 où la précision `f32` suffit.
-4. Benchmark GPU dédié : `bench:ci` ne mesure pas encore le coût fragment.
+2. Rebasage caméra `f64` : faible priorité, les coordonnées actuelles restent sous ±1e5 où la précision `f32` suffit.
+3. Benchmark GPU dédié : `bench:ci` ne mesure pas encore le coût fragment.
 
 ## M3 — Morphing de layout
 

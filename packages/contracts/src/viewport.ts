@@ -142,6 +142,8 @@ export const ViewportInputEventSchema = Schema.Union(
     dtMs: Schema.Number.pipe(Schema.nonNegative()),
   }),
   Schema.Struct({ type: Schema.Literal('pointerUp') }),
+  Schema.Struct({ type: Schema.Literal('pointerHover'), x: Schema.Number, y: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal('pointerLeave') }),
   Schema.Struct({
     type: Schema.Literal('scrollPan'),
     deltaX: Schema.Number,

@@ -456,6 +456,7 @@ impl ViewportHost {
     pub fn sync(&mut self, payload: &ViewportSyncPayload) -> Result<ViewportSyncResult, String> {
         let previous_layout = self.last_payload.layout_mode;
         self.controller.set_reduced_motion(payload.reduced_motion);
+        self.renderer.set_reduced_motion(payload.reduced_motion);
         if previous_layout != payload.layout_mode {
             self.canvas_interaction = None;
             self.camera_bookmarks
@@ -568,7 +569,23 @@ impl ViewportHost {
         let mut applied_events = 0;
         let mut crop_update = None;
         let mut canvas_position_commit = None;
+        let mut needs_frame = false;
         for event in batch.events {
+            match event {
+                ViewportInputEvent::PointerHover { x, y } => {
+                    let world = self.controller.camera.screen_to_world(Vec2::new(x, y));
+                    let hovered = self.renderer.hit_test(world.to_array());
+                    needs_frame |= self.renderer.set_hovered(hovered);
+                    applied_events += 1;
+                    continue;
+                }
+                ViewportInputEvent::PointerLeave => {
+                    needs_frame |= self.renderer.set_hovered(None);
+                    applied_events += 1;
+                    continue;
+                }
+                _ => needs_frame = true,
+            }
             let crop_outcome = self.apply_crop_input(event)?;
             if let Some(committed) = crop_outcome.committed {
                 crop_update = Some(committed);
@@ -586,7 +603,12 @@ impl ViewportHost {
             }
             applied_events += 1;
         }
-        let viewport = self.render_current()?;
+        // A pointer gliding over one tile changes nothing: no frame to draw.
+        let viewport = if needs_frame {
+            self.render_current()?
+        } else {
+            self.sync_result()
+        };
         Ok(ViewportInputResult {
             applied_events,
             world_center: self.controller.camera.world_center.to_array(),
@@ -962,6 +984,8 @@ impl ViewportHost {
             }
             ViewportInputEvent::ScrollPan { .. }
             | ViewportInputEvent::Zoom { .. }
+            | ViewportInputEvent::PointerHover { .. }
+            | ViewportInputEvent::PointerLeave
             | ViewportInputEvent::Tick { .. } => Ok(CropInputOutcome::default()),
         }
     }
@@ -1076,6 +1100,8 @@ impl ViewportHost {
             }
             ViewportInputEvent::ScrollPan { .. }
             | ViewportInputEvent::Zoom { .. }
+            | ViewportInputEvent::PointerHover { .. }
+            | ViewportInputEvent::PointerLeave
             | ViewportInputEvent::Tick { .. } => Ok(CanvasInputOutcome::default()),
         }
     }

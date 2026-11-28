@@ -1,6 +1,6 @@
 //! Renders a small Grid scene offscreen and writes it as a binary PPM image.
 //!
-//! `cargo run -p infinite-viewer-renderer-wgpu --example surface_preview -- out.ppm [dark|light] [log2-zoom] [ms-after-upload]`
+//! `cargo run -p infinite-viewer-renderer-wgpu --example surface_preview -- out.ppm [dark|light] [log2-zoom] [ms-after-upload] [hovered-index]`
 //!
 //! Used to inspect tile surfaces (corners, shadow, selection ring) without
 //! launching the desktop shell. Writes only synthetic pixels.
@@ -44,6 +44,7 @@ fn run() -> Result<(), String> {
         .next()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(1_000);
+    let hovered = args.next().and_then(|value| value.parse::<u128>().ok());
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -84,6 +85,7 @@ fn run() -> Result<(), String> {
         renderer.process_preview_uploads(&queue);
     }
 
+    renderer.set_hovered(hovered.map(|index| index + 1));
     // Previews fade in from their placeholder; wait to capture a given moment.
     std::thread::sleep(std::time::Duration::from_millis(reveal_ms));
 

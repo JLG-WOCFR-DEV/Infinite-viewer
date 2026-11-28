@@ -214,6 +214,7 @@ fn create_child_window(parent: &gdk::Window, logical: LogicalRect) -> gdk::Windo
             event_mask: EventMask::BUTTON_PRESS_MASK
                 | EventMask::BUTTON_RELEASE_MASK
                 | EventMask::POINTER_MOTION_MASK
+                | EventMask::LEAVE_NOTIFY_MASK
                 | EventMask::SCROLL_MASK
                 | EventMask::SMOOTH_SCROLL_MASK,
             x: Some(logical.x),
@@ -325,6 +326,7 @@ fn hook_gtk_window_input(gtk_window: &gtk::ApplicationWindow) {
     }
     gtk_window.connect_button_press_event(|_, event| dispatch_button_press(event));
     gtk_window.connect_motion_notify_event(|_, event| dispatch_motion(event));
+    gtk_window.connect_leave_notify_event(|_, event| dispatch_leave(event));
     gtk_window.connect_button_release_event(|_, event| dispatch_button_release(event));
     gtk_window.connect_scroll_event(|_, event| dispatch_scroll(event));
 }
@@ -369,10 +371,12 @@ fn dispatch_motion(event: &gdk::EventMotion) -> glib::Propagation {
     let Some(state) = states.get_mut(&window_id) else {
         return glib::Propagation::Proceed;
     };
+    let [x, y] = event_logical_point(event.position(), state.dpi_scale, state.gdk_scale);
     if !state.pointer_active {
+        // A mouse moving with no button held drives hover feedback only.
+        let _sent = state.sender.try_send(ViewportInputEvent::PointerHover { x, y });
         return glib::Propagation::Proceed;
     }
-    let [x, y] = event_logical_point(event.position(), state.dpi_scale, state.gdk_scale);
     let now = Instant::now();
     let dt_ms =
         (now.saturating_duration_since(state.last_pointer_at).as_secs_f32() * 1_000.0).clamp(0.0, 50.0);
@@ -381,6 +385,21 @@ fn dispatch_motion(event: &gdk::EventMotion) -> glib::Propagation {
         .sender
         .try_send(ViewportInputEvent::PointerMove { x, y, dt_ms });
     glib::Propagation::Stop
+}
+
+fn dispatch_leave(event: &gdk::EventCrossing) -> glib::Propagation {
+    let Some(event_window) = event.window() else {
+        return glib::Propagation::Proceed;
+    };
+    let window_id = overlay_window_id(&event_window);
+    let sender = lock_input_states()
+        .get(&window_id)
+        .filter(|state| !state.pointer_active)
+        .map(|state| state.sender.clone());
+    if let Some(sender) = sender {
+        let _sent = sender.try_send(ViewportInputEvent::PointerLeave);
+    }
+    glib::Propagation::Proceed
 }
 
 #[allow(

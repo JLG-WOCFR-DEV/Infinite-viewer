@@ -148,6 +148,13 @@ export function useViewportInput({
     };
 
     const handlePointerMove = (event: PointerEvent) => {
+      if (activePointerId === null) {
+        // Hover feedback is for a fine pointer only; touch and pen never hover.
+        if (event.pointerType === 'mouse') {
+          enqueue({ type: 'pointerHover', ...relativeViewportPoint(element, event.clientX, event.clientY) });
+        }
+        return;
+      }
       if (activePointerId !== event.pointerId) return;
       const now = performance.now();
       const dtMs = Math.min(Math.max(now - lastPointerTimestamp, 0), MAX_POINTER_DT_MS);
@@ -159,6 +166,10 @@ export function useViewportInput({
         const distance = Math.hypot(event.clientX - pointerStartedAt.x, event.clientY - pointerStartedAt.y);
         if (distance >= DRAG_THRESHOLD_CSS_PX) suppressClickRef.current = true;
       }
+    };
+
+    const handlePointerLeave = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && activePointerId === null) enqueue({ type: 'pointerLeave' });
     };
 
     const finishPointer = (event: PointerEvent, cancelledGesture: boolean) => {
@@ -230,6 +241,7 @@ export function useViewportInput({
     element.style.cursor = cropEditing ? 'crosshair' : 'grab';
     element.addEventListener('pointerdown', handlePointerDown);
     element.addEventListener('pointermove', handlePointerMove);
+    element.addEventListener('pointerleave', handlePointerLeave);
     element.addEventListener('pointerup', handlePointerUp);
     element.addEventListener('pointercancel', handlePointerCancel);
     element.addEventListener('lostpointercapture', handlePointerCancel);
@@ -244,6 +256,7 @@ export function useViewportInput({
       element.style.cursor = '';
       element.removeEventListener('pointerdown', handlePointerDown);
       element.removeEventListener('pointermove', handlePointerMove);
+      element.removeEventListener('pointerleave', handlePointerLeave);
       element.removeEventListener('pointerup', handlePointerUp);
       element.removeEventListener('pointercancel', handlePointerCancel);
       element.removeEventListener('lostpointercapture', handlePointerCancel);

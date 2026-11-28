@@ -51,6 +51,12 @@ export function appendCoalescedViewportInput(
         };
       }
       break;
+    case 'pointerHover':
+      // Only the latest hover position matters.
+      next[next.length - 1] = event;
+      break;
+    case 'pointerLeave':
+      break;
     case 'pointerDown':
     case 'pointerUp':
       next.push(event);

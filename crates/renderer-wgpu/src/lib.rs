@@ -5,10 +5,12 @@
 )]
 
 mod atlas;
+mod hover;
 mod mipmaps;
 mod upload_budget;
 
 pub use atlas::{AtlasAllocation, DynamicAtlasAllocator};
+pub use hover::{HOVER_FALL_RATE, HOVER_LIFT_PX, HOVER_RISE_RATE, HoverState};
 pub use mipmaps::{ATLAS_BLOCK_ALIGNMENT, ATLAS_MIP_LEVELS, MipRegion, edge_extended_block};
 pub use upload_budget::{UploadBudget, UploadBudgetSnapshot};
 
@@ -128,6 +130,12 @@ pub struct CameraUniform {
     time_seconds: f32,
     reveal_rate: f32,
     _padding: [f32; 2],
+    /// Instance index and start time of the hovered tile, then of the one
+    /// settling back down; -1 means none.
+    hover: [f32; 4],
+    /// Level of the settling tile when it was left, rise and fall rates, lift
+    /// in logical pixels (0 under reduced motion: the shadow alone changes).
+    hover_motion: [f32; 4],
 }
 
 /// How tiles sit on the background: a soft drop shadow and rounded corners.
@@ -179,6 +187,8 @@ impl CameraUniform {
             time_seconds: 0.0,
             reveal_rate: PREVIEW_REVEAL_RATE,
             _padding: [0.0; 2],
+            hover: [-1.0, 0.0, -1.0, 0.0],
+            hover_motion: [0.0, HOVER_RISE_RATE, HOVER_FALL_RATE, HOVER_LIFT_PX],
         }
     }
 }
@@ -305,6 +315,9 @@ pub struct SyntheticRenderer {
     reveal_started: HashMap<u128, f32>,
     mip_generator: mipmaps::MipGenerator,
     pending_mip_regions: Vec<MipRegion>,
+    hover: HoverState,
+    instance_index_by_asset: HashMap<u128, u32>,
+    reduced_motion: bool,
 }
 
 /// Fraction of the preview shown `elapsed` seconds after it arrived.
@@ -348,6 +361,8 @@ impl SyntheticRenderer {
             time_seconds: 0.0,
             reveal_rate: PREVIEW_REVEAL_RATE,
             _padding: [0.0; 2],
+            hover: [-1.0, 0.0, -1.0, 0.0],
+            hover_motion: [0.0, HOVER_RISE_RATE, HOVER_FALL_RATE, HOVER_LIFT_PX],
         };
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Atlas camera uniform"),
@@ -516,6 +531,9 @@ impl SyntheticRenderer {
             reveal_started: HashMap::new(),
             mip_generator,
             pending_mip_regions: Vec::new(),
+            hover: HoverState::default(),
+            instance_index_by_asset: HashMap::new(),
+            reduced_motion: false,
         }
     }
 
@@ -523,13 +541,26 @@ impl SyntheticRenderer {
         self.clock_origin.elapsed().as_secs_f32()
     }
 
-    /// Whether a preview is still fading in, so the frame loop must keep running.
+    /// Set the tile under a fine pointer. Returns whether it changed.
+    pub fn set_hovered(&mut self, asset_key: Option<u128>) -> bool {
+        let now = self.clock_seconds();
+        self.hover.set(asset_key, now)
+    }
+
+    /// Under reduced motion a hovered tile does not move; its shadow still deepens.
+    pub const fn set_reduced_motion(&mut self, reduced_motion: bool) {
+        self.reduced_motion = reduced_motion;
+    }
+
+    /// Whether a preview fade or a hover lift is still moving, so the frame
+    /// loop must keep running.
     #[must_use]
     pub fn is_revealing(&self) -> bool {
         let now = self.clock_seconds();
-        self.reveal_started.values().any(|started| {
-            preview_reveal_progress(now - started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
-        })
+        self.hover.is_animating(now)
+            || self.reveal_started.values().any(|started| {
+                preview_reveal_progress(now - started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
+            })
     }
 
     pub fn set_layout(&mut self, queue: &wgpu::Queue, layout_mode: LayoutMode, instance_count: u32) {
@@ -784,6 +815,22 @@ impl SyntheticRenderer {
     pub fn update_camera(&mut self, queue: &wgpu::Queue, mut camera: CameraUniform) {
         let now = self.clock_seconds();
         camera.time_seconds = now;
+        let instance_index = |key: Option<u128>| {
+            key.and_then(|key| self.instance_index_by_asset.get(&key))
+                .map_or(-1.0, |index| *index as f32)
+        };
+        camera.hover = [
+            instance_index(self.hover.current()),
+            self.hover.current_since(),
+            instance_index(self.hover.previous()),
+            self.hover.previous_since(),
+        ];
+        camera.hover_motion = [
+            self.hover.previous_level(),
+            HOVER_RISE_RATE,
+            HOVER_FALL_RATE,
+            if self.reduced_motion { 0.0 } else { HOVER_LIFT_PX },
+        ];
         // Forget reveals that have finished so the map stays small.
         self.reveal_started.retain(|_, started| {
             preview_reveal_progress(now - *started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
@@ -905,15 +952,22 @@ impl SyntheticRenderer {
     }
 
     fn rebuild_instances(&mut self, queue: &wgpu::Queue, fallback_instance_count: u32) {
+        self.instance_index_by_asset.clear();
         let instances = if self.scene_assets.is_empty() {
             generate_instances(self.layout_mode, fallback_instance_count.clamp(1, self.capacity))
         } else {
-            generate_scene_instances(
+            let (instances, keys) = generate_scene_instances_with_keys(
                 self.layout_mode,
                 &self.scene_assets,
                 &self.atlas_allocations,
                 &self.reveal_started,
-            )
+            );
+            self.instance_index_by_asset.extend(
+                keys.into_iter()
+                    .enumerate()
+                    .map(|(index, key)| (key, u32::try_from(index).unwrap_or(u32::MAX))),
+            );
+            instances
         };
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
@@ -1010,12 +1064,23 @@ fn world_rect_from_scene_rect(rect: [f32; 4]) -> WorldRect {
     }
 }
 
+#[cfg(test)]
 fn generate_scene_instances(
     layout_mode: LayoutMode,
     assets: &[SceneAsset],
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     reveal_started: &HashMap<u128, f32>,
 ) -> Vec<RenderInstance> {
+    generate_scene_instances_with_keys(layout_mode, assets, allocations, reveal_started).0
+}
+
+/// Scene instances and, at the same index, the asset each one draws.
+fn generate_scene_instances_with_keys(
+    layout_mode: LayoutMode,
+    assets: &[SceneAsset],
+    allocations: &HashMap<PreviewKey, AtlasAllocation>,
+    reveal_started: &HashMap<u128, f32>,
+) -> (Vec<RenderInstance>, Vec<u128>) {
     let compare_count = assets
         .iter()
         .filter(|asset| asset.selected)
@@ -1062,9 +1127,9 @@ fn generate_scene_instances(
                 .get(&asset.asset_key)
                 .copied()
                 .unwrap_or(PREVIEW_ALREADY_REVEALED);
-            Some(instance)
+            Some((instance, asset.asset_key))
         })
-        .collect()
+        .unzip()
 }
 
 const fn desired_preview_lod(layout_mode: LayoutMode) -> u16 {
@@ -1545,8 +1610,9 @@ mod tests {
 
     #[test]
     fn camera_uniform_layout_matches_the_wgsl_struct() {
-        // The WGSL `CameraUniform` is 64 bytes: six vec2 fields and four f32.
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 64);
+        // The WGSL `CameraUniform` is 96 bytes: six vec2, four f32 and two vec4.
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 96);
+        assert_eq!(std::mem::offset_of!(CameraUniform, hover) % 16, 0);
     }
 
     #[test]

@@ -17,6 +17,22 @@ describe('viewport input coalescing', () => {
     ]);
   });
 
+  it('keeps only the latest hover position and one leave', () => {
+    expect(
+      coalesceViewportInputEvents([
+        { type: 'pointerHover', x: 1, y: 1 },
+        { type: 'pointerHover', x: 4, y: 6 },
+        { type: 'pointerLeave' },
+        { type: 'pointerLeave' },
+        { type: 'pointerHover', x: 9, y: 9 },
+      ]),
+    ).toEqual([
+      { type: 'pointerHover', x: 4, y: 6 },
+      { type: 'pointerLeave' },
+      { type: 'pointerHover', x: 9, y: 9 },
+    ]);
+  });
+
   it('sums consecutive pan, zoom and animation ticks', () => {
     expect(
       coalesceViewportInputEvents([

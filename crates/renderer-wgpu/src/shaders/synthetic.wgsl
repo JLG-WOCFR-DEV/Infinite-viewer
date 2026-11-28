@@ -11,7 +11,25 @@ struct CameraUniform {
   // Exponential rate (1/s) of the preview fade-in; 0 shows previews at once.
   reveal_rate: f32,
   _padding: vec2<f32>,
+  // Hovered instance index and start time, then the tile settling back; -1 = none.
+  hover: vec4<f32>,
+  // x: settling tile's level when left, y: rise rate, z: fall rate, w: lift (logical px).
+  hover_motion: vec4<f32>,
 };
+
+// Below this on-screen size a tile does not lift: the motion would be noise.
+const HOVER_FULL_LIFT_SIDE_PX: f32 = 48.0;
+const HOVER_SHADOW_GAIN: f32 = 0.7;
+
+fn hover_level(instance: f32) -> f32 {
+  if instance == camera.hover.x {
+    return 1.0 - exp(-camera.hover_motion.y * max(camera.time_seconds - camera.hover.y, 0.0));
+  }
+  if instance == camera.hover.z {
+    return camera.hover_motion.x * exp(-camera.hover_motion.z * max(camera.time_seconds - camera.hover.w, 0.0));
+  }
+  return 0.0;
+}
 
 // Logical pixels. Both shrink with the tile so dense, zoomed-out grids stay
 // crisp and shadows never reach a neighbour.
@@ -42,6 +60,8 @@ struct VertexOutput {
   // x: shadow blur, y: corner radius, both in physical pixels.
   @location(8) @interpolate(flat) surface_px: vec2<f32>,
   @location(9) @interpolate(flat) reveal: f32,
+  // x: hover level 0..1, y: lift in physical pixels.
+  @location(10) @interpolate(flat) hover: vec2<f32>,
 };
 
 @group(0) @binding(0)
@@ -80,7 +100,11 @@ fn inverse_quarter_turn(point: vec2<f32>, quarter_turns: u32) -> vec2<f32> {
 }
 
 @vertex
-fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+fn vs_main(
+  input: VertexInput,
+  @builtin(vertex_index) vertex_index: u32,
+  @builtin(instance_index) instance_index: u32,
+) -> VertexOutput {
   let corners = array<vec2<f32>, 6>(
     vec2<f32>(0.0, 0.0),
     vec2<f32>(1.0, 0.0),
@@ -103,16 +127,19 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
     0.0,
     crop_editing,
   );
+  let hover = select(hover_level(f32(instance_index)), 0.0, crop_editing);
+  let lift_px = camera.hover_motion.w * camera.dpi_scale * hover
+    * clamp(min_side / (HOVER_FULL_LIFT_SIDE_PX * camera.dpi_scale), 0.0, 1.0);
   // Grow the quad so the shadow has room; every downstream mapping is affine,
   // so corners outside [0, 1] extrapolate exactly.
-  let expansion = (shadow_px * (1.0 + SHADOW_DROP)) / rect_px;
+  let expansion = (shadow_px * (1.5 + SHADOW_DROP) + lift_px * 2.0) / rect_px;
   let corner = corners[vertex_index] * (vec2<f32>(1.0, 1.0) + expansion * 2.0) - expansion;
   let world_position = input.rect.xy + corner * input.rect.zw;
   let physical_viewport_size = camera.viewport_size * camera.dpi_scale;
   let local_position =
     (world_position - camera.world_center) * camera.zoom * camera.dpi_scale
     + physical_viewport_size * 0.5;
-  let screen_position = camera.viewport_origin + local_position;
+  let screen_position = camera.viewport_origin + local_position - vec2<f32>(0.0, lift_px);
 
   let ndc = vec2<f32>(
     (screen_position.x / camera.window_size.x) * 2.0 - 1.0,
@@ -143,6 +170,7 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
   output.flags = input.texture_info.y;
   output.rect_px = rect_px;
   output.surface_px = vec2<f32>(shadow_px, radius_px);
+  output.hover = vec2<f32>(hover, lift_px);
   let reveal_elapsed = max(camera.time_seconds - input.geometry_info.z, 0.0);
   output.reveal = select(
     1.0,
@@ -291,11 +319,15 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   var shadow = 0.0;
   let blur = input.surface_px.x;
   if blur > 0.0 {
-    let drop = vec2<f32>(0.0, blur * SHADOW_DROP);
+    // A lifted tile casts a lower, softer and denser shadow; the shadow stays
+    // roughly in place while the tile rises above it.
+    let lift = input.hover.x;
+    let spread = blur * (1.0 + 0.4 * lift);
+    let drop = vec2<f32>(0.0, blur * SHADOW_DROP + input.hover.y * 1.5);
     let shadow_distance = rounded_rect_distance(pixel - drop, half_size, radius);
-    let elevation = select(1.0, 1.6, is_active);
+    let elevation = select(1.0, 1.6, is_active) * (1.0 + HOVER_SHADOW_GAIN * lift);
     shadow = camera.surface_style.x * elevation
-      * (1.0 - smoothstep(-blur * 0.5, blur, shadow_distance));
+      * (1.0 - smoothstep(-spread * 0.5, spread, shadow_distance));
   }
   return composite_surface(color, coverage, min(shadow, 1.0));
 }

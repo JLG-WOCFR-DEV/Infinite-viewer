@@ -189,12 +189,35 @@ impl Camera {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ViewportInputEvent {
-    PointerDown { x: f32, y: f32 },
-    PointerMove { x: f32, y: f32, dt_ms: f32 },
+    PointerDown {
+        x: f32,
+        y: f32,
+    },
+    PointerMove {
+        x: f32,
+        y: f32,
+        dt_ms: f32,
+    },
     PointerUp,
-    ScrollPan { delta_x: f32, delta_y: f32 },
-    Zoom { x: f32, y: f32, delta_log2: f64 },
-    Tick { dt_ms: f32 },
+    /// A fine pointer moving with no button held; drives hover feedback only.
+    PointerHover {
+        x: f32,
+        y: f32,
+    },
+    /// The fine pointer left the viewport.
+    PointerLeave,
+    ScrollPan {
+        delta_x: f32,
+        delta_y: f32,
+    },
+    Zoom {
+        x: f32,
+        y: f32,
+        delta_log2: f64,
+    },
+    Tick {
+        dt_ms: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -240,6 +263,8 @@ impl ViewportController {
                 self.pointer_move(Vec2::new(x, y), milliseconds(dt_ms));
             }
             ViewportInputEvent::PointerUp => self.pointer_up(),
+            // Hover never moves the camera.
+            ViewportInputEvent::PointerHover { .. } | ViewportInputEvent::PointerLeave => {}
             ViewportInputEvent::ScrollPan { delta_x, delta_y } => {
                 self.transition = None;
                 self.camera.pan_screen_delta(Vec2::new(delta_x, delta_y));
@@ -750,6 +775,16 @@ mod tests {
                 dt_ms: 10.0
             }
         );
+
+        let hover = serde_json::from_value::<ViewportInputEvent>(serde_json::json!({
+            "type": "pointerHover",
+            "x": 3.0,
+            "y": 4.0
+        }))?;
+        assert_eq!(hover, ViewportInputEvent::PointerHover { x: 3.0, y: 4.0 });
+        let leave =
+            serde_json::from_value::<ViewportInputEvent>(serde_json::json!({ "type": "pointerLeave" }))?;
+        assert_eq!(leave, ViewportInputEvent::PointerLeave);
 
         let scroll_pan = serde_json::from_value::<ViewportInputEvent>(serde_json::json!({
             "type": "scrollPan",
