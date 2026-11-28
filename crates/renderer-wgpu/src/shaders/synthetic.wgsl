@@ -196,14 +196,16 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let crop_editing = (input.flags & 16u) != 0u;
   let valid_source = source_uv_is_valid(input.source_uv);
 
+  // Sampled in uniform control flow: the mip level comes from screen-space
+  // derivatives, which are undefined inside a divergent branch.
+  let preview = textureSample(
+    atlas_texture,
+    atlas_sampler,
+    input.uv,
+    i32(input.texture_layer),
+  );
   var color = input.color;
   if has_texture && valid_source {
-    let preview = textureSample(
-      atlas_texture,
-      atlas_sampler,
-      input.uv,
-      i32(input.texture_layer),
-    );
     color = mix(input.color, preview, input.reveal);
   } else if !valid_source {
     color = vec4<f32>(0.025, 0.025, 0.023, 1.0);

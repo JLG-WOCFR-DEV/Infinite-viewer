@@ -7,6 +7,27 @@ pub struct AtlasAllocation {
     pub height: u32,
 }
 
+impl AtlasAllocation {
+    /// The padded block that holds this entry: `[x, y, width, height]`.
+    ///
+    /// The block starts and ends on `alignment` boundaries, so a mip level up
+    /// to `log2(alignment)` maps it onto whole texels that no neighbour shares.
+    #[must_use]
+    pub const fn padded_block(&self, padding: u32, alignment: u32) -> [u32; 4] {
+        let alignment = if alignment == 0 { 1 } else { alignment };
+        [
+            self.x.saturating_sub(padding),
+            self.y.saturating_sub(padding),
+            align_up(self.width.saturating_add(padding.saturating_mul(2)), alignment),
+            align_up(self.height.saturating_add(padding.saturating_mul(2)), alignment),
+        ]
+    }
+}
+
+const fn align_up(value: u32, alignment: u32) -> u32 {
+    value.div_ceil(alignment).saturating_mul(alignment)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PageCursor {
     cursor_x: u32,
@@ -28,10 +49,11 @@ impl PageCursor {
         page: u32,
         page_size: [u32; 2],
         padding: u32,
+        alignment: u32,
         size: [u32; 2],
     ) -> Option<AtlasAllocation> {
-        let padded_width = size[0].checked_add(padding.checked_mul(2)?)?;
-        let padded_height = size[1].checked_add(padding.checked_mul(2)?)?;
+        let padded_width = align_up(size[0].checked_add(padding.checked_mul(2)?)?, alignment);
+        let padded_height = align_up(size[1].checked_add(padding.checked_mul(2)?)?, alignment);
         if padded_width > page_size[0] || padded_height > page_size[1] {
             return None;
         }
@@ -63,6 +85,7 @@ impl PageCursor {
 pub struct DynamicAtlasAllocator {
     page_size: [u32; 2],
     padding: u32,
+    alignment: u32,
     max_pages: u32,
     pages: Vec<PageCursor>,
     free_slots: Vec<AtlasAllocation>,
@@ -71,9 +94,17 @@ pub struct DynamicAtlasAllocator {
 impl DynamicAtlasAllocator {
     #[must_use]
     pub fn new(page_size: [u32; 2], padding: u32, max_pages: u32) -> Self {
+        Self::with_alignment(page_size, padding, 1, max_pages)
+    }
+
+    /// Every padded block starts and ends on a multiple of `alignment`, which
+    /// must be a power of two dividing the page size for mip-safe packing.
+    #[must_use]
+    pub fn with_alignment(page_size: [u32; 2], padding: u32, alignment: u32, max_pages: u32) -> Self {
         Self {
             page_size: [page_size[0].max(1), page_size[1].max(1)],
             padding,
+            alignment: alignment.max(1),
             max_pages: max_pages.max(1),
             pages: vec![PageCursor::new()],
             free_slots: Vec::new(),
@@ -102,7 +133,9 @@ impl DynamicAtlasAllocator {
 
         for (page_index, page) in self.pages.iter_mut().enumerate() {
             let page_index = u32::try_from(page_index).ok()?;
-            if let Some(allocation) = page.allocate(page_index, self.page_size, self.padding, size) {
+            if let Some(allocation) =
+                page.allocate(page_index, self.page_size, self.padding, self.alignment, size)
+            {
                 return Some(allocation);
             }
         }
@@ -113,7 +146,7 @@ impl DynamicAtlasAllocator {
         }
 
         let mut page = PageCursor::new();
-        let allocation = page.allocate(page_count, self.page_size, self.padding, size)?;
+        let allocation = page.allocate(page_count, self.page_size, self.padding, self.alignment, size)?;
         self.pages.push(page);
         Some(allocation)
     }
@@ -162,6 +195,36 @@ impl DynamicAtlasAllocator {
 #[cfg(test)]
 mod tests {
     use super::DynamicAtlasAllocator;
+
+    #[test]
+    fn aligned_blocks_never_share_a_texel_down_to_the_last_mip() {
+        const ALIGNMENT: u32 = 8;
+        const PADDING: u32 = 8;
+        let mut atlas = DynamicAtlasAllocator::with_alignment([2_048, 2_048], PADDING, ALIGNMENT, 2);
+        let sizes = [[160, 106], [107, 160], [160, 90], [133, 160], [640, 427], [1, 1]];
+        let blocks = (0..300)
+            .filter_map(|index| atlas.allocate(sizes[index % sizes.len()]))
+            .map(|slot| (slot, slot.padded_block(PADDING, ALIGNMENT)))
+            .collect::<Vec<_>>();
+        assert!(blocks.len() > 100);
+        for (index, (slot, block)) in blocks.iter().enumerate() {
+            assert!(
+                block.iter().all(|value| value % ALIGNMENT == 0),
+                "block {block:?} is not aligned"
+            );
+            assert!(block[0] + PADDING <= slot.x && slot.x + slot.width + PADDING <= block[0] + block[2]);
+            assert!(block[1] + PADDING <= slot.y && slot.y + slot.height + PADDING <= block[1] + block[3]);
+            assert!(block[0] + block[2] <= 2_048 && block[1] + block[3] <= 2_048);
+            for (other_slot, other) in blocks.iter().skip(index + 1) {
+                if other_slot.page != slot.page {
+                    continue;
+                }
+                let overlaps_x = block[0] < other[0] + other[2] && other[0] < block[0] + block[2];
+                let overlaps_y = block[1] < other[1] + other[3] && other[1] < block[1] + block[3];
+                assert!(!(overlaps_x && overlaps_y), "{block:?} overlaps {other:?}");
+            }
+        }
+    }
 
     #[test]
     fn packs_many_thumbnails_across_pages() {

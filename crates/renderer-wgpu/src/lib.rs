@@ -5,9 +5,11 @@
 )]
 
 mod atlas;
+mod mipmaps;
 mod upload_budget;
 
 pub use atlas::{AtlasAllocation, DynamicAtlasAllocator};
+pub use mipmaps::{ATLAS_BLOCK_ALIGNMENT, ATLAS_MIP_LEVELS, MipRegion, edge_extended_block};
 pub use upload_budget::{UploadBudget, UploadBudgetSnapshot};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -32,7 +34,8 @@ const CANVAS_RADIUS_SCALE: f64 = 92.0;
 const CANVAS_RADIUS_OFFSET: f64 = 60.0;
 const VERTICES_PER_INSTANCE: u32 = 6;
 const ATLAS_PAGE_SIZE: [u32; 2] = [2_048, 2_048];
-const ATLAS_PADDING: u32 = 2;
+/// Edge-repeated margin around each preview: one texel at the smallest mip.
+const ATLAS_PADDING: u32 = ATLAS_BLOCK_ALIGNMENT;
 const ATLAS_MAX_PAGES: u32 = 8;
 const MAX_UPLOAD_BYTES_PER_FRAME: u64 = 8 * 1_024 * 1_024;
 const MAX_UPLOADS_PER_FRAME: u32 = 2;
@@ -300,6 +303,8 @@ pub struct SyntheticRenderer {
     stats: RenderStats,
     clock_origin: Instant,
     reveal_started: HashMap<u128, f32>,
+    mip_generator: mipmaps::MipGenerator,
+    pending_mip_regions: Vec<MipRegion>,
 }
 
 /// Fraction of the preview shown `elapsed` seconds after it arrived.
@@ -379,13 +384,16 @@ impl SyntheticRenderer {
                 height: ATLAS_PAGE_SIZE[1],
                 depth_or_array_layers: ATLAS_MAX_PAGES,
             },
-            mip_level_count: 1,
+            mip_level_count: ATLAS_MIP_LEVELS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
+        let mip_generator = mipmaps::MipGenerator::new(device, &atlas_texture, ATLAS_MAX_PAGES);
         let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("Atlas preview texture array view"),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -399,7 +407,7 @@ impl SyntheticRenderer {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -480,7 +488,12 @@ impl SyntheticRenderer {
             camera_bind_group,
             atlas_texture,
             atlas_bind_group,
-            atlas_allocator: DynamicAtlasAllocator::new(ATLAS_PAGE_SIZE, ATLAS_PADDING, ATLAS_MAX_PAGES),
+            atlas_allocator: DynamicAtlasAllocator::with_alignment(
+                ATLAS_PAGE_SIZE,
+                ATLAS_PADDING,
+                ATLAS_BLOCK_ALIGNMENT,
+                ATLAS_MAX_PAGES,
+            ),
             atlas_allocations: HashMap::new(),
             pending_uploads: VecDeque::new(),
             upload_budget: UploadBudget::new(MAX_UPLOAD_BYTES_PER_FRAME, MAX_UPLOADS_PER_FRAME),
@@ -501,6 +514,8 @@ impl SyntheticRenderer {
             },
             clock_origin: Instant::now(),
             reveal_started: HashMap::new(),
+            mip_generator,
+            pending_mip_regions: Vec::new(),
         }
     }
 
@@ -715,29 +730,45 @@ impl SyntheticRenderer {
                     created
                 }
             };
+            // Write the whole aligned block, padding filled with repeated edge
+            // pixels, so every mip level of this preview is self-contained.
+            let block = allocation.padded_block(ATLAS_PADDING, ATLAS_BLOCK_ALIGNMENT);
+            let pixels = edge_extended_block(
+                &upload.rgba,
+                [upload.width, upload.height],
+                [block[2], block[3]],
+                [allocation.x - block[0], allocation.y - block[1]],
+            );
+            if pixels.is_empty() {
+                continue;
+            }
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.atlas_texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
-                        x: allocation.x,
-                        y: allocation.y,
+                        x: block[0],
+                        y: block[1],
                         z: allocation.page,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &upload.rgba,
+                &pixels,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(upload.width.saturating_mul(4)),
-                    rows_per_image: Some(upload.height),
+                    bytes_per_row: Some(block[2].saturating_mul(4)),
+                    rows_per_image: Some(block[3]),
                 },
                 wgpu::Extent3d {
-                    width: upload.width,
-                    height: upload.height,
+                    width: block[2],
+                    height: block[3],
                     depth_or_array_layers: 1,
                 },
             );
+            self.pending_mip_regions.push(MipRegion {
+                page: allocation.page,
+                block,
+            });
             self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(byte_len);
         }
 
@@ -767,6 +798,10 @@ impl SyntheticRenderer {
         clear_color: wgpu::Color,
         scissor: [u32; 4],
     ) {
+        if !self.pending_mip_regions.is_empty() {
+            self.mip_generator.encode(encoder, &self.pending_mip_regions);
+            self.pending_mip_regions.clear();
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Atlas viewport pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

@@ -190,8 +190,10 @@ fn gradient(width: u32, height: u32, seed: u32) -> Vec<u8> {
     for y in 0..height {
         for x in 0..width {
             let t = (x + y) as f32 / (width + height) as f32;
+            // Fine 1-pixel stripes make minification aliasing visible.
+            let stripe = if (x / 2 + y / 2) % 2 == 0 { 1.0 } else { 0.55 };
             for channel in hue {
-                rgba.push((channel * 0.6).mul_add(1.0 - t, 255.0 * 0.35 * t) as u8);
+                rgba.push(((channel * 0.6).mul_add(1.0 - t, 255.0 * 0.35 * t) * stripe) as u8);
             }
             rgba.push(255);
         }
