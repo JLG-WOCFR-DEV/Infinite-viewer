@@ -28,6 +28,21 @@ pub use macos::{NativeLayer, layer_events};
 #[cfg(target_os = "macos")]
 pub use macos_focus::forward_accessibility_focus;
 
+/// Whether the person asked the system to reduce motion (macOS: Accessibility > Display > Reduce motion). Cheap
+/// enough to read on every poll, so that a change made during the session is followed.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// Whether the person asked the system to reduce motion; not read yet outside macOS.
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub const fn reduce_motion() -> bool {
+    false
+}
+
 /// Routes the application's focused accessibility element to the content view; only macOS needs it.
 #[cfg(not(target_os = "macos"))]
 pub const fn forward_accessibility_focus(_window_classes: &[&str]) {}

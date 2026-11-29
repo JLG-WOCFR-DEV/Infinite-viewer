@@ -41,12 +41,16 @@ use crate::keymap::{ActualSize, FitPhoto, NextPhoto, OpenImage, PreviousPhoto, T
 use crate::photo_session::PhotoSession;
 use crate::viewport_host::{Fallback, ViewportHost};
 use viewer_session::NavigateCommand;
-use viewport_engine::{PHOTO_ZOOM_STEP_LOG2, PhotoViewCommand};
+use viewport_engine::{PHOTO_ZOOM_STEP_LOG2, PhotoMotion, PhotoViewCommand};
 
 pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// Interval of the engine-owned present loop while the pattern animates.
 const ANIMATION_INTERVAL: Duration = Duration::from_millis(16);
 const HEADROOM_POLL: Duration = Duration::from_millis(500);
+/// Interval of the engine-owned present loop while the camera flies (M1): one frame at 120 Hz.
+const FLIGHT_INTERVAL: Duration = Duration::from_micros(8_333);
+/// A frame late by more than this advances the flight by this much only, so that a stall never jumps.
+const MAX_FLIGHT_STEP: f32 = 0.05;
 
 /// Input GPUI dispatched while the shell was open. The layer's own count must stay zero.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -242,6 +246,8 @@ pub struct Shell {
     open_timings: Vec<f64>,
     /// The window title as last set, so that it is set only when it changes.
     title: SharedString,
+    /// The present loop of a camera flight is running.
+    flight_loop: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -300,6 +306,12 @@ impl Shell {
                 loop {
                     cx.background_executor().timer(HEADROOM_POLL).await;
                     let alive = this.update(cx, |this, cx| {
+                        // Reduced motion changed in System Settings during the session.
+                        let reduce = viewport_surface::reduce_motion();
+                        if reduce != cx.reduce_motion() {
+                            cx.set_reduce_motion(reduce);
+                            this.host.set_reduced_motion(reduce);
+                        }
                         if this.host.poll() {
                             this.host.request_repaint();
                             cx.notify();
@@ -329,6 +341,11 @@ impl Shell {
             ViewportHost::headless()
         };
         host.set_images(images.clone());
+        if options.native_viewport {
+            // The system's setting; tests set GPUI's own and keep it.
+            cx.set_reduce_motion(viewport_surface::reduce_motion());
+        }
+        host.set_reduced_motion(cx.reduce_motion());
         Self {
             host,
             focus,
@@ -360,6 +377,7 @@ impl Shell {
             opening: None,
             open_timings: Vec::new(),
             title: SharedString::from(APP_NAME),
+            flight_loop: false,
             _subscriptions: subscriptions,
         }
     }
@@ -1017,38 +1035,88 @@ impl Shell {
         }
     }
 
+    /// Sends the camera a command that travels on the spring (M1) when given with the pointer. From the keyboard,
+    /// or with reduced motion, it arrives at once: a frequent or keyboard action is never animated.
+    pub fn view_command_travelling(
+        &mut self,
+        command: PhotoViewCommand,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let motion = if window.last_input_was_keyboard() || cx.reduce_motion() {
+            PhotoMotion::Instant
+        } else {
+            PhotoMotion::Travel
+        };
+        if self.host.apply_view_with(command, motion) {
+            cx.notify();
+        }
+        self.drive_flight(window, cx);
+    }
+
+    /// Presents the frames of a camera flight from an engine-owned loop, without GPUI frames, until it lands or
+    /// a direct manipulation stops it. The chrome renders again once, with the zoom it landed on.
+    fn drive_flight(&mut self, window: &Window, cx: &Context<'_, Self>) {
+        if self.flight_loop || !self.host.is_view_flying() {
+            return;
+        }
+        self.flight_loop = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor().timer(FLIGHT_INTERVAL).await;
+                let now = Instant::now();
+                let dt = now.duration_since(last).as_secs_f32().min(MAX_FLIGHT_STEP);
+                last = now;
+                let flying = this.update(cx, |this, cx| {
+                    this.host.advance_view(dt);
+                    let flying = this.host.is_view_flying();
+                    if !flying {
+                        this.flight_loop = false;
+                        cx.notify();
+                    }
+                    flying
+                });
+                if !matches!(flying, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// A window position in logical pixels from the viewport's top-left corner.
     fn viewport_point(&self, position: ui_kit::Point<Pixels>) -> Option<[f32; 2]> {
         let origin = self.host.bounds()?.origin;
         Some([f32::from(position.x - origin.x), f32::from(position.y - origin.y)])
     }
 
-    fn on_fit_photo(&mut self, _: &FitPhoto, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.view_command(PhotoViewCommand::Fit, cx);
+    fn on_fit_photo(&mut self, _: &FitPhoto, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command_travelling(PhotoViewCommand::Fit, window, cx);
     }
 
-    fn on_actual_size(&mut self, _: &ActualSize, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.view_command(PhotoViewCommand::ActualSize { anchor: None }, cx);
+    fn on_actual_size(&mut self, _: &ActualSize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command_travelling(PhotoViewCommand::ActualSize { anchor: None }, window, cx);
     }
 
-    fn on_toggle_fit(&mut self, _: &ToggleFit, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.view_command(PhotoViewCommand::ToggleFit { anchor: None }, cx);
+    fn on_toggle_fit(&mut self, _: &ToggleFit, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.view_command_travelling(PhotoViewCommand::ToggleFit { anchor: None }, window, cx);
     }
 
-    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn on_zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<'_, Self>) {
         let command = PhotoViewCommand::ZoomBy {
             anchor: None,
             delta_log2: PHOTO_ZOOM_STEP_LOG2,
         };
-        self.view_command(command, cx);
+        self.view_command_travelling(command, window, cx);
     }
 
-    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn on_zoom_out(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<'_, Self>) {
         let command = PhotoViewCommand::ZoomBy {
             anchor: None,
             delta_log2: -PHOTO_ZOOM_STEP_LOG2,
         };
-        self.view_command(command, cx);
+        self.view_command_travelling(command, window, cx);
     }
 
     /// A press in the viewport: a double-click goes from the fit to 100 % about the pointer and back, and any
@@ -1058,14 +1126,14 @@ impl Shell {
         let Some(position) = self.viewport_point(event.position) else {
             return;
         };
-        let command = if event.click_count >= 2 {
-            PhotoViewCommand::ToggleFit {
+        if event.click_count >= 2 {
+            let command = PhotoViewCommand::ToggleFit {
                 anchor: Some(position),
-            }
+            };
+            self.view_command_travelling(command, window, cx);
         } else {
-            PhotoViewCommand::DragStart { position }
-        };
-        self.view_command(command, cx);
+            self.view_command(PhotoViewCommand::DragStart { position }, cx);
+        }
     }
 
     fn on_viewport_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {

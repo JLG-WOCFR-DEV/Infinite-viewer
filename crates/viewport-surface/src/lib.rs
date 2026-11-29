@@ -27,7 +27,7 @@ pub use negotiation::{DisplayHeadroom, PREFERRED_HDR_COLOR_SPACES, SurfaceChoice
 pub use platform::{AxFocus, AxNode};
 #[cfg(feature = "autotest")]
 pub use platform::{Driver, HitTestGrid, display_inventory};
-pub use platform::{NativeLayer, forward_accessibility_focus, layer_events};
+pub use platform::{NativeLayer, forward_accessibility_focus, layer_events, reduce_motion};
 pub use raw_window_handle;
 pub use surface::{
     DrawFrame, FrameTarget, ReadbackError, Snapshot, Staging, SurfaceError, SurfaceReport, ViewportSurface,

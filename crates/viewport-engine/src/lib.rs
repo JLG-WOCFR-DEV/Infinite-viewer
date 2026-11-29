@@ -10,6 +10,7 @@ mod focus_inspect;
 mod gallery_motion;
 mod grid;
 mod grid_view;
+mod motion;
 mod photo_inspection;
 mod photo_view;
 mod scene;
@@ -39,8 +40,9 @@ pub use gallery_motion::{
 };
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
 pub use grid_view::{GridIdentityAnchor, GridView};
+pub use motion::{CameraFlight, DEFAULT_CAMERA_SPRING_FREQUENCY};
 pub use photo_inspection::photo_source_uv;
-pub use photo_view::{PHOTO_MAX_ZOOM_LOG2, PHOTO_ZOOM_STEP_LOG2, PhotoView, PhotoViewCommand};
+pub use photo_view::{PHOTO_MAX_ZOOM_LOG2, PHOTO_ZOOM_STEP_LOG2, PhotoMotion, PhotoView, PhotoViewCommand};
 pub use scene::{SceneNode, SpatialHash, WorldRect};
 
 mod selection_resize;
@@ -288,6 +290,8 @@ pub struct ViewportController {
     velocity_px_per_second: Vec2,
     friction_per_second: f32,
     transition: Option<CameraTransition>,
+    /// A spring flight ([`ViewportController::fly_to_camera`]); never set together with `transition`.
+    flight: Option<CameraFlight>,
     zoom_limits: [f64; 2],
 }
 
@@ -299,6 +303,7 @@ impl Default for ViewportController {
             velocity_px_per_second: Vec2::ZERO,
             friction_per_second: 8.5,
             transition: None,
+            flight: None,
             zoom_limits: [-8.0, 8.0],
         }
     }
@@ -387,7 +392,7 @@ impl ViewportController {
         if dt_seconds <= 0.0 {
             return;
         }
-        if self.tick_camera_transition(dt_seconds) {
+        if self.tick_flight(dt_seconds) || self.tick_camera_transition(dt_seconds) {
             return;
         }
         if self.drag.is_some() {
@@ -411,6 +416,7 @@ impl ViewportController {
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
         self.transition = None;
+        self.flight = None;
     }
 
     pub const fn center_on(&mut self, world_center: DVec2) {
@@ -418,6 +424,7 @@ impl ViewportController {
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
         self.transition = None;
+        self.flight = None;
     }
 
     pub const fn set_camera(&mut self, camera: Camera) {
@@ -425,6 +432,7 @@ impl ViewportController {
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
         self.transition = None;
+        self.flight = None;
     }
 
     /// Stop an active drag or inertial movement without changing the camera.
@@ -534,6 +542,7 @@ impl ViewportController {
 
     pub fn animate_to_camera(&mut self, target: Camera, duration_seconds: f32) {
         self.apply_displayed_camera();
+        self.flight = None;
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
         if duration_seconds <= 0.0 {
@@ -553,9 +562,62 @@ impl ViewportController {
         });
     }
 
+    /// Stops a timed transition or a spring flight where it is.
     pub fn cancel_camera_transition(&mut self) {
         self.apply_displayed_camera();
         self.transition = None;
+        self.flight = None;
+    }
+
+    /// Travels to `target`'s centre and zoom on an interruptible, critically damped spring (M1).
+    ///
+    /// The flight starts from the displayed camera; a timed transition in progress is replaced by it. Asking for
+    /// the destination of the flight in progress changes nothing, and another destination bends the flight
+    /// without losing its speed. Any direct manipulation stops it where it is.
+    pub fn fly_to_camera(&mut self, target: Camera) {
+        self.apply_displayed_camera();
+        self.transition = None;
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+        let to = (
+            target.world_center,
+            target.log2_zoom.clamp(self.zoom_limits[0], self.zoom_limits[1]),
+        );
+        let from = (self.camera.world_center, self.camera.log2_zoom);
+        let next = match self.flight {
+            Some(current) if current.targets(to.0, to.1) => return,
+            Some(current) => current.retarget(from, to),
+            None => CameraFlight::new(from, to, DEFAULT_CAMERA_SPRING_FREQUENCY),
+        };
+        if next.is_trivial(self.camera.zoom()) {
+            self.flight = None;
+            (self.camera.world_center, self.camera.log2_zoom) = to;
+        } else {
+            self.flight = Some(next);
+        }
+    }
+
+    /// Ends a spring flight on its destination at once.
+    pub const fn land_flight(&mut self) {
+        if let Some(flight) = self.flight.take() {
+            (self.camera.world_center, self.camera.log2_zoom) = flight.target();
+        }
+    }
+
+    /// Whether a spring flight is in progress.
+    #[must_use]
+    pub const fn is_flying(self) -> bool {
+        self.flight.is_some()
+    }
+
+    /// The camera a spring flight lands on, or `None` without one.
+    #[must_use]
+    pub fn flight_target(self) -> Option<Camera> {
+        self.flight.map(|flight| {
+            let mut camera = self.camera;
+            (camera.world_center, camera.log2_zoom) = flight.target();
+            camera
+        })
     }
 
     #[must_use]
@@ -567,6 +629,7 @@ impl ViewportController {
     #[must_use]
     pub fn is_animating(self) -> bool {
         self.transition.is_some()
+            || self.flight.is_some()
             || (self.drag.is_none() && self.velocity_px_per_second.length_squared() >= 0.25)
     }
 
@@ -594,6 +657,16 @@ impl ViewportController {
                         * ((1.0 - eased) * (transition.from_log2_zoom - self.camera.log2_zoom).exp2())
             }
         };
+    }
+
+    fn tick_flight(&mut self, dt_seconds: f32) -> bool {
+        let Some(mut flight) = self.flight else {
+            return false;
+        };
+        let landed = flight.step(f64::from(dt_seconds));
+        (self.camera.world_center, self.camera.log2_zoom) = flight.sample();
+        self.flight = (!landed).then_some(flight);
+        true
     }
 
     fn tick_camera_transition(&mut self, dt_seconds: f32) -> bool {
@@ -1045,5 +1118,139 @@ mod zoom_limits_tests {
         assert_eq!(controller, unchanged);
         assert!(controller.set_zoom_limits([-8.0, 8.0]));
         assert!((controller.camera.log2_zoom + 8.0).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use glam::{DVec2, Vec2};
+
+    use super::{Camera, ViewportController, ViewportInputEvent, WorldRect};
+
+    fn controller() -> ViewportController {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_200.0, 800.0), 1.0);
+        controller
+    }
+
+    fn settle(controller: &mut ViewportController) -> f32 {
+        let mut elapsed = 0.0;
+        while controller.is_animating() {
+            controller.apply(ViewportInputEvent::Tick { dt_ms: 8.333 });
+            elapsed += 0.008_333;
+            assert!(elapsed < 3.0, "camera never settled");
+        }
+        elapsed
+    }
+
+    fn fitted(rect: WorldRect) -> Camera {
+        let mut target = controller();
+        target.fit_world_rect(rect, 48.0);
+        target.camera
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "a landed flight is exactly on its destination, which is the contract"
+    )]
+    fn a_flight_travels_then_lands_exactly_on_its_destination() {
+        let rect = WorldRect::from_xywh(2_000.0, 600.0, 800.0, 500.0);
+        let target = fitted(rect);
+        let mut flying = controller();
+        flying.fly_to_camera(target);
+        assert!(flying.is_flying() && flying.is_animating());
+        assert_eq!(
+            flying.camera.world_center,
+            DVec2::ZERO,
+            "the flight starts where the camera is"
+        );
+        assert_eq!(flying.flight_target(), Some(target));
+
+        flying.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        let partway = flying.camera.world_center;
+        assert!(partway.x > 0.0 && partway.x < target.world_center.x);
+
+        let elapsed = settle(&mut flying);
+        assert!(elapsed < 1.0, "a flight lands within a second, took {elapsed} s");
+        assert_eq!(flying.camera, target);
+        assert!(!flying.is_flying());
+    }
+
+    #[test]
+    fn direct_manipulation_stops_a_flight_where_it_is() {
+        let mut target = controller().camera;
+        target.world_center = DVec2::new(5_000.0, 0.0);
+        let mut flying = controller();
+        flying.fly_to_camera(target);
+        flying.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        let caught = flying.camera.world_center;
+        flying.apply(ViewportInputEvent::PointerDown { x: 10.0, y: 10.0 });
+        assert!(!flying.is_flying());
+        flying.apply(ViewportInputEvent::PointerUp);
+        flying.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        assert_eq!(flying.camera.world_center, caught);
+
+        flying.fly_to_camera(target);
+        flying.apply(ViewportInputEvent::Zoom {
+            x: 600.0,
+            y: 400.0,
+            delta_log2: 0.5,
+        });
+        assert!(!flying.is_animating());
+    }
+
+    #[test]
+    fn asking_again_for_the_same_destination_does_not_restart_the_flight() {
+        let mut target = controller().camera;
+        target.world_center = DVec2::new(1_200.0, 0.0);
+        target.log2_zoom = 1.0;
+        let mut flying = controller();
+        flying.fly_to_camera(target);
+        for _ in 0..10 {
+            flying.apply(ViewportInputEvent::Tick { dt_ms: 8.333 });
+        }
+        let before = flying.camera;
+        flying.fly_to_camera(target);
+        assert_eq!(flying.camera, before);
+        flying.apply(ViewportInputEvent::Tick { dt_ms: 8.333 });
+        assert!(flying.camera.world_center.x > before.world_center.x);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "landing assigns the exact destination")]
+    fn landing_and_the_zoom_limits_hold() {
+        let mut target = controller().camera;
+        target.world_center = DVec2::new(300.0, 0.0);
+        target.log2_zoom = 20.0;
+        let mut flying = controller();
+        flying.fly_to_camera(target);
+        flying.land_flight();
+        assert!(!flying.is_animating());
+        assert_eq!(flying.camera.world_center, DVec2::new(300.0, 0.0));
+        assert_eq!(
+            flying.camera.log2_zoom, 8.0,
+            "the destination is clamped to the zoom limits"
+        );
+    }
+
+    #[test]
+    fn a_timed_transition_and_a_flight_replace_each_other() {
+        let rect = WorldRect::from_xywh(2_000.0, 600.0, 800.0, 500.0);
+        let mut controller = controller();
+        controller.animate_fit_world_rect(rect, 48.0, 0.3);
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        let displayed = controller.camera;
+        controller.fly_to_camera(fitted(rect));
+        assert!(controller.is_flying());
+        assert!(controller.transition_progress().is_none());
+        assert_eq!(
+            controller.camera, displayed,
+            "the flight starts from the displayed pose"
+        );
+
+        controller.animate_fit_world_rect(rect, 48.0, 0.3);
+        assert!(!controller.is_flying());
+        assert!(controller.transition_progress().is_some());
     }
 }

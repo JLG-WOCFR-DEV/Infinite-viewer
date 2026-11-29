@@ -5,6 +5,11 @@
 //!
 //! The view never loses the photo: the zoom stays between the fit and [`PHOTO_MAX_ZOOM_LOG2`] above 100 %, and the
 //! photo keeps covering the viewport along each axis where it is large enough, and is centred along the others.
+//!
+//! A command can travel instead of jumping (M1, [`PhotoMotion::Travel`]): the camera then flies on the engine's
+//! spring from what is on screen to the view the same command would give at once, and [`PhotoView::tick`]
+//! advances it. Both ends are within the bounds; the bounds are not applied in between. Panning, dragging and
+//! zooming by hand stop a flight where it is.
 
 use glam::{DVec2, Vec2};
 
@@ -47,14 +52,26 @@ pub enum PhotoViewCommand {
     DragEnd,
 }
 
+/// How a command reaches its view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PhotoMotion {
+    /// At once: keyboard commands, direct manipulation, reduced motion. A flight in progress stops where it is.
+    #[default]
+    Instant,
+    /// On the camera spring, for a command given with the pointer. Panning and dragging never travel.
+    Travel,
+}
+
 /// The view of one photo.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhotoView {
     controller: ViewportController,
     /// The photo's size in source pixels.
     photo: Option<[f64; 2]>,
-    /// The view is the fit and follows the viewport's size.
+    /// The view is the fit and follows the viewport's size. During a flight, it describes the destination.
     fitted: bool,
+    /// Every command arrives at once, whatever it asks for.
+    reduced_motion: bool,
 }
 
 impl Default for PhotoView {
@@ -70,6 +87,45 @@ impl PhotoView {
             controller: ViewportController::default(),
             photo: None,
             fitted: true,
+            reduced_motion: false,
+        }
+    }
+
+    /// With reduced motion, commands asking to travel arrive at once, and a flight in progress lands.
+    pub fn set_reduced_motion(&mut self, reduced_motion: bool) -> bool {
+        self.reduced_motion = reduced_motion;
+        let flying = self.controller.is_flying();
+        if reduced_motion && flying {
+            self.controller.land_flight();
+            self.settle();
+        }
+        reduced_motion && flying
+    }
+
+    /// Advances a flight by `dt_seconds`. Answers whether the camera moved.
+    pub fn tick(&mut self, dt_seconds: f32) -> bool {
+        if !self.controller.is_flying() {
+            return false;
+        }
+        let before = self.controller.camera;
+        self.controller.tick(dt_seconds);
+        if !self.controller.is_flying() {
+            self.settle();
+        }
+        self.controller.camera != before
+    }
+
+    /// Whether the camera is flying to the view a command asked for.
+    #[must_use]
+    pub const fn is_flying(&self) -> bool {
+        self.controller.is_flying()
+    }
+
+    /// Ends a flight on its destination at once.
+    fn land(&mut self) {
+        if self.controller.is_flying() {
+            self.controller.land_flight();
+            self.settle();
         }
     }
 
@@ -77,9 +133,12 @@ impl PhotoView {
     /// keeps its centre and its zoom, within the bounds. Answers whether the view changed.
     pub fn set_viewport(&mut self, size_px: [f32; 2], dpi_scale: f32) -> bool {
         let before = self.controller.camera;
-        self.controller
-            .camera
-            .resize(Vec2::new(size_px[0], size_px[1]), dpi_scale);
+        let size = Vec2::new(size_px[0], size_px[1]);
+        if before.viewport_px != size || (before.dpi_scale - dpi_scale).abs() > f32::EPSILON {
+            // The destination was computed for the old size: a resize lands the flight first.
+            self.land();
+        }
+        self.controller.camera.resize(size, dpi_scale);
         self.settle();
         self.controller.camera != before
     }
@@ -89,6 +148,8 @@ impl PhotoView {
     /// With `keep_view`, the same picture arrives at another resolution (its preview, then the full image): what
     /// is on screen stays where it is. Otherwise the new photo is fitted. Answers whether the view changed.
     pub fn set_photo(&mut self, size: Option<[u32; 2]>, keep_view: bool) -> bool {
+        // The other resolution of the same picture, or another photo: either way, the flight ends here.
+        self.land();
         let before = (self.controller.camera, self.photo, self.fitted);
         let next = size
             .filter(|size| size[0] > 0 && size[1] > 0)
@@ -110,8 +171,49 @@ impl PhotoView {
         (self.controller.camera, self.photo, self.fitted) != before
     }
 
-    /// Applies `command`. Answers whether the view changed.
+    /// Applies `command` at once. Answers whether the view changed.
     pub fn apply(&mut self, command: PhotoViewCommand) -> bool {
+        self.apply_with(command, PhotoMotion::Instant)
+    }
+
+    /// Applies `command`, travelling to its view when `motion` asks for it and the command is one that can
+    /// travel (fit, 100 %, zoom steps). Answers whether the view changed or a flight started.
+    pub fn apply_with(&mut self, command: PhotoViewCommand, motion: PhotoMotion) -> bool {
+        let travels = matches!(
+            command,
+            PhotoViewCommand::Fit
+                | PhotoViewCommand::ActualSize { .. }
+                | PhotoViewCommand::ToggleFit { .. }
+                | PhotoViewCommand::ZoomBy { .. }
+        );
+        if motion == PhotoMotion::Travel && travels && !self.reduced_motion {
+            return self.travel(command);
+        }
+        // A command given at once (a key, the wheel, a drag) takes the photo where it is on screen.
+        if self.controller.is_flying() {
+            self.controller.cancel_camera_transition();
+            self.settle();
+        }
+        self.apply_now(command)
+    }
+
+    /// Flies from what is on screen to the view `command` gives from the destination of the flight in progress,
+    /// so that repeated steps add up.
+    fn travel(&mut self, command: PhotoViewCommand) -> bool {
+        let mut target = *self;
+        target.land();
+        if !target.apply_now(command) {
+            return false;
+        }
+        self.fitted = target.fitted;
+        self.controller.fly_to_camera(target.controller.camera);
+        if !self.controller.is_flying() {
+            self.settle();
+        }
+        true
+    }
+
+    fn apply_now(&mut self, command: PhotoViewCommand) -> bool {
         let Some(rect) = self.rect() else {
             return false;
         };
@@ -241,6 +343,10 @@ impl PhotoView {
         let Some(rect) = self.rect() else {
             return;
         };
+        if self.controller.is_flying() {
+            // Both ends of a flight are within the bounds; the path between them is the spring's.
+            return;
+        }
         let limits = self.limits(rect);
         let camera = &mut self.controller.camera;
         if self.fitted {

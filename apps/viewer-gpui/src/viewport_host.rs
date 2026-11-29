@@ -15,7 +15,7 @@ use std::time::Instant;
 use decoded_image::DecodedImage;
 use serde::Serialize;
 use ui_kit::{Bounds, Pixels, Window};
-use viewport_engine::{PhotoView, PhotoViewCommand};
+use viewport_engine::{PhotoMotion, PhotoView, PhotoViewCommand};
 use viewport_renderer::{ImagePass, ImageUploader, Limits, RenderError, UploadedImage, prepare};
 use viewport_surface::{
     CalibrationPattern, DrawFrame, FrameRecord, LogicalRect, ReadbackReport, SurfaceError, ViewportSurface,
@@ -286,9 +286,15 @@ impl ViewportHost {
     /// Applies a view command, and presents the result at once when it moved the photo. Answers whether the view
     /// changed: its zoom, its place, or a drag starting or ending, which moves nothing yet.
     pub fn apply_view(&mut self, command: PhotoViewCommand) -> bool {
+        self.apply_view_with(command, PhotoMotion::Instant)
+    }
+
+    /// [`Self::apply_view`], travelling to the new view on the camera spring when `motion` asks for it (M1). A
+    /// flight presents nothing yet: [`Self::advance_view`] moves it, frame by frame.
+    pub fn apply_view_with(&mut self, command: PhotoViewCommand, motion: PhotoMotion) -> bool {
         let started = Instant::now();
         let before = self.view.photo_rect_px();
-        if !self.view.apply(command) {
+        if !self.view.apply_with(command, motion) {
             return false;
         }
         if self.view.photo_rect_px() != before
@@ -299,6 +305,31 @@ impl ViewportHost {
                 .push(started.elapsed().as_secs_f64() * 1000.0);
         }
         true
+    }
+
+    /// Advances a flight of the camera by `dt_seconds` and presents the frame it gives. Answers whether the view
+    /// moved.
+    pub fn advance_view(&mut self, dt_seconds: f32) -> bool {
+        let before = self.view.photo_rect_px();
+        if !self.view.tick(dt_seconds) {
+            return false;
+        }
+        if self.view.photo_rect_px() != before {
+            self.present_async();
+        }
+        true
+    }
+
+    /// Whether the camera is flying to the view a command asked for.
+    pub const fn is_view_flying(&self) -> bool {
+        self.view.is_flying()
+    }
+
+    /// Follows the system's reduced motion: commands then arrive at once, and a flight in progress lands.
+    pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
+        if self.view.set_reduced_motion(reduced_motion) {
+            self.present_async();
+        }
     }
 
     /// Whether a drag of the photo is in progress.

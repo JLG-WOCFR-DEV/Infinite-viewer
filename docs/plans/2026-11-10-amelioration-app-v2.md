@@ -235,8 +235,7 @@ Les tailles sont des estimations en jours d'agent.
     l'écran : ni la remise de l'événement par l'OS ni le compositeur n'y sont. Le rapport est
     `artifacts/v2/local-gates/autotest-image-gate-macos.json`.
   - Reste ouvert :
-    - Pas d'inertie après un glisser, ni d'animation entre ajuster et 100 % : le contrôleur du moteur sait les
-      faire, mais rien ne lui donne encore de tic d'horloge.
+    - Pas d'inertie après un glisser. L'animation entre ajuster et 100 % est faite depuis : voir A7.
     - Un glisser qui sort du viewport s'arrête au bord : GPUI ne livre les mouvements qu'au-dessus de l'élément.
     - L'agrandissement au-delà de 100 % est lissé (filtrage linéaire), pas en pixels nets.
     - Le pincement n'a pas de test : le harnais ne le simule pas.
@@ -490,6 +489,46 @@ Les tailles sont des estimations en jours d'agent.
       100 000 photos.
     - La barre latérale ne liste que les sources déjà scannées par le V1 ; les tests la remplissent à la main.
     - Les contrôles sur la vraie app (autotests, instantanés macOS) n'ont pas été rejoués depuis A5.
+
+#### A7. Caméra à ressort (M1) — 1 j
+
+- **Origine.** Lot M1 du plan mouvement de la branche `motion-renderer` (`docs/motion-and-canvas-plan.md`, commit
+  `8695169`), bâti sur le V1. La v2 fait foi depuis le 29 novembre 2026 : le lot est porté ici, sur `PhotoView`.
+- **Travail.**
+  - **Moteur.** `viewport-engine/src/motion.rs` (`CameraFlight`) est un ressort critique exact : il ne dépend pas
+    de la cadence et ne dépasse jamais la cible. Le zoom est interpolé en log2, et le centre suit le zoom : un point
+    qui garde sa place à l'écran aux deux bouts la garde pendant tout le vol. À 18 rad/s, 95 % du trajet est
+    couvert en environ 260 ms.
+  - **`ViewportController::fly_to_camera`.** Le vol part de la pose affichée. Redemander la même destination ne
+    change rien ; une autre destination courbe le vol sans perdre sa vitesse. Une transition minutée en cours est
+    remplacée, et l'inverse. Toute manipulation directe arrête le vol là où il est. Le contrôleur gagne aussi
+    `land_flight`, `is_flying` et `flight_target`. C'est un ajout pur : les transitions minutées du V1 ne
+    changent pas.
+  - **`PhotoView::apply_with(command, PhotoMotion)`.** `Travel` fait voler Ajuster, 100 %, la bascule et les pas
+    de zoom vers la vue exacte que la même commande donne d'un coup. Des pas donnés pendant un vol s'additionnent.
+    Les bornes ne s'appliquent qu'aux deux bouts. Glisser, la molette et le pincement arrêtent le vol là où il
+    est. Un redimensionnement ou une autre photo le font atterrir. `apply` reste instantané.
+  - **Gate de mouvement.** Le shell fait voler une commande donnée au pointeur (double-clic, menu, boutons). Au
+    clavier (`window.last_input_was_keyboard()`), elle arrive d'un coup : une action fréquente ou faite au clavier
+    ne s'anime pas.
+  - **Mouvement réduit.** `viewport_surface::reduce_motion()` lit le réglage macOS. Il est appliqué au démarrage à
+    GPUI (`cx.set_reduce_motion`) et à la vue, puis relu toutes les 500 ms avec la marge HDR, pour suivre un
+    changement fait en cours de session. Avec lui, tout arrive d'un coup et un vol en cours atterrit.
+  - **Présentation.** Une boucle tenue par le moteur (8,33 ms, pas plus de 50 ms par pas) présente chaque image du
+    vol par `present_async`, sans images GPUI. Le chrome est redessiné une seule fois, à l'atterrissage, avec le
+    zoom final.
+- **Tests.**
+  - `viewport-engine` : 4 tests du ressort et 5 du contrôleur (le vol atterrit exactement, une manipulation
+    directe l'arrête, redemander ne relance pas, bornes de zoom, transition minutée et vol se remplacent).
+  - `tests/photo_view_motion.rs`, 8 tests : le vol du double-clic atterrit sur la vue instantanée ; le détail
+    sous le pointeur ne glisse pas ; retour à l'ajustement ; des pas qui s'additionnent ; un glisser arrête le
+    vol ; mouvement réduit ; redimensionnement et nouvelle photo ; une commande sans effet ne vole pas.
+- Reste ouvert :
+  - La boucle suit une minuterie, pas la synchro de l'écran (`CAMetalDisplayLink`). À mesurer sur un écran
+    ProMotion avant d'en faire un budget.
+  - Pas d'inertie après un glisser, ni d'élastique aux bornes du zoom.
+  - Le réglage du mouvement réduit n'est lu que sur macOS.
+  - L'autotest ne mesure pas encore un vol : ses 122 commandes restent instantanées.
 
 ### Piste B : mémoire et vitesse de décodage
 
