@@ -11,6 +11,7 @@ mod gallery_motion;
 mod grid;
 mod grid_view;
 mod motion;
+mod photo_effects;
 mod photo_inspection;
 mod photo_view;
 mod scene;
@@ -41,6 +42,7 @@ pub use gallery_motion::{
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
 pub use grid_view::{GridIdentityAnchor, GridView};
 pub use motion::{CameraFlight, DEFAULT_CAMERA_SPRING_FREQUENCY};
+pub use photo_effects::PhotoEffects;
 pub use photo_inspection::photo_source_uv;
 pub use photo_view::{PHOTO_MAX_ZOOM_LOG2, PHOTO_ZOOM_STEP_LOG2, PhotoMotion, PhotoView, PhotoViewCommand};
 pub use scene::{SceneNode, SpatialHash, WorldRect};

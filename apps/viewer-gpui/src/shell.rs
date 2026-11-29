@@ -246,8 +246,8 @@ pub struct Shell {
     open_timings: Vec<f64>,
     /// The window title as last set, so that it is set only when it changes.
     title: SharedString,
-    /// The present loop of a camera flight is running.
-    flight_loop: bool,
+    /// Camera and photo effects share one presentation loop.
+    view_motion_loop: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -377,7 +377,7 @@ impl Shell {
             opening: None,
             open_timings: Vec::new(),
             title: SharedString::from(APP_NAME),
-            flight_loop: false,
+            view_motion_loop: false,
             _subscriptions: subscriptions,
         }
     }
@@ -510,9 +510,14 @@ impl Shell {
     /// Shows the image service's current image in the viewport layer (lot A3). The host reads the pixels itself;
     /// their preparation for the GPU runs off the UI thread, and the layer keeps what it shows meanwhile.
     fn sync_viewport(&mut self, cx: &Context<'_, Self>) {
-        let background = theme::palette(cx).background.to_rgb();
-        self.host
-            .set_background([background.r, background.g, background.b]);
+        let palette = theme::palette(cx);
+        let background = palette.background.to_rgb();
+        let focus = palette.focus_ring.to_rgb();
+        self.host.set_theme(
+            [background.r, background.g, background.b],
+            [focus.r, focus.g, focus.b],
+            theme::mode(cx) == theme::Mode::Dark,
+        );
         let fallback = match self.image {
             ImageState::Idle => Fallback::Calibration,
             ImageState::Decoding { .. } | ImageState::Preview(_) | ImageState::Ready(_) => Fallback::Keep,
@@ -531,6 +536,7 @@ impl Shell {
             let frame = prepare.await;
             let _ = this.update(cx, |this, cx| {
                 if this.host.accept(frame) {
+                    this.drive_view_motion(cx);
                     this.note_first_pixels();
                     // The photo is on the screen: the one ahead can be decoded without delaying it.
                     this.prefetch_neighbour(cx);
@@ -830,6 +836,7 @@ impl Shell {
 
     /// Answers whether the camera's view changed with the viewport, so that the chrome renders its zoom again.
     fn paint_viewport(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+        self.host.set_photo_focus(self.pane_focus.is_focused(window));
         let view_changed = self.host.paint(bounds, window);
         // Window-level taps: every pointer event GPUI dispatches during this frame.
         let inside = move |position: ui_kit::Point<Pixels>| bounds.contains(&position);
@@ -1051,33 +1058,32 @@ impl Shell {
         if self.host.apply_view_with(command, motion) {
             cx.notify();
         }
-        self.drive_flight(window, cx);
+        self.drive_view_motion(cx);
     }
 
-    /// Presents the frames of a camera flight from an engine-owned loop, without GPUI frames, until it lands or
-    /// a direct manipulation stops it. The chrome renders again once, with the zoom it landed on.
-    fn drive_flight(&mut self, window: &Window, cx: &Context<'_, Self>) {
-        if self.flight_loop || !self.host.is_view_flying() {
+    /// Presents the camera, reveal and hover together until they settle.
+    fn drive_view_motion(&mut self, cx: &Context<'_, Self>) {
+        if self.view_motion_loop || !self.host.view_in_motion() {
             return;
         }
-        self.flight_loop = true;
-        cx.spawn_in(window, async move |this, cx| {
+        self.view_motion_loop = true;
+        cx.spawn(async move |this, cx| {
             let mut last = Instant::now();
             loop {
                 cx.background_executor().timer(FLIGHT_INTERVAL).await;
                 let now = Instant::now();
                 let dt = now.duration_since(last).as_secs_f32().min(MAX_FLIGHT_STEP);
                 last = now;
-                let flying = this.update(cx, |this, cx| {
+                let running = this.update(cx, |this, cx| {
                     this.host.advance_view(dt);
-                    let flying = this.host.is_view_flying();
-                    if !flying {
-                        this.flight_loop = false;
+                    let moving = this.host.view_in_motion();
+                    if !moving {
+                        this.view_motion_loop = false;
                         cx.notify();
                     }
-                    flying
+                    moving
                 });
-                if !matches!(flying, Ok(true)) {
+                if !matches!(running, Ok(true)) {
                     break;
                 }
             }
@@ -1137,6 +1143,8 @@ impl Shell {
     }
 
     fn on_viewport_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.host.set_pointer(self.viewport_point(event.position));
+        self.drive_view_motion(cx);
         if !self.host.is_dragging_view() {
             return;
         }
@@ -1423,6 +1431,11 @@ impl Shell {
             .track_focus(&self.pane_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_viewport_press))
             .on_mouse_move(cx.listener(Self::on_viewport_move))
+            .on_hover(cx.listener(|this, inside: &bool, window, cx| {
+                let point = if *inside { this.viewport_point(window.mouse_position()) } else { None };
+                this.host.set_pointer(point);
+                this.drive_view_motion(cx);
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_viewport_release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_viewport_release))
             .on_scroll(cx.listener(Self::on_viewport_scroll))
@@ -1434,7 +1447,11 @@ impl Shell {
                 canvas(
                     |_, _, _| {},
                     move |bounds, (), window, cx| {
-                        let view_changed = entity.update(cx, |this, _| this.paint_viewport(bounds, window));
+                        let view_changed = entity.update(cx, |this, cx| {
+                            let changed = this.paint_viewport(bounds, window);
+                            this.drive_view_motion(cx);
+                            changed
+                        });
                         if view_changed {
                             // The chrome rendered its zoom before this paint. Ask for another frame once this
                             // one is done, rather than from inside the paint.

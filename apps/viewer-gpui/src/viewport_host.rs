@@ -15,8 +15,10 @@ use std::time::Instant;
 use decoded_image::DecodedImage;
 use serde::Serialize;
 use ui_kit::{Bounds, Pixels, Window};
-use viewport_engine::{PhotoMotion, PhotoView, PhotoViewCommand};
-use viewport_renderer::{ImagePass, ImageUploader, Limits, RenderError, UploadedImage, prepare};
+use viewport_engine::{PhotoEffects, PhotoMotion, PhotoView, PhotoViewCommand};
+use viewport_renderer::{
+    ImagePass, ImageUploader, Limits, PhotoSurface, RenderError, UploadedImage, prepare,
+};
 use viewport_surface::{
     CalibrationPattern, DrawFrame, FrameRecord, LogicalRect, ReadbackReport, SurfaceError, ViewportSurface,
     analyse,
@@ -67,6 +69,7 @@ pub enum Fallback {
 
 /// The image on the GPU.
 struct Shown {
+    request: Ticket,
     image: Arc<DecodedImage>,
     headroom: f32,
     /// A gain map was applied: the image is prepared again when the display headroom changes.
@@ -157,6 +160,9 @@ pub struct ViewportHost {
     background: [f32; 3],
     /// The camera on the open photo.
     view: PhotoView,
+    effects: PhotoEffects,
+    surface_style: PhotoSurface,
+    pointer: Option<[f32; 2]>,
     /// The request and the image the camera frames.
     viewed: Option<(Ticket, Arc<DecodedImage>)>,
     /// Where the image on the GPU is drawn. While that image is not yet the one the camera frames, it stays
@@ -186,6 +192,9 @@ impl ViewportHost {
             preparing: None,
             background: [0.0; 3],
             view: PhotoView::new(),
+            effects: PhotoEffects::default(),
+            surface_style: PhotoSurface::default(),
+            pointer: None,
             viewed: None,
             placement: None,
             command_timings: Vec::new(),
@@ -198,7 +207,9 @@ impl ViewportHost {
     }
 
     /// The colour around the image, sRGB-encoded as the theme gives it.
-    pub fn set_background(&mut self, srgb: [f32; 3]) {
+    pub fn set_theme(&mut self, srgb: [f32; 3], focus: [f32; 3], dark: bool) {
+        self.surface_style.focus_srgb = focus;
+        self.surface_style.shadow_opacity = if dark { 0.55 } else { 0.16 };
         if self.background.map(f32::to_bits) != srgb.map(f32::to_bits) {
             self.background = srgb;
             if let Some(layer) = self.layer.as_mut() {
@@ -249,7 +260,18 @@ impl ViewportHost {
             .preparing
             .as_ref()
             .is_some_and(|(image, headroom)| same(image, *headroom, true));
-        if shown || preparing {
+        if shown {
+            self.preparing = None;
+            if let (Some(shown), Some((request, _))) = (&mut self.shown, &self.viewed)
+                && shown.request != *request
+            {
+                shown.request = *request;
+                self.effects.reveal();
+                self.force = true;
+            }
+            return None;
+        }
+        if preparing {
             return None;
         }
         self.preparing = Some((Arc::clone(&image), headroom));
@@ -276,7 +298,7 @@ impl ViewportHost {
         let (same_request, same_image) = self.viewed.as_ref().map_or((false, false), |(request, image)| {
             (*request == current.request, Arc::ptr_eq(image, &current.image))
         });
-        if !same_image {
+        if !same_image || !same_request {
             let size = [current.image.width(), current.image.height()];
             self.view.set_photo(Some(size), same_request);
             self.viewed = Some((current.request, Arc::clone(&current.image)));
@@ -293,11 +315,12 @@ impl ViewportHost {
     /// flight presents nothing yet: [`Self::advance_view`] moves it, frame by frame.
     pub fn apply_view_with(&mut self, command: PhotoViewCommand, motion: PhotoMotion) -> bool {
         let started = Instant::now();
+        let framed = self.framed_photo();
         let before = self.view.photo_rect_px();
         if !self.view.apply_with(command, motion) {
             return false;
         }
-        if self.view.photo_rect_px() != before
+        if (self.view.photo_rect_px() != before || self.framed_photo() != framed)
             && self.present_async()
             && self.command_timings.len() < MAX_COMMAND_TIMINGS
         {
@@ -307,27 +330,48 @@ impl ViewportHost {
         true
     }
 
-    /// Advances a flight of the camera by `dt_seconds` and presents the frame it gives. Answers whether the view
-    /// moved.
-    pub fn advance_view(&mut self, dt_seconds: f32) -> bool {
-        let before = self.view.photo_rect_px();
-        if !self.view.tick(dt_seconds) {
-            return false;
+    pub const fn set_pointer(&mut self, point: Option<[f32; 2]>) {
+        self.pointer = point;
+    }
+
+    pub const fn set_photo_focus(&mut self, focused: bool) {
+        if self.surface_style.focused != focused {
+            self.surface_style.focused = focused;
+            self.force = true;
         }
-        if self.view.photo_rect_px() != before {
+    }
+
+    const fn framed_photo(&self) -> bool {
+        self.view.is_fitted() && !self.view.is_flying() && !self.view.is_dragging()
+    }
+
+    fn hovered(&self) -> bool {
+        self.framed_photo() && self.pointer.is_some_and(|point| self.view.contains_point(point))
+    }
+
+    /// The camera and photo effects share one present per tick.
+    pub fn advance_view(&mut self, dt_seconds: f32) {
+        let was_flying = self.view.is_flying();
+        let camera = self.view.tick(dt_seconds);
+        let hovered = self.hovered();
+        let effects = self.shows_image() && !self.shows_calibration() && self.effects.moving(hovered);
+        if effects {
+            self.effects.tick(dt_seconds, hovered);
+        }
+        if camera || (was_flying && !self.view.is_flying()) || effects {
             self.present_async();
         }
-        true
     }
 
-    /// Whether the camera is flying to the view a command asked for.
-    pub const fn is_view_flying(&self) -> bool {
+    pub fn view_in_motion(&self) -> bool {
         self.view.is_flying()
+            || (self.shows_image() && !self.shows_calibration() && self.effects.moving(self.hovered()))
     }
 
-    /// Follows the system's reduced motion: commands then arrive at once, and a flight in progress lands.
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
-        if self.view.set_reduced_motion(reduced_motion) {
+        let changed = self.surface_style.lift == reduced_motion;
+        self.surface_style.lift = !reduced_motion;
+        if self.view.set_reduced_motion(reduced_motion) || (changed && self.shows_image()) {
             self.present_async();
         }
     }
@@ -380,12 +424,34 @@ impl ViewportHost {
         self.placement
     }
 
+    fn update_image_pass(&mut self) {
+        let placement = self.place();
+        let mut style = self.surface_style;
+        style.scale = if self.framed_photo() {
+            self.view.camera().dpi_scale
+        } else {
+            0.0
+        };
+        style.hover = self.effects.hover;
+        if let Some(layer) = &mut self.layer {
+            layer.images.set_placement(placement);
+            layer.images.set_surface(style, self.effects.opacity);
+        }
+    }
+
     /// Shows an image an [`ImageJob`] uploaded: the texture is swapped in, nothing is copied on the UI thread. A
     /// result that a later request superseded is dropped. Answers whether the layer must be repainted.
     pub fn accept(&mut self, frame: PreparedFrame) -> bool {
         let wanted = self.preparing.as_ref().is_some_and(|(image, headroom)| {
             Arc::ptr_eq(image, &frame.image) && (headroom - frame.headroom).abs() < f32::EPSILON
         });
+        let Some((request, _)) = self
+            .viewed
+            .as_ref()
+            .filter(|(_, viewed)| Arc::ptr_eq(viewed, &frame.image))
+        else {
+            return false;
+        };
         let Some(layer) = self.layer.as_mut().filter(|_| wanted) else {
             return false;
         };
@@ -405,7 +471,11 @@ impl ViewportHost {
                     headroom = frame.headroom,
                     "image uploaded"
                 );
+                if self.shown.as_ref().is_none_or(|shown| shown.request != *request) {
+                    self.effects.reveal();
+                }
                 self.shown = Some(Shown {
+                    request: *request,
                     image: frame.image,
                     headroom: frame.headroom,
                     follows_headroom: uploaded.follows_headroom,
@@ -494,6 +564,15 @@ impl ViewportHost {
     /// Answers whether the camera's view changed with the viewport's size: the chrome rendered its zoom before
     /// this paint, so it must render again.
     pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &Window) -> bool {
+        if self.pointer.is_some() {
+            let position = window.mouse_position();
+            self.pointer = bounds.contains(&position).then(|| {
+                [
+                    f32::from(position.x - bounds.origin.x),
+                    f32::from(position.y - bounds.origin.y),
+                ]
+            });
+        }
         self.bounds = Some(bounds);
         self.paints += 1;
         let view_changed = self.view.set_viewport(
@@ -524,11 +603,10 @@ impl ViewportHost {
         let rect = logical(bounds);
         let force = std::mem::take(&mut self.force);
         let calibration = self.shows_calibration();
-        let placement = self.place();
+        self.update_image_pass();
         let Some(layer) = self.layer.as_mut() else {
             return view_changed;
         };
-        layer.images.set_placement(placement);
         let record = layer.surface.present_transactional(
             rect,
             window.scale_factor(),
@@ -542,11 +620,10 @@ impl ViewportHost {
     /// Engine-owned asynchronous present at the current geometry. Returns false when there is no layer.
     pub fn present_async(&mut self) -> bool {
         let calibration = self.shows_calibration();
-        let placement = self.place();
+        self.update_image_pass();
         let Some(layer) = self.layer.as_mut() else {
             return false;
         };
-        layer.images.set_placement(placement);
         let record = layer
             .surface
             .present_async(content(&mut layer.pattern, &mut layer.images, calibration));

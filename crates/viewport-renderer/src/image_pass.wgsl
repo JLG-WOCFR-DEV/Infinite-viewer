@@ -22,7 +22,9 @@ struct Uniforms {
     source_peak: f32,
     // 0 = ExtendedSrgbLinear, 1 = ExtendedSrgb, 2 = ExtendedDisplayP3, 3 = Bt2100Pq, 4 = Srgb, 5 = DisplayP3.
     mode: u32,
-    padding: u32,
+    opacity: f32,
+    surface: vec4<f32>,
+    ring: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -124,18 +126,48 @@ fn encode(colour: vec3<f32>) -> vec3<f32> {
     }
 }
 
+fn rounded_distance(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+    let q = abs(point) - half_size + radius;
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let uv = (in.pos.xy - u.rect.xy) / max(u.rect.zw, vec2<f32>(1.0));
-    // Sampled before any branch: the mipmap level comes from screen-space derivatives.
-    let texel = textureSample(image, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
-    let inside = u.rect.z > 0.0 && u.rect.w > 0.0
-        && uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0;
+    let side = min(u.rect.z, u.rect.w);
+    let scale = u.surface.x;
+    let hover = u.surface.z;
+    // A fitted photo can touch the top of the viewport. Never lift its first row out of view.
+    let lift = min(max(u.rect.y, 0.0), min(scale, side / 48.0) * u.surface.w * hover);
+    let local = in.pos.xy - u.rect.xy + vec2<f32>(0.0, lift);
+    let uv = local / max(u.rect.zw, vec2<f32>(0.0001));
+    // The clamp-to-edge sampler bounds the texels; derivatives must come from the affine UVs.
+    let texel = textureSample(image, image_sampler, uv);
     var colour = u.background.rgb;
-    if inside && texel.a > 0.0 {
+    var coverage = select(0.0, 1.0, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
+    var ring = 0.0;
+    if side <= 0.0 {
+        return vec4<f32>(encode(colour), 1.0);
+    }
+    if scale > 0.0 {
+        let half_size = u.rect.zw * 0.5;
+        let point = local - half_size;
+        let radius = min(6.0 * scale, side * 0.06);
+        let distance = rounded_distance(point, half_size, radius);
+        coverage = clamp(0.5 - distance, 0.0, 1.0);
+        let blur = min(14.0 * scale, side * 0.07);
+        let spread = blur * (1.0 + 0.4 * hover);
+        let drop = vec2<f32>(0.0, 0.45 * blur + 1.5 * lift);
+        let shadow = 1.0 - smoothstep(-0.5 * spread, spread, rounded_distance(point - drop, half_size, radius));
+        // Keep the backdrop of transparent image pixels faithful to the theme.
+        let outside = 1.0 - coverage;
+        colour *= 1.0 - outside * shadow * u.surface.y * (1.0 + 0.7 * hover);
+        ring = coverage - clamp(0.5 - distance - u.ring.w, 0.0, 1.0);
+    }
+    if coverage > 0.0 && texel.a > 0.0 {
         let alpha = min(texel.a, 1.0);
         let shown = u.to_output * to_display(texel.rgb / alpha);
-        colour = shown * alpha + u.background.rgb * (1.0 - alpha);
+        colour += (shown - u.background.rgb) * (alpha * (coverage - ring) * u.opacity);
     }
+    colour += (u.ring.rgb - u.background.rgb) * ring;
     return vec4<f32>(encode(colour), 1.0);
 }

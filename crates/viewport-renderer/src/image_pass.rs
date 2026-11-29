@@ -24,7 +24,11 @@ struct Uniforms {
     headroom: f32,
     source_peak: f32,
     mode: u32,
-    padding: u32,
+    opacity: f32,
+    // Scale, shadow opacity, hover level and maximum lift, in logical pixels.
+    surface: [f32; 4],
+    // Display-linear ring colour and its width in physical pixels.
+    ring: [f32; 4],
 }
 
 /// The primaries a surface colour space shows, which the pass converts to before it encodes.
@@ -138,6 +142,18 @@ pub struct UploadedImage {
     bindings: Arc<Bindings>,
 }
 
+/// The fitted photo's frame. Distances follow the display scale. The default draws exact square pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhotoSurface {
+    pub scale: f32,
+    pub shadow_opacity: f32,
+    pub hover: f32,
+    pub lift: bool,
+    pub focused: bool,
+    /// Theme focus colour, encoded in sRGB.
+    pub focus_srgb: [f32; 3],
+}
+
 /// Draws one image, fitted in the target, over a background.
 pub struct ImagePass {
     shader: wgpu::ShaderModule,
@@ -151,6 +167,8 @@ pub struct ImagePass {
     background: [f32; 3],
     /// Where the camera puts the image, in target pixels; fitted when there is none.
     placement: Option<[f32; 4]>,
+    surface: PhotoSurface,
+    opacity: f32,
 }
 
 impl ImagePass {
@@ -218,6 +236,8 @@ impl ImagePass {
             image: None,
             background: [0.0; 3],
             placement: None,
+            surface: PhotoSurface::default(),
+            opacity: 1.0,
         }
     }
 
@@ -225,6 +245,12 @@ impl ImagePass {
     /// larger than the target or partly outside it. `None` fits the image in the target ([`fit_rect`]).
     pub const fn set_placement(&mut self, rect: Option<[f32; 4]>) {
         self.placement = rect;
+    }
+
+    /// Sets the frame and the first-preview opacity for the next draw. Both are composited in linear light.
+    pub const fn set_surface(&mut self, surface: PhotoSurface, opacity: f32) {
+        self.surface = surface;
+        self.opacity = opacity.clamp(0.0, 1.0);
     }
 
     /// Uploads `prepared` with its mipmaps; it is what the next frames draw. **Blocks** while the GPU takes it:
@@ -318,10 +344,15 @@ impl ImagePass {
             .placement
             .filter(|rect| self.image.is_some() && rect.iter().all(|edge| edge.is_finite()))
             .unwrap_or(fitted);
-        let linear = self.background.map(|channel| srgb_eotf(f64::from(channel)));
-        let background = atlas_color_core::matrix::mul_vec(&conversion(Primaries::Srgb, primaries), linear);
-        #[allow(clippy::cast_possible_truncation, reason = "a colour of order 1")]
-        let background = background.map(|channel| channel as f32);
+        let to_output = conversion(Primaries::Srgb, primaries);
+        #[allow(clippy::cast_possible_truncation, reason = "theme colours are of order 1")]
+        let theme_colour = |rgb: [f32; 3]| {
+            let linear = rgb.map(|c| srgb_eotf(f64::from(c)));
+            atlas_color_core::matrix::mul_vec(&to_output, linear).map(|c| c as f32)
+        };
+        let background = theme_colour(self.background);
+        let style = self.surface;
+        let ring = theme_colour(style.focus_srgb);
         let uniforms = Uniforms {
             to_output: columns(&conversion(Primaries::Rec2020, primaries)),
             rect,
@@ -333,7 +364,19 @@ impl ImagePass {
             },
             source_peak: loaded.source_peak,
             mode: output_mode(target.color_space),
-            padding: 0,
+            opacity: self.opacity,
+            surface: [
+                style.scale,
+                style.shadow_opacity,
+                style.hover,
+                if style.lift { 2.0 } else { 0.0 },
+            ],
+            ring: [
+                ring[0],
+                ring[1],
+                ring[2],
+                if style.focused { 1.5 * style.scale } else { 0.0 },
+            ],
         };
         queue.write_buffer(&self.bindings.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let bind_group = loaded.bind_group.clone();

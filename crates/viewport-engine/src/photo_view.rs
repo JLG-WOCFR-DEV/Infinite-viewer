@@ -279,6 +279,15 @@ impl PhotoView {
         Some([top_left.x.round(), top_left.y.round(), size.x, size.y])
     }
 
+    /// Hit-tests the unlifted photo so that the hover animation cannot move it out from under the pointer.
+    #[must_use]
+    pub fn contains_point(&self, [x, y]: [f32; 2]) -> bool {
+        self.photo_rect_px().is_some_and(|[left, top, width, height]| {
+            let scale = self.controller.camera.dpi_scale;
+            (left..left + width).contains(&(x * scale)) && (top..top + height).contains(&(y * scale))
+        })
+    }
+
     /// The zoom in percent: 100 shows one source pixel on one physical pixel.
     #[must_use]
     pub fn zoom_percent(&self) -> Option<f64> {

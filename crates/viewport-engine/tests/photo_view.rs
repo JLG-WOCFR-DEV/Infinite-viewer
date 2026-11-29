@@ -261,3 +261,16 @@ fn without_a_photo_there_is_nothing_to_command() {
     assert_eq!(view.photo_rect_px(), None);
     assert!(!view.set_photo(Some([0, 10]), false), "an empty size is no photo");
 }
+
+#[test]
+fn hover_uses_logical_pointer_coordinates_and_half_open_photo_edges() {
+    let mut view = PhotoView::new();
+    view.set_viewport([100.0, 80.0], 2.0);
+    assert!(!view.contains_point([50.0, 40.0]));
+    view.set_photo(Some([120, 80]), false);
+    assert!(view.contains_point([20.0, 20.0]));
+    assert!(view.contains_point([79.9, 59.9]));
+    assert!(!view.contains_point([19.9, 40.0]));
+    assert!(!view.contains_point([80.0, 40.0]));
+    assert!(!view.contains_point([50.0, 60.0]));
+}

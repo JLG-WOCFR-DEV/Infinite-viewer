@@ -530,6 +530,21 @@ Les tailles sont des estimations en jours d'agent.
   - Le réglage du mouvement réduit n'est lu que sur macOS.
   - L'autotest ne mesure pas encore un vol : ses 122 commandes restent instantanées.
 
+#### A8. Présentation de la photo en HDR (M2)
+
+- En vue ajustée, `viewport-renderer` trace un rectangle arrondi anticrénelé et son ombre dans la passe image.
+  L’anneau suit le contour lorsque le panneau photo a le focus. Le rayon et le flou diminuent pour les petites images.
+- Le survol se teste sur le rectangle au repos. La photo monte de deux points au plus, dans la marge disponible.
+  Avec « Réduire les animations », seule l’ombre réagit au survol. Le zoom d’inspection et le glisser conservent
+  les coordonnées exactes de la caméra.
+- La première texture d’une demande apparaît en fondu en lumière linéaire. Une texture de meilleure résolution
+  ou recalculée pour une nouvelle marge HDR poursuit le même fondu. Le moteur partage la boucle de présentation
+  du lot A7 pour la caméra, le survol et l’opacité.
+- La texture et les mipmaps restent en Rec.2020 linéaire prémultiplié, en f16. Les couleurs du thème sont converties
+  vers les primaires de sortie. La composition précède l’encodage PQ, sRGB ou P3.
+- Le test GPU `fitted_surface_composites_in_hdr_and_inspection_keeps_exact_pixels` relit les pixels du rendu.
+  L’exemple `bench_photo_surface` mesure la durée d’une image jusqu’à la fin du travail GPU sur une cible HDR 1080p.
+
 ### Piste B : mémoire et vitesse de décodage
 
 #### B1. Budget mémoire du worker — 2 j

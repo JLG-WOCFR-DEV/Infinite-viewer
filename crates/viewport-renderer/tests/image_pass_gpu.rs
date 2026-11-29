@@ -414,20 +414,20 @@ fn a_reduced_image_is_averaged_by_its_mipmaps() -> TestResult {
     let pixels: Vec<[f32; 4]> = (0..64 * 64_u32)
         .map(|index| {
             if (index % 64 + index / 64) % 2 == 0 {
-                1.0
+                4.0
             } else {
                 0.0
             }
         })
         .map(|value| [value, value, value, 1.0])
         .collect();
-    let source = image(64, 64, &pixels, 1.0)?;
+    let source = image(64, 64, &pixels, 4.0)?;
     let mut pass = ImagePass::new(device, queue);
-    pass.set_image(device, queue, &prepare(&Arc::new(source), 1.0, NO_LIMIT)?);
-    let snapshot = pass.render_offscreen(device, queue, (8, 8), LINEAR, 1.0)?;
+    pass.set_image(device, queue, &prepare(&Arc::new(source), 4.0, NO_LIMIT)?);
+    let snapshot = pass.render_offscreen(device, queue, (8, 8), LINEAR, 4.0)?;
     for y in 0..8 {
         for x in 0..8 {
-            assert!(close(rgb_at(&snapshot, x, y)[0], 0.5, 0.0, 0.01), "({x}, {y})");
+            assert!(close(rgb_at(&snapshot, x, y)[0], 2.0, 0.0, 0.01), "({x}, {y})");
         }
     }
     Ok(())
@@ -517,5 +517,69 @@ fn the_image_is_drawn_where_the_camera_places_it() -> TestResult {
     let fitted = pass.render_offscreen(device, queue, (12, 8), LINEAR, 1.0)?;
     assert!(close(rgb_at(&fitted, 5, 3)[1], expected[1], 0.0, 2e-3));
     assert!(close(rgb_at(&fitted, 1, 1)[1], 1.0, 0.0, 2e-3));
+    Ok(())
+}
+
+/// Read the actual f16 drawable. The frame, ring and eased reveal are mixed before output encoding.
+#[test]
+fn fitted_surface_composites_in_hdr_and_inspection_keeps_exact_pixels() -> TestResult {
+    let Some((device, queue)) = device() else {
+        return Ok(());
+    };
+    let pixels = vec![[4.0, 4.0, 4.0, 1.0]; 96 * 96];
+    let source = image(96, 96, &pixels, 4.0)?;
+    let mut pass = ImagePass::new(&device, &queue);
+    pass.set_background([0.5; 3]);
+    pass.set_image(&device, &queue, &prepare(&Arc::new(source), 4.0, NO_LIMIT)?);
+    let style = viewport_renderer::PhotoSurface {
+        scale: 1.0,
+        shadow_opacity: 0.55,
+        hover: 0.0,
+        lift: true,
+        focused: false,
+        focus_srgb: [1.0; 3],
+    };
+    let draw = |pass: &mut ImagePass, style, opacity, space| -> Result<Snapshot, Box<dyn Error>> {
+        pass.set_surface(style, opacity);
+        Ok(pass.render_offscreen(&device, &queue, (128, 128), space, 4.0)?)
+    };
+    let rest = draw(&mut pass, style, 1.0, LINEAR)?;
+    let bg = rgb_at(&rest, 0, 0)[0];
+    assert!(close(rgb_at(&rest, 64, 64)[0], 4.0, 0.0, 0.004));
+    assert!(rgb_at(&rest, 16, 16)[0] <= bg);
+    assert!(rgb_at(&rest, 17, 17)[0] > bg && rgb_at(&rest, 17, 17)[0] < 4.0);
+    let shadow = rgb_at(&rest, 64, 113)[0];
+    assert!(shadow < bg && shadow > 0.0);
+    let hovered = viewport_renderer::PhotoSurface { hover: 1.0, ..style };
+    let raised = draw(&mut pass, hovered, 1.0, LINEAR)?;
+    assert!(rgb_at(&raised, 64, 14)[0] > 3.99 && rgb_at(&rest, 64, 14)[0] < 1.0);
+    let reduced = draw(
+        &mut pass,
+        viewport_renderer::PhotoSurface {
+            lift: false,
+            ..hovered
+        },
+        1.0,
+        LINEAR,
+    )?;
+    assert!(rgb_at(&reduced, 64, 14)[0] < 1.0 && rgb_at(&reduced, 64, 113)[0] < shadow);
+    let ring = draw(
+        &mut pass,
+        viewport_renderer::PhotoSurface {
+            focused: true,
+            ..style
+        },
+        1.0,
+        LINEAR,
+    )?;
+    assert!(close(rgb_at(&ring, 64, 16)[0], 1.0, 0.0, 0.002));
+    let fade = draw(&mut pass, style, 0.5, wgpu::SurfaceColorSpace::Bt2100Pq)?;
+    let expected = pq_inverse_eotf(f64::midpoint(4.0, bg) * REFERENCE_WHITE_NITS);
+    assert!(close(rgb_at(&fade, 64, 64)[0], expected, 0.0, 0.001));
+    let exact = draw(&mut pass, viewport_renderer::PhotoSurface::default(), 1.0, LINEAR)?;
+    assert!(rgb_at(&exact, 16, 16)[0] > 3.99);
+    pass.clear_image();
+    let empty = draw(&mut pass, hovered, 0.5, LINEAR)?;
+    assert!(close(rgb_at(&empty, 64, 64)[0], bg, 0.0, 0.001));
     Ok(())
 }
