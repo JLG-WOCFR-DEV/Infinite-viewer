@@ -207,3 +207,34 @@ fn the_image_is_fitted_whole_centred_and_never_enlarged() {
     assert_eq!(fit_rect((0, 4), (8, 8)), [0; 4]);
     assert_eq!(fit_rect((4, 4), (0, 8)), [0; 4]);
 }
+
+#[test]
+fn overview_swatch_keeps_the_dominant_hdr_bin() -> TestResult {
+    let bright = [4.0, 0.5, 0.125, 1.0];
+    let other = [0.0, 0.0, 0.0, 1.0];
+    let data = [other, bright, bright]
+        .into_iter()
+        .flatten()
+        .map(f16::from_f32)
+        .collect();
+    let source = SourceEncoding::new(
+        "swatch",
+        16,
+        true,
+        ColorSignal::Assumed(AssumedColor::SrgbDefault),
+        None,
+    )?;
+    let image = DecodedImage::new(3, 1, data, source, DecodedImage::working_description(4.0)?, None)?;
+    let swatch = prepare(
+        &Arc::new(image),
+        4.0,
+        Limits {
+            max_pixels: 3,
+            max_edge: 3,
+        },
+    )?
+    .dominant_swatch();
+    assert_eq!((swatch.width(), swatch.height()), (1, 1));
+    assert_eq!(samples(swatch.bytes()), bright);
+    Ok(())
+}

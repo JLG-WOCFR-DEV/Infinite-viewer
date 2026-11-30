@@ -1,5 +1,7 @@
 //! Rebuildable, session-local `SQLite` R-Tree. Durable geometry comes from the v2 board journal.
+mod overview;
 use crate::WorldRect;
+use overview::Overview;
 use rusqlite::{Connection, Result, params};
 use std::collections::{BTreeMap, HashMap};
 const DETAIL_LIMIT: usize = 96;
@@ -8,7 +10,7 @@ pub struct CanvasIndex {
     db: Connection,
     columns: usize,
     edits: HashMap<usize, WorldRect>,
-    extent: WorldRect,
+    overview: Overview,
 }
 #[derive(Default)]
 pub struct CanvasWindow {
@@ -59,31 +61,16 @@ impl CanvasIndex {
             }
         }
         tx.commit()?;
-        let mut index = Self {
+        Ok(Self {
             db,
             columns,
             edits: HashMap::new(),
-            extent: initial(0, columns),
-        };
-        index.refresh_extent()?;
-        Ok(index)
-    }
-    fn refresh_extent(&mut self) -> Result<()> {
-        self.extent = self
-            .db
-            .query_row("SELECT coalesce(min(x0),0),coalesce(max(x1),1),coalesce(min(y0),0),coalesce(max(y1),1) FROM boxes", [], |row| {
-                Ok(WorldRect {
-                    min_x: row.get(0)?,
-                    max_x: row.get(1)?,
-                    min_y: row.get(2)?,
-                    max_y: row.get(3)?,
-                })
-            })?;
-        Ok(())
+            overview: Overview::new(total, columns),
+        })
     }
     #[must_use]
-    pub const fn extent(&self) -> WorldRect {
-        self.extent
+    pub fn extent(&self) -> WorldRect {
+        self.overview.extent()
     }
     /// Applies changes and restores removed overrides to their initial cells.
     /// # Errors
@@ -92,20 +79,28 @@ impl CanvasIndex {
         if self.edits == next {
             return Ok(());
         }
+        let mut changed = Vec::new();
         let tx = self.db.transaction()?;
         {
             let mut stmt = tx.prepare("INSERT OR REPLACE INTO boxes VALUES(?,?,?,?,?)")?;
             for &i in self.edits.keys().filter(|i| !next.contains_key(i)) {
+                changed.push((i, initial(i, self.columns)));
                 insert(&mut stmt, i, initial(i, self.columns))?;
             }
             for (&i, p) in &next {
                 if self.edits.get(&i) != Some(p) {
+                    if i >= self.overview.len() {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    changed.push((i, *p));
                     insert(&mut stmt, i, *p)?;
                 }
             }
         }
         tx.commit()?;
-        self.refresh_extent()?;
+        for (i, r) in changed {
+            self.overview.update(i, r);
+        }
         self.edits = next;
         Ok(())
     }
@@ -136,29 +131,7 @@ impl CanvasIndex {
         if result.count <= DETAIL_LIMIT {
             return Ok(result);
         }
-        result.boxes.clear();
-        result.overview = true;
-        result.count = 0;
-        // Bin by the centre of the intersection, including objects spanning the viewport.
-        let mut stmt = self.db.prepare_cached(&format!(
-            "SELECT min(id),max(?1,min(x0)),min(?2,max(x1)),max(?3,min(y0)),min(?4,max(y1)),count(*){FILTER}
-          GROUP BY min(11,CAST(6*(max(x0,?1)+min(x1,?2)-2*?1)/(?2-?1) AS INTEGER)),
-                   min(7,CAST(4*(max(y0,?3)+min(y1,?4)-2*?3)/(?4-?3) AS INTEGER))"
-        ))?;
-        let mut rows = stmt.query(args)?;
-        while let Some(row) = rows.next()? {
-            result.boxes.insert(
-                unsigned(row, 0)?,
-                WorldRect {
-                    min_x: row.get(1)?,
-                    max_x: row.get(2)?,
-                    min_y: row.get(3)?,
-                    max_y: row.get(4)?,
-                },
-            );
-            result.count += unsigned(row, 5)?;
-        }
-        Ok(result)
+        Ok(self.overview.query(view))
     }
 }
 
@@ -184,6 +157,17 @@ mod tests {
             1
         );
         assert!(index.extent().intersects(new));
+        let region = WorldRect::from_xywh(-10.0, 480.0, 16_750.0, 19_450.0);
+        let expected = (0..50_000)
+            .filter(|&i| i != last && initial(i, index.columns).intersects(region))
+            .count();
+        let partial = index.query(region)?;
+        assert!(partial.overview && partial.boxes.len() <= 96);
+        assert_eq!(partial.count, expected);
+        assert!(partial.boxes.values().all(|b| b.min_x >= region.min_x
+            && b.max_x <= region.max_x
+            && b.min_y >= region.min_y
+            && b.max_y <= region.max_y));
         index.update(HashMap::new())?;
         assert!(index.query(new)?.boxes.is_empty());
         assert_eq!(index.query(old)?.boxes.get(&last), Some(&old));
