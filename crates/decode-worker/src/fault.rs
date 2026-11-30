@@ -1,9 +1,10 @@
 //! Failures on demand, for the transport's tests: `--fault <kind>`. A crash ends the process; a stall hits one job
 //! only, the first or the second.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use media_transport::Stage;
 
@@ -24,12 +25,22 @@ enum Fault {
 /// Far longer than the short lease of the tests, itself far longer than a small decode.
 const STALL: Duration = Duration::from_millis(1_500);
 
+// In the concurrent transport test, each worker job announces that it has reached publication
+// and waits for the test to release both jobs. The deadline also releases a failed test.
+static PUBLISH_GATE: OnceLock<PathBuf> = OnceLock::new();
 static FAULT: OnceLock<Fault> = OnceLock::new();
 static STALLED: AtomicBool = AtomicBool::new(false);
 /// The jobs that reached the point where a stall happens.
 static REACHED: AtomicU64 = AtomicU64::new(0);
 
 pub fn configure(arguments: &[String]) {
+    if let Some(directory) = arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--publish-gate")
+        .map(|pair| PathBuf::from(&pair[1]))
+    {
+        let _ = PUBLISH_GATE.set(directory);
+    }
     let kind = arguments
         .iter()
         .position(|argument| argument == "--fault")
@@ -51,6 +62,16 @@ fn active() -> Option<Fault> {
 
 pub fn before_publishing() {
     let job = REACHED.fetch_add(1, Ordering::Relaxed);
+    if let Some(directory) = PUBLISH_GATE.get() {
+        let release = directory.join("release");
+        if std::fs::write(directory.join(format!("ready-{job}")), []).is_ok() {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !release.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        return;
+    }
     let stalls = match active() {
         Some(Fault::Stall) => !STALLED.swap(true, Ordering::Relaxed),
         Some(Fault::StallSecond) => job == 1,

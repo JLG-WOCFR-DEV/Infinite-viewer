@@ -429,18 +429,32 @@ mod faults {
     fn a_worker_that_also_runs_a_wanted_decode_is_left_alone() -> TestResult {
         let directory = tempfile::tempdir()?;
         let path = file(directory.path(), "a.avif", &avif()?)?;
-        let client = DecodeClient::spawn(options(&["--fault", "stall"]))?;
+        let gate = directory.path();
+        let client = DecodeClient::spawn(options(&["--publish-gate", gate.to_str().ok_or("test path")?]))?;
+        let wait_for_job = |index: u8| -> TestResult {
+            let ready = gate.join(format!("ready-{index}"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready.exists() {
+                if Instant::now() >= deadline {
+                    return Err("worker did not reach publication".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        };
         let expected = decode_working(&avif()?, Limits::default())?;
         let cancellation = Cancellation::default();
         std::thread::scope(|scope| -> TestResult {
             let given_up = scope.spawn(|| client.decode_unless(&path, &cancellation));
-            std::thread::sleep(Duration::from_millis(200));
-            // The second job is not stalled: it is wanted, and may be running while the first one is given up.
+            wait_for_job(0)?;
+            // Both decodes must still be in the worker when it decides whether to stop.
             let wanted = scope.spawn(|| client.decode(&path));
+            wait_for_job(1)?;
             cancellation.cancel();
             assert!(matches!(given_up.join(), Ok(Err(TransportError::Cancelled))));
             let outcome = client.stop_given_up(Duration::from_millis(20));
-            assert!(matches!(outcome, GivenUp::Busy | GivenUp::Stopped), "{outcome:?}");
+            std::fs::write(gate.join("release"), [])?;
+            assert_eq!(outcome, GivenUp::Busy);
             assert_eq!(wanted.join().map_err(|_| "a decode panicked")??, expected);
             Ok(())
         })?;
