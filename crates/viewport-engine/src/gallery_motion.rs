@@ -104,13 +104,20 @@ impl GalleryMotion {
         let rings: Vec<_> = motion
             .tracks
             .iter()
-            .map(|(source, _)| {
+            .map(|(source, target)| {
                 if source.key == active {
                     return 0;
                 }
-                anchor.map_or(1, |(origin, _)| {
+                anchor.map_or(1, |(before, after)| {
+                    // A new tile belongs to the destination grid. Its distance from a
+                    // full-screen source rectangle would collapse every tile into ring one.
+                    let (origin, neighbour) = if source.opacity <= 0.0 {
+                        (after, target)
+                    } else {
+                        (before, source)
+                    };
                     let [cx, cy] = origin.rect.center();
-                    let [x, y] = source.rect.center();
+                    let [x, y] = neighbour.rect.center();
                     let distance = ((x - cx) / origin.rect.width().max(1.0))
                         .hypot((y - cy) / origin.rect.height().max(1.0));
                     (1..LAST_RING)

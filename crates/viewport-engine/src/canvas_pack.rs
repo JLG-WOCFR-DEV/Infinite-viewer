@@ -304,21 +304,13 @@ fn neighbourhood_indices<S: BuildHasher>(
             reach.max(gap.mul_add(2.0, item.bounds.width().max(item.bounds.height())))
         });
     let query = search.expanded(reach);
-    let nodes: Vec<SceneNode> = items
+    // This index would serve only one query. A single scan yields the same intersecting
+    // indices in catalogue order without inserting every photo into multiple spatial buckets.
+    items
         .iter()
         .enumerate()
-        .map(|(index, item)| SceneNode {
-            id: u64::try_from(index).unwrap_or(u64::MAX),
-            bounds: item.bounds,
-            z_index: 0.0,
-        })
-        .collect();
-    let mut hash = SpatialHash::new((gap * 2.0).max(64.0));
-    hash.rebuild(&nodes);
-    let mut found = Vec::new();
-    hash.query_into(&nodes, query, &mut found);
-    found.sort_unstable();
-    found
+        .filter_map(|(index, item)| item.bounds.intersects(query).then_some(index))
+        .collect()
 }
 
 fn separate_once<S: BuildHasher>(

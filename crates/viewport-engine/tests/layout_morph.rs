@@ -110,3 +110,19 @@ fn each_mode_keeps_its_camera_and_all_twelve_switches_land() {
     layouts.switch(Canvas, true);
     assert_eq!(layouts.poses(), bookmark);
 }
+
+#[test]
+fn new_tiles_cascade_out_from_the_active_destination_cell() {
+    let mut focus = pose(0, 0.0);
+    focus.rect = WorldRect::from_xywh(0.0, 0.0, 2000.0, 1000.0);
+    let to = vec![pose(0, 0.0), pose(1, 0.0), pose(7, 0.0)];
+    let mut motion = GalleryMotion::morph(vec![focus], to, 0, false);
+    motion.advance(0.12);
+    let sample = motion.sample();
+    assert!(sample.iter().any(|p| p.key == 1 && p.opacity > 0.0));
+    assert!(
+        sample
+            .iter()
+            .any(|p| p.key == 7 && p.opacity.abs() < f32::EPSILON)
+    );
+}
