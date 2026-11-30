@@ -69,14 +69,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("exact", PhotoSurface::default(), 1.0),
         ("framed", surface, 0.75),
         ("gallery24", surface, 1.0),
+        ("gallery24-drag", surface, 1.0),
     ] {
-        if case == "gallery24" {
-            let texture = pass.current_texture().ok_or("missing benchmark texture")?;
-            let tiles = (0..24_u16)
+        let texture = pass.current_texture().ok_or("missing benchmark texture")?;
+        let tiles = |offset: f32| {
+            (0..24_u16)
                 .map(|index| SceneTile {
                     texture: Some(texture.clone()),
                     rect: [
-                        f32::from(index % 6) * 314.0,
+                        f32::from(index % 6).mul_add(314.0, if index == 12 { offset } else { 0.0 }),
                         f32::from(index / 6) * 264.0,
                         324.0,
                         274.0,
@@ -84,12 +85,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                     opacity: 0.8,
                     active: index == 12,
                 })
-                .collect();
-            pass.set_scene(Some(tiles));
+                .collect()
+        };
+        if case.starts_with("gallery24") {
+            pass.set_scene(Some(tiles(0.0)));
         }
         pass.set_surface(style, opacity);
-        for index in 0..140 {
+        for index in 0..140_u16 {
             let start = Instant::now();
+            if case == "gallery24-drag" {
+                pass.set_scene(Some(tiles(f32::from(index))));
+            }
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             pass.draw(&device, &queue, &mut encoder, &view, target);
             queue.submit([encoder.finish()]);

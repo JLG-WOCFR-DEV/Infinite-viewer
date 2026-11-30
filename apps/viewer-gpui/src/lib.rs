@@ -5,6 +5,7 @@
 
 #[cfg(feature = "autotest")]
 pub mod autotest;
+mod canvas_store;
 pub mod catalog;
 pub mod commands;
 pub mod error;

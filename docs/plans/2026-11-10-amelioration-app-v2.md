@@ -559,6 +559,17 @@ Les tailles sont des estimations en jours d'agent.
 - Les vignettes HDR sont préparées hors du fil d’interface, à 768 px de côté maximum. Le moteur compose
   les photos en f16 linéaire puis encode la scène pour l’écran. Focus reprend la texture de la photo ouverte.
 
+#### A10. Édition du Canvas (M4 en cours)
+
+- Sur la page de 24 photos, glisser une photo déplace la sélection. Maj-clic ajoute ou retire une photo.
+  Maj-glisser depuis le fond trace un rectangle de sélection. Les quatre poignées redimensionnent le groupe
+  en conservant les proportions. Échap interrompt le geste et glisser sur le fond déplace la caméra.
+- Chaque geste validé ajoute une étape à l’historique du dossier ou de la source. Les boutons Annuler et
+  Rétablir et leurs raccourcis fonctionnent après réouverture. Le journal SQLite réside dans les données de
+  la v2. Les positions utilisent les coordonnées du Canvas et les chemins natifs des photos.
+- À réaliser pour M4 à grande échelle : requêtes par rectangle monde sur un R-Tree, vue d’ensemble à 50 000
+  photos en couleurs dominantes, guides d’alignement et cadres titrés.
+
 ### Piste B : mémoire et vitesse de décodage
 
 #### B1. Budget mémoire du worker — 2 j

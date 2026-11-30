@@ -5300,6 +5300,7 @@ dependencies = [
  "infinite-viewer-viewport-engine",
  "infinite-viewer-viewport-renderer",
  "infinite-viewer-viewport-surface",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

@@ -9,6 +9,8 @@
 //! The shell asks the image service for a decode and shows its semantic state in the status bar (lot A1). It never
 //! names a pixel type: the pixels stay in the service.
 
+mod canvas;
+use crate::canvas_store::Operation;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -232,6 +234,7 @@ pub struct Shell {
     pub window_changes: Vec<(u64, &'static str, serde_json::Value)>,
     notes: Vec<String>,
     last_command: SharedString,
+    canvas: canvas::Board,
     paths: Option<Paths>,
     startup_problem: Option<ViewerError>,
     images: ImageService,
@@ -371,6 +374,7 @@ impl Shell {
             window_changes: Vec::new(),
             notes: Vec::new(),
             last_command: SharedString::default(),
+            canvas: canvas::Board::new(options.paths.as_ref().map(|p| p.data.clone())),
             paths: options.paths,
             startup_problem: options.startup_problem,
             images,
@@ -587,6 +591,7 @@ impl Shell {
             self.open_folder(path, opening, cx);
             return;
         }
+        self.canvas.open(path.parent(), None);
         self.photos = PhotoSession::open(&path);
         self.open_image(path.clone(), cx);
         if self.photos.is_none() {
@@ -676,6 +681,7 @@ impl Shell {
         let Some(catalog) = self.paths.as_ref().map(|paths| paths.catalog.clone()) else {
             return;
         };
+        self.canvas.open(Some(&catalog), Some(source.id));
         self.reference = None;
         self.openings += 1;
         let opening = self.openings;
@@ -741,8 +747,13 @@ impl Shell {
                 .filter_map(|i| Some((i, photos.path_at(i)?)))
                 .collect();
         }
+        let placements = entries
+            .iter()
+            .filter_map(|(i, p)| Some((*i, self.canvas.placement(p)?)))
+            .collect();
         self.host
             .configure_gallery(self.openings, entries, active, reference);
+        self.host.canvas_layouts_mut().set_canvas_placements(placements);
     }
 
     fn load_thumbnail(&mut self, cx: &Context<'_, Self>) {
@@ -765,6 +776,9 @@ impl Shell {
         self.configure_gallery();
         self.host
             .switch_layout(mode, cx.reduce_motion() || window.last_input_was_keyboard());
+        if mode == LayoutMode::Canvas && self.canvas.state.is_none() {
+            self.canvas_request(Operation::Read, cx);
+        }
         self.load_thumbnail(cx);
         self.drive_view_motion(cx);
         cx.notify();
@@ -1208,6 +1222,26 @@ impl Shell {
         let Some(position) = self.viewport_point(event.position) else {
             return;
         };
+        if self.host.layout_mode() == LayoutMode::Canvas && event.click_count == 1 {
+            let hit = self.host.hit_photo(position);
+            if self.canvas.ready()
+                && self
+                    .host
+                    .canvas_layouts_mut()
+                    .canvas_press(position, event.modifiers.shift)
+            {
+                if !event.modifiers.shift
+                    && let Some(i) = hit.filter(|i| self.host.canvas_layouts().canvas_selected(*i))
+                {
+                    self.select_photo(i, cx);
+                }
+                self.host.present_async();
+            } else if hit.is_none() && !event.modifiers.shift {
+                self.view_command(PhotoViewCommand::DragStart { position }, cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.host.layout_mode() != LayoutMode::Focus {
             if let Some(index) = self.host.hit_photo(position) {
                 if event.modifiers.shift {
@@ -1257,7 +1291,14 @@ impl Shell {
         }
     }
 
-    fn on_viewport_release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn on_viewport_release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.host.canvas_layouts().canvas_editing() {
+            if let Some(position) = self.viewport_point(event.position) {
+                self.view_command(PhotoViewCommand::DragTo { position }, cx);
+            }
+            self.commit_canvas(cx);
+            cx.notify();
+        }
         self.view_command(PhotoViewCommand::DragEnd, cx);
     }
 
@@ -1315,6 +1356,9 @@ impl Shell {
     fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.popup.is_some() {
             self.toggle_popup(window, cx);
+        } else if self.host.canvas_layouts_mut().cancel_canvas_gesture() {
+            self.host.present_async();
+            cx.notify();
         }
     }
 
@@ -1473,6 +1517,22 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_layout(mode, window, cx))),
             );
         }
+        if self.host.layout_mode() == LayoutMode::Canvas {
+            let state = self.canvas.state.as_ref();
+            bar = bar
+                .child(
+                    button("canvas-undo", "Annuler")
+                        .compact()
+                        .disabled(self.canvas.busy || !state.is_some_and(|s| s.can_undo))
+                        .on_click(cx.listener(|this, _, _, cx| this.canvas_request(Operation::Undo, cx))),
+                )
+                .child(
+                    button("canvas-redo", "Rétablir")
+                        .compact()
+                        .disabled(self.canvas.busy || !state.is_some_and(|s| s.can_redo))
+                        .on_click(cx.listener(|this, _, _, cx| this.canvas_request(Operation::Redo, cx))),
+                );
+        }
         let pos = self.photos.as_ref().and_then(PhotoSession::position);
         if let Some((active, total)) =
             pos.and_then(|p| Some((usize::try_from(p.index - 1).ok()?, usize::try_from(p.total).ok()?)))
@@ -1609,6 +1669,7 @@ impl Shell {
             .id("viewport")
             .role(Role::Image)
             .aria_label(self.viewport_label(unavailable))
+            .when(self.host.layout_mode() == LayoutMode::Canvas, |el| el.key_context(keymap::CANVAS_CONTEXT))
             .track_focus(&self.pane_focus)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_viewport_press))
             .on_mouse_move(cx.listener(Self::on_viewport_move))
@@ -1644,6 +1705,8 @@ impl Shell {
                 .absolute()
                 .size_full(),
             )
+            .overflow_hidden()
+            .children(self.canvas_overlays(cx))
             .when(unavailable, |this| {
                 this.bg(palette.background)
                     .flex()
@@ -1825,6 +1888,12 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
             .on_action(cx.listener(Self::on_close_overlay))
+            .on_action(
+                cx.listener(|this, _: &keymap::CanvasUndo, _, cx| this.canvas_request(Operation::Undo, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::CanvasRedo, _, cx| this.canvas_request(Operation::Redo, cx)),
+            )
             .on_action(cx.listener(Self::on_toggle_calibration))
             .on_action(cx.listener(Self::on_open_image))
             .on_action(cx.listener(Self::on_next_photo))

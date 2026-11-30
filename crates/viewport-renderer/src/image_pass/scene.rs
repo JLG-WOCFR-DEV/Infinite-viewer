@@ -19,6 +19,7 @@ pub(super) enum Stage {
 }
 
 struct Slot {
+    last: Option<Uniforms>,
     source: wgpu::TextureView,
     uniforms: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -34,6 +35,7 @@ impl Slot {
         });
         let group = bindings.group(device, source, &uniforms);
         Self {
+            last: None,
             source: source.clone(),
             uniforms,
             group,
@@ -135,7 +137,11 @@ impl ImagePass {
                 } else {
                     0.0
                 };
-                queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&uniforms));
+                let bytes = bytemuck::bytes_of(&uniforms);
+                if slot.last.as_ref().map(bytemuck::bytes_of) != Some(bytes) {
+                    queue.write_buffer(&slot.uniforms, 0, bytes);
+                    slot.last = Some(uniforms);
+                }
                 pass.set_bind_group(0, &slot.group, &[]);
                 pass.draw(0..3, 0..1);
                 count += 1;

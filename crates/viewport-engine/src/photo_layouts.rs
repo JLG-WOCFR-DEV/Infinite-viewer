@@ -1,5 +1,7 @@
 //! Screen-space presentation and per-mode cameras for the native photo layouts.
 use crate::{Camera, GalleryMotion, GalleryPose, LayoutMode, WorldRect, gallery_focus_destination};
+mod canvas;
+pub use canvas::{CanvasPlacement, CanvasPlacements};
 use glam::Vec2;
 use std::collections::HashMap;
 
@@ -13,6 +15,7 @@ pub struct LayoutPhoto {
 }
 
 pub struct PhotoLayouts {
+    canvas: canvas::Editor,
     mode: LayoutMode,
     items: Vec<LayoutPhoto>,
     active: usize,
@@ -27,6 +30,7 @@ pub struct PhotoLayouts {
 impl Default for PhotoLayouts {
     fn default() -> Self {
         Self {
+            canvas: canvas::Editor::default(),
             mode: LayoutMode::Focus,
             items: Vec::new(),
             active: 0,
@@ -58,6 +62,7 @@ impl PhotoLayouts {
     pub fn geometry(&mut self, size: [f32; 2], focus: Option<WorldRect>) {
         if self.size.map(f32::to_bits) != size.map(f32::to_bits) {
             self.motion = None;
+            self.cancel_canvas_gesture();
             self.size = size;
             for camera in self.cameras.values_mut() {
                 camera.viewport_px = Vec2::from_array(size);
@@ -79,6 +84,10 @@ impl PhotoLayouts {
             return;
         }
         let from = self.motion.as_ref().map(GalleryMotion::sample);
+        if self.active / LAYOUT_PAGE_SIZE != active / LAYOUT_PAGE_SIZE {
+            self.cancel_canvas_gesture();
+            self.canvas.selected.clear();
+        }
         self.items = items;
         self.active = active;
         self.reference = reference;
@@ -92,6 +101,7 @@ impl PhotoLayouts {
             return;
         }
         let from = self.poses();
+        self.cancel_canvas_gesture();
         self.mode = mode;
         self.drag = None;
         self.motion = None;
@@ -150,7 +160,7 @@ impl PhotoLayouts {
     }
     #[must_use]
     pub const fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.canvas.editing()
     }
     #[must_use]
     pub fn zoom_percent(&self) -> f64 {
@@ -158,6 +168,13 @@ impl PhotoLayouts {
     }
     pub fn command(&mut self, command: crate::PhotoViewCommand) -> bool {
         use crate::PhotoViewCommand as C;
+        if self.canvas.editing() {
+            return match command {
+                C::DragTo { position } => self.canvas_move(position),
+                C::DragEnd => self.cancel_canvas_gesture(),
+                _ => false,
+            };
+        }
         match command {
             C::DragStart { position } => self.drag = Some(position),
             C::DragTo { position } => {
@@ -259,7 +276,25 @@ impl PhotoLayouts {
                     let canvas_width = width.min(1.6 * height * aspect);
                     let canvas_height = canvas_width / aspect;
                     heights[col] = y + canvas_height + pad;
-                    WorldRect::from_xywh((col as f64).mul_add(cell[0], pad), y, canvas_width, canvas_height)
+                    self.canvas.placement(item.index).map_or_else(
+                        || {
+                            WorldRect::from_xywh(
+                                (col as f64).mul_add(cell[0], pad),
+                                y,
+                                canvas_width,
+                                canvas_height,
+                            )
+                        },
+                        |place| {
+                            WorldRect::from_center_size(
+                                [
+                                    0.5_f64.mul_add(w, place.center[0]),
+                                    0.5_f64.mul_add(h, place.center[1]),
+                                ],
+                                [place.width, place.width / aspect],
+                            )
+                        },
+                    )
                 }
                 _ => WorldRect::from_center_size(
                     [(col as f64 + 0.5) * cell[0], (row as f64 + 0.5) * cell[1]],

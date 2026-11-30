@@ -119,7 +119,11 @@ impl Gallery {
                         texture,
                         rect: [r.min_x, r.min_y, r.width(), r.height()].map(|v| v as f32 * scale),
                         opacity: pose.opacity,
-                        active: pose.active,
+                        active: if self.layouts.mode() == LayoutMode::Canvas && !self.layouts.moving() {
+                            self.layouts.canvas_selected(index)
+                        } else {
+                            pose.active
+                        },
                     })
                 })
                 .collect(),
@@ -151,6 +155,14 @@ impl ViewportHost {
             g.ticket = ticket;
         }
         if g.entries != entries {
+            if g.entries.iter().any(|(index, path)| {
+                g.layouts.canvas_selected(*index)
+                    && !entries
+                        .iter()
+                        .any(|(new_index, new_path)| new_index == index && new_path == path)
+            }) {
+                g.layouts.clear_canvas_selection();
+            }
             g.cancel();
             g.thumbnails.retain(|idx, _| {
                 entries
@@ -186,6 +198,12 @@ impl ViewportHost {
         self.gallery.layouts.switch(mode, instant);
         self.force = true;
         self.present_async();
+    }
+    pub(crate) const fn canvas_layouts(&self) -> &PhotoLayouts {
+        &self.gallery.layouts
+    }
+    pub(crate) const fn canvas_layouts_mut(&mut self) -> &mut PhotoLayouts {
+        &mut self.gallery.layouts
     }
     pub(crate) fn hit_photo(&self, point: [f32; 2]) -> Option<usize> {
         self.gallery.layouts.hit(point)

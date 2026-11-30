@@ -186,3 +186,65 @@ fn gallery_buttons_page_pin_and_return_to_the_selected_photo(cx: &mut TestAppCon
         Some("25 / 25")
     );
 }
+
+#[gpui::test]
+fn canvas_pointer_and_history_buttons_share_the_persisted_gesture(cx: &mut TestAppContext) {
+    use infinite_viewer_gpui::identity::Paths;
+    let photos = temporary();
+    let data = temporary();
+    let path = support::avif_fixture(photos.path());
+    let paths = Paths {
+        data: data.path().into(),
+        logs: data.path().join("logs"),
+        previews: data.path().join("previews"),
+        catalog: data.path().join("catalog"),
+    };
+    let (window, shell) = support::open_shell_with(
+        cx,
+        ShellOptions {
+            paths: Some(paths),
+            images: Some(support::service(&[])),
+            ..ShellOptions::default()
+        },
+    );
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        assert!(cx.update_window(window, |_, w, cx| w.click(id, cx)).is_ok());
+        support::draw(cx, window);
+    };
+    shell.update(cx, |s, cx| s.open_path(path.clone(), cx));
+    support::draw(cx, window);
+    click(cx, "layout-canvas");
+    let bounds = shell
+        .read_with(cx, |s, _| s.host.bounds())
+        .unwrap_or_else(|| panic!("viewport"));
+    let from = bounds.origin + point(px(100.0), px(100.0));
+    assert!(
+        cx.update_window(window, |_, w, cx| w.drag(
+            from,
+            from + point(px(85.0), px(24.0)),
+            cx
+        ))
+        .is_ok()
+    );
+    support::draw(cx, window);
+    let cursor = || {
+        let db =
+            rusqlite::Connection::open(data.path().join("canvas.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        db.query_row("SELECT cursor FROM boards", [], |row| row.get::<_, i64>(0))
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert_eq!(cursor(), 1);
+    let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    for (chord, expected) in [(format!("{primary}-z"), 0), (format!("{primary}-shift-z"), 1)] {
+        assert!(cx.update_window(window, |_, w, cx| w.press(&chord, cx)).is_ok());
+        support::draw(cx, window);
+        assert_eq!(cursor(), expected, "{chord}");
+    }
+    shell.update(cx, |s, cx| s.open_path(path, cx));
+    support::draw(cx, window);
+    click(cx, "layout-canvas");
+    click(cx, "canvas-undo");
+    assert_eq!(cursor(), 0);
+    click(cx, "canvas-redo");
+    assert_eq!(cursor(), 1);
+}

@@ -17,6 +17,8 @@ use ui_kit::{Action, App, KeyBinding};
 pub const VIEWER_CONTEXT: &str = "Viewer";
 /// Key context of the sidebar and viewport, where plain keys are shortcuts.
 pub const PANE_CONTEXT: &str = "ViewerPane";
+/// Editing shortcuts apply while the Canvas viewport has keyboard focus.
+pub const CANVAS_CONTEXT: &str = "CanvasPane";
 
 pub use actions::*;
 
@@ -49,6 +51,8 @@ mod actions {
             ToggleFullscreen,
             /// Closes the popover over the viewport.
             CloseOverlay,
+            CanvasUndo,
+            CanvasRedo,
             /// Shows where the diagnostic log is and the catalogue state.
             ShowDiagnostics,
             /// Asks for an image or a folder to open.
@@ -593,6 +597,8 @@ fn action(help_id: &str) -> Option<Box<dyn Action>> {
         "palette" => Box::new(OpenPalette),
         "help" => Box::new(ShowShortcutHelp),
         "close" => Box::new(CloseOverlay),
+        "undo-canvas" => Box::new(CanvasUndo),
+        "redo-canvas" => Box::new(CanvasRedo),
         "fullscreen" => Box::new(ToggleFullscreen),
         "diagnostics" => Box::new(ShowDiagnostics),
         "sidebar" | "calibration-sidebar" => Box::new(ToggleSidebar),
@@ -634,7 +640,12 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
                 let Some(action) = action(shortcut.help_id) else {
                     continue;
                 };
-                match bind(&keystroke, action, context_for(key), cx) {
+                let context = if shortcut.scope == Scope::Canvas {
+                    CANVAS_CONTEXT
+                } else {
+                    context_for(key)
+                };
+                match bind(&keystroke, action, context, cx) {
                     Ok(binding) => bindings.push(binding),
                     Err(error) => {
                         tracing::error!(help_id = shortcut.help_id, %keystroke, %error, "shortcut left unbound");

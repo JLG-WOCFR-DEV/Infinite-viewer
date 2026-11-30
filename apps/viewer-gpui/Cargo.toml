@@ -30,6 +30,7 @@ decoded-image = { package = "infinite-viewer-decoded-image", path = "../../crate
 # The worker's client: it links no codec (the app never depends on `media-decode`).
 media-transport = { package = "infinite-viewer-media-transport", path = "../../crates/media-transport" }
 preview-cache = { package = "infinite-viewer-preview-cache", path = "../../crates/preview-cache" }
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

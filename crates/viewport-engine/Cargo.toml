@@ -23,3 +23,7 @@ serde_json.workspace = true
 [[bench]]
 name = "layout_cascade"
 harness = false
+
+[[bench]]
+name = "canvas_edit"
+harness = false
