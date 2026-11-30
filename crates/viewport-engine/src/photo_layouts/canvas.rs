@@ -61,6 +61,52 @@ impl PhotoLayouts {
         self.mode == LayoutMode::Canvas && self.canvas.selected.contains(&index)
     }
 
+    #[must_use]
+    pub fn aspect(&self, i: usize) -> f64 {
+        self.items
+            .iter()
+            .find(|p| p.index == i)
+            .map_or(1.5, |p| p.aspect.clamp(0.001, 1000.0))
+    }
+    #[must_use]
+    pub const fn spatial_canvas(&self) -> bool {
+        self.extent.is_some() && matches!(self.mode, LayoutMode::Canvas)
+    }
+    #[must_use]
+    pub fn canvas_view(&self) -> WorldRect {
+        let c = self.canvas_camera();
+        let size = c.viewport_px.as_dvec2() / c.zoom();
+        WorldRect::from_center_size(c.world_center.to_array(), size.to_array())
+    }
+    pub fn set_canvas_extent(&mut self, extent: WorldRect) {
+        let first = self.extent.is_none();
+        self.extent = Some(extent);
+        if first {
+            self.frame_canvas(extent);
+        }
+    }
+    pub fn frame_canvas(&mut self, r: WorldRect) {
+        let mut c = self.canvas_camera();
+        c.fit_world_rect_with_limits(r, c.viewport_px.min_element() * 0.02, [-24.0, 3.0]);
+        self.cameras.insert(LayoutMode::Canvas, c);
+        self.motion = None;
+    }
+    pub fn set_canvas_window(&mut self, boxes: BTreeMap<usize, WorldRect>, overview: bool) {
+        if self.overview != overview {
+            self.clear_canvas_selection();
+        }
+        self.window = boxes;
+        self.overview = overview;
+    }
+    #[must_use]
+    pub const fn canvas_overview(&self) -> bool {
+        self.overview && matches!(self.mode, LayoutMode::Canvas)
+    }
+    #[must_use]
+    pub fn canvas_cell(&self, i: usize) -> Option<WorldRect> {
+        self.window.get(&i).copied()
+    }
+
     fn canvas_camera(&self) -> Camera {
         self.cameras
             .get(&LayoutMode::Canvas)
@@ -82,7 +128,7 @@ impl PhotoLayouts {
 
     #[must_use]
     pub fn canvas_selection_bounds(&self) -> Option<WorldRect> {
-        if self.mode != LayoutMode::Canvas || self.moving() {
+        if self.mode != LayoutMode::Canvas || self.moving() || self.overview {
             return None;
         }
         self.destination()
@@ -119,7 +165,7 @@ impl PhotoLayouts {
         reason = "pointer positions use logical f32 pixels"
     )]
     pub fn canvas_press(&mut self, position: [f32; 2], extend: bool) -> bool {
-        if self.mode != LayoutMode::Canvas || self.moving() {
+        if self.mode != LayoutMode::Canvas || self.moving() || self.overview {
             return false;
         }
         self.cancel_canvas_gesture();

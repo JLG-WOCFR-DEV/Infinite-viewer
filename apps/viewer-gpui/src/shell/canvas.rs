@@ -9,7 +9,8 @@ use viewport_engine::LayoutMode;
 pub(super) struct Board {
     store: Store,
     key: Option<Vec<u8>>,
-    pub(super) state: Option<Snapshot>,
+    pub(super) state: Option<std::sync::Arc<Snapshot>>,
+    pub(super) spatial: super::spatial::Spatial,
     pub(super) busy: bool,
     pending: HashMap<PathBuf, CanvasPlacement>,
 }
@@ -17,6 +18,7 @@ pub(super) struct Board {
 impl Board {
     pub(super) fn new(data: Option<PathBuf>) -> Self {
         Self {
+            spatial: super::spatial::Spatial::default(),
             store: Store::new(data),
             key: None,
             state: None,
@@ -26,6 +28,7 @@ impl Board {
     }
     pub(super) fn open(&mut self, path: Option<&Path>, source: Option<uuid::Uuid>) {
         self.key = path.and_then(|p| canvas_store::board_key(p, source));
+        self.spatial = super::spatial::Spatial::default();
         self.state = None;
         self.busy = false;
         self.pending.clear();
@@ -54,7 +57,9 @@ impl Shell {
             return;
         }
         if let Operation::Place(changes) = &operation {
-            self.canvas.pending.extend(changes.iter().cloned());
+            self.canvas
+                .pending
+                .extend(changes.iter().map(|(p, v, _)| (p.clone(), *v)));
         }
         self.host.canvas_layouts_mut().cancel_canvas_gesture();
         self.canvas.busy = true;
@@ -76,7 +81,7 @@ impl Shell {
                         if state.conflict {
                             this.ran("Canvas modifié dans une autre fenêtre. Réessayez le geste.", cx);
                         }
-                        this.canvas.state = Some(state);
+                        this.canvas.state = Some(std::sync::Arc::new(state));
                     }
                     Err(error) => {
                         tracing::warn!(%error,"canvas transaction failed");
@@ -105,7 +110,7 @@ impl Shell {
         };
         let changes: Option<Vec<_>> = changes
             .into_iter()
-            .map(|(i, place)| Some((photos.path_at(i)?, place)))
+            .map(|(i, place)| Some((photos.path_at(i)?, place, self.host.canvas_layouts().aspect(i))))
             .collect();
         if let Some(changes) = changes {
             self.canvas_request(Operation::Place(changes), cx);

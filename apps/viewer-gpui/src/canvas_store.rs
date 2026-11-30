@@ -32,6 +32,7 @@ pub fn board_key(path: &Path, source: Option<uuid::Uuid>) -> Option<Vec<u8>> {
 #[derive(Default)]
 pub struct Snapshot {
     pub placements: HashMap<PathBuf, CanvasPlacement>,
+    pub aspects: HashMap<PathBuf, f64>,
     pub revision: i64,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -40,7 +41,7 @@ pub struct Snapshot {
 
 pub enum Operation {
     Read,
-    Place(Vec<(PathBuf, CanvasPlacement)>),
+    Place(Vec<(PathBuf, CanvasPlacement, f64)>),
     Undo,
     Redo,
 }
@@ -118,7 +119,8 @@ fn open(data: Option<&Path>) -> Result<Connection, Error> {
         Connection::open_in_memory()?
     };
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS boards (
+        "CREATE TABLE IF NOT EXISTS canvas_aspects(asset BLOB PRIMARY KEY,aspect REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS boards (
         board BLOB PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS edits (
         board BLOB NOT NULL, step INTEGER NOT NULL, asset BLOB NOT NULL,
@@ -149,8 +151,12 @@ fn execute(db: &mut Connection, board: &[u8], revision: i64, op: Operation) -> R
                     params![board, cursor],
                 )?;
                 let mut insert = tx.prepare("INSERT INTO edits VALUES (?,?,?,?,?,?)")?;
-                for (path, place) in changes {
+                for (path, place, aspect) in changes {
                     let key = NativePathKey::from_absolute_path(&path)?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO canvas_aspects VALUES(?,?)",
+                        params![key.as_blob(), aspect],
+                    )?;
                     insert.execute(params![
                         board,
                         cursor + 1,
@@ -186,13 +192,17 @@ fn execute(db: &mut Connection, board: &[u8], revision: i64, op: Operation) -> R
     {
         // SQLite's single MAX selects the row at that step; (board,step,asset) is unique.
         let mut stmt = tx.prepare(
-            "SELECT asset,x,y,width,max(step) FROM edits WHERE board=? AND step<=? GROUP BY asset",
+            "SELECT asset,x,y,width,max(step),aspect FROM edits LEFT JOIN canvas_aspects USING(asset) WHERE board=? AND step<=? GROUP BY asset",
         )?;
         let mut rows = stmt.query(params![board, cursor])?;
         while let Some(row) = rows.next()? {
             let key = NativePathKey::from_blob(row.get::<_, Vec<u8>>(0)?)?;
+            let path = key.to_path_buf()?;
+            if let Some(aspect) = row.get::<_, Option<f64>>(5)? {
+                state.aspects.insert(path.clone(), aspect);
+            }
             state.placements.insert(
-                key.to_path_buf()?,
+                path,
                 CanvasPlacement {
                     center: [row.get(1)?, row.get(2)?],
                     width: row.get(3)?,
@@ -225,7 +235,7 @@ mod tests {
             &mut db,
             b"board",
             0,
-            Operation::Place(vec![(a.clone(), first), (b.clone(), second)]),
+            Operation::Place(vec![(a.clone(), first, 1.5), (b.clone(), second, 1.5)]),
         )?;
         drop(db);
         let mut db = open(Some(root.path()))?;
@@ -245,12 +255,17 @@ mod tests {
                 &mut db,
                 b"board",
                 4,
-                Operation::Place(vec![(a, second), (PathBuf::from("invalid"), first)])
+                Operation::Place(vec![(a, second, 1.5), (PathBuf::from("invalid"), first, 1.5)])
             )
             .is_err()
         );
         assert!(execute(&mut db, b"board", 0, Operation::Read)?.can_redo);
-        let state = execute(&mut db, b"board", 4, Operation::Place(vec![(b.clone(), first)]))?;
+        let state = execute(
+            &mut db,
+            b"board",
+            4,
+            Operation::Place(vec![(b.clone(), first, 1.5)]),
+        )?;
         assert!(!state.can_redo && state.can_undo);
         assert_eq!(state.placements, HashMap::from([(b, first)]));
         assert!(

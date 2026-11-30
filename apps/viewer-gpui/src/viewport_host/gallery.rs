@@ -13,6 +13,8 @@ struct Thumbnail {
     follows_headroom: bool,
 }
 pub struct ThumbnailJob {
+    overview: bool,
+    edge: u32,
     generation: u64,
     index: usize,
     path: PathBuf,
@@ -35,15 +37,18 @@ impl ThumbnailJob {
             .ok()
             .and_then(|image| {
                 let aspect = f64::from(image.width()) / f64::from(image.height());
-                let prepared = prepare(
+                let mut prepared = prepare(
                     &image,
                     self.headroom,
                     Limits {
-                        max_pixels: 768 * 768,
-                        max_edge: 768,
+                        max_pixels: u64::from(self.edge).pow(2),
+                        max_edge: self.edge,
                     },
                 )
                 .ok()?;
+                if self.overview {
+                    prepared = prepared.dominant_swatch();
+                }
                 Some(Thumbnail {
                     texture: self.uploader.upload(&prepared),
                     aspect,
@@ -61,6 +66,7 @@ impl ThumbnailJob {
 #[derive(Default)]
 pub(super) struct Gallery {
     pub(super) layouts: PhotoLayouts,
+    overview: bool,
     collection: u64,
     generation: u64,
     entries: Vec<(usize, PathBuf)>,
@@ -111,7 +117,7 @@ impl Gallery {
                 .filter_map(|pose| {
                     let index = usize::try_from(pose.key).ok()?;
                     let texture = full
-                        .filter(|_| index == self.active)
+                        .filter(|_| index == self.active && !self.layouts.canvas_overview())
                         .or_else(|| self.thumbnails.get(&index).map(|t| &t.texture))
                         .cloned();
                     let r = pose.rect;
@@ -153,6 +159,13 @@ impl ViewportHost {
             g.collection = collection;
             g.generation = generation;
             g.ticket = ticket;
+        }
+        let overview = g.layouts.canvas_overview();
+        if g.overview != overview {
+            g.cancel();
+            g.thumbnails.clear();
+            g.failed.clear();
+            g.overview = overview;
         }
         if g.entries != entries {
             if g.entries.iter().any(|(index, path)| {
@@ -199,7 +212,7 @@ impl ViewportHost {
         self.force = true;
         self.present_async();
     }
-    pub(crate) const fn canvas_layouts(&self) -> &PhotoLayouts {
+    pub const fn canvas_layouts(&self) -> &PhotoLayouts {
         &self.gallery.layouts
     }
     pub(crate) const fn canvas_layouts_mut(&mut self) -> &mut PhotoLayouts {
@@ -233,6 +246,14 @@ impl ViewportHost {
         let cancel = Cancellation::default();
         g.busy = Some(cancel.clone());
         Some(ThumbnailJob {
+            overview: g.overview,
+            edge: if g.overview {
+                32
+            } else if g.layouts.spatial_canvas() {
+                384
+            } else {
+                768
+            },
             generation: g.generation,
             index: *index,
             path: path.clone(),

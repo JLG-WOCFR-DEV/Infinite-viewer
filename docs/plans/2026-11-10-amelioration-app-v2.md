@@ -567,8 +567,15 @@ Les tailles sont des estimations en jours d'agent.
 - Chaque geste validé ajoute une étape à l’historique du dossier ou de la source. Les boutons Annuler et
   Rétablir et leurs raccourcis fonctionnent après réouverture. Le journal SQLite réside dans les données de
   la v2. Les positions utilisent les coordonnées du Canvas et les chemins natifs des photos.
-- À réaliser pour M4 à grande échelle : requêtes par rectangle monde sur un R-Tree, vue d’ensemble à 50 000
-  photos en couleurs dominantes, guides d’alignement et cadres titrés.
+- Au-delà de 24 photos, le Canvas ouvre la collection dans son ensemble. Un R-Tree SQLite en mémoire,
+  construit hors du fil d’interface, indexe les rectangles de la session et suit les modifications du journal.
+  Une requête par rectangle monde alimente la vue. Au-delà de 96 candidats visibles, elle regroupe les photos
+  en 12 × 8 cellules au maximum. Chaque cellule prend la couleur dominante de sa photo représentative.
+  Double-cliquer sur une cellule la cadre. Le zoom, le déplacement de caméra et Ajuster permettent de naviguer
+  entre l’ensemble et le détail. Les décodages portent sur les représentants ou les photos visibles.
+- Le test GPUI ouvre un dossier de 50 000 entrées AVIF et vérifie le zoom, le déplacement et Annuler.
+  Le benchmark optimisé `canvas_index` chronomètre séparément les requêtes de détail et de vue d’ensemble.
+- Restent au M4 les guides d’alignement et les cadres titrés.
 
 ### Piste B : mémoire et vitesse de décodage
 

@@ -10,10 +10,12 @@
 //! names a pixel type: the pixels stay in the service.
 
 mod canvas;
+mod spatial;
 use crate::canvas_store::Operation;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -240,7 +242,7 @@ pub struct Shell {
     images: ImageService,
     image: ImageState,
     /// The opened photo and its folder's photos (lot A5).
-    photos: Option<PhotoSession>,
+    photos: Option<Arc<PhotoSession>>,
     reference: Option<usize>,
     #[cfg(feature = "autotest")]
     pub(crate) layout_checks: Vec<(&'static str, usize)>,
@@ -496,7 +498,7 @@ impl Shell {
         if !matches!(self.image, ImageState::Ready(_)) {
             return;
         }
-        let Some(path) = self.photos.as_ref().and_then(PhotoSession::prefetch_path) else {
+        let Some(path) = self.photos.as_deref().and_then(PhotoSession::prefetch_path) else {
             return;
         };
         let Some(prefetch) = self.images.plan_prefetch(&path) else {
@@ -592,7 +594,7 @@ impl Shell {
             return;
         }
         self.canvas.open(path.parent(), None);
-        self.photos = PhotoSession::open(&path);
+        self.photos = PhotoSession::open(&path).map(Arc::new);
         self.open_image(path.clone(), cx);
         if self.photos.is_none() {
             return;
@@ -607,7 +609,7 @@ impl Shell {
                     return;
                 }
                 let moved = match (listing, this.photos.as_mut()) {
-                    (Ok(listing), Some(photos)) => photos.apply_listing(listing),
+                    (Ok(listing), Some(photos)) => Arc::make_mut(photos).apply_listing(listing),
                     (Err(error), _) => {
                         tracing::warn!(target: "images", %error, "the folder cannot be listed");
                         None
@@ -708,7 +710,7 @@ impl Shell {
                     Err(error) => return this.fail_opening(source.name, error, cx),
                 };
                 let first = session.requested_path();
-                this.photos = Some(session);
+                this.photos = Some(Arc::new(session));
                 if let Some(first) = first {
                     this.open_image(first, cx);
                 }
@@ -720,7 +722,10 @@ impl Shell {
 
     /// Goes to another photo of the opened one's folder. At an end of the folder, nothing happens.
     pub fn go(&mut self, command: NavigateCommand, cx: &mut Context<'_, Self>) {
-        let next = self.photos.as_mut().and_then(|photos| photos.navigate(command));
+        let next = self
+            .photos
+            .as_mut()
+            .and_then(|photos| Arc::make_mut(photos).navigate(command));
         if let Some(path) = next {
             self.open_image(path, cx);
         }
@@ -742,10 +747,21 @@ impl Shell {
                 .filter(|r| *r != active)
                 .or_else(|| active.checked_add(1).filter(|i| *i < total))
                 .or_else(|| active.checked_sub(1));
-            entries = (start..end)
-                .chain(reference.filter(|i| !(start..end).contains(i)))
-                .filter_map(|i| Some((i, photos.path_at(i)?)))
-                .collect();
+            if self.host.layout_mode() == LayoutMode::Canvas && total > LAYOUT_PAGE_SIZE {
+                entries = self
+                    .canvas
+                    .spatial
+                    .visible
+                    .boxes
+                    .keys()
+                    .filter_map(|&i| Some((i, photos.path_at(i)?)))
+                    .collect();
+            } else {
+                entries = (start..end)
+                    .chain(reference.filter(|i| !(start..end).contains(i)))
+                    .filter_map(|i| Some((i, photos.path_at(i)?)))
+                    .collect();
+            }
         }
         let placements = entries
             .iter()
@@ -776,6 +792,9 @@ impl Shell {
         self.configure_gallery();
         self.host
             .switch_layout(mode, cx.reduce_motion() || window.last_input_was_keyboard());
+        self.configure_gallery();
+        self.canvas.spatial.failed = false;
+        self.query_canvas(cx);
         if mode == LayoutMode::Canvas && self.canvas.state.is_none() {
             self.canvas_request(Operation::Read, cx);
         }
@@ -785,7 +804,11 @@ impl Shell {
     }
 
     fn select_photo(&mut self, index: usize, cx: &mut Context<'_, Self>) {
-        if let Some(path) = self.photos.as_mut().and_then(|p| p.select_index(index)) {
+        if let Some(path) = self
+            .photos
+            .as_mut()
+            .and_then(|p| Arc::make_mut(p).select_index(index))
+        {
             self.open_image(path, cx);
         }
     }
@@ -813,7 +836,7 @@ impl Shell {
     #[must_use]
     pub fn position_label(&self) -> Option<String> {
         self.photos
-            .as_ref()
+            .as_deref()
             .and_then(PhotoSession::position)
             .map(crate::photo_session::Position::label)
     }
@@ -1222,6 +1245,22 @@ impl Shell {
         let Some(position) = self.viewport_point(event.position) else {
             return;
         };
+        if self.host.canvas_layouts().canvas_overview() {
+            if event.click_count >= 2
+                && let Some(cell) = self
+                    .host
+                    .hit_photo(position)
+                    .and_then(|i| self.host.canvas_layouts().canvas_cell(i))
+            {
+                self.host.canvas_layouts_mut().frame_canvas(cell);
+                self.query_canvas(cx);
+                self.host.present_async();
+                cx.notify();
+            } else {
+                self.view_command(PhotoViewCommand::DragStart { position }, cx);
+            }
+            return;
+        }
         if self.host.layout_mode() == LayoutMode::Canvas && event.click_count == 1 {
             let hit = self.host.hit_photo(position);
             if self.canvas.ready()
@@ -1254,7 +1293,7 @@ impl Shell {
                 if self.host.layout_mode() == LayoutMode::Compare
                     && let Some(old) = self
                         .photos
-                        .as_ref()
+                        .as_deref()
                         .and_then(PhotoSession::position)
                         .and_then(|p| usize::try_from(p.index - 1).ok())
                     && index != old
@@ -1533,7 +1572,13 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.canvas_request(Operation::Redo, cx))),
                 );
         }
-        let pos = self.photos.as_ref().and_then(PhotoSession::position);
+        if self.host.canvas_layouts().canvas_overview() {
+            bar = bar.child(text(format!(
+                "Vue d’ensemble · {} photos",
+                group_digits(self.canvas.spatial.visible.count as u64)
+            )));
+        }
+        let pos = self.photos.as_deref().and_then(PhotoSession::position);
         if let Some((active, total)) =
             pos.and_then(|p| Some((usize::try_from(p.index - 1).ok()?, usize::try_from(p.total).ok()?)))
         {
@@ -1557,9 +1602,7 @@ impl Shell {
                         })),
                 );
             }
-            if total > LAYOUT_PAGE_SIZE
-                && matches!(self.host.layout_mode(), LayoutMode::Grid | LayoutMode::Canvas)
-            {
+            if total > LAYOUT_PAGE_SIZE && self.host.layout_mode() == LayoutMode::Grid {
                 let page = active / LAYOUT_PAGE_SIZE;
                 if page > 0 {
                     bar = bar.child(button("layout-prev", "Page précédente").compact().on_click(
@@ -1692,6 +1735,7 @@ impl Shell {
                         let view_changed = entity.update(cx, |this, cx| {
                             let changed = this.paint_viewport(bounds, window);
                             this.drive_view_motion(cx);
+                            this.query_canvas(cx);
                             changed
                         });
                         if view_changed {

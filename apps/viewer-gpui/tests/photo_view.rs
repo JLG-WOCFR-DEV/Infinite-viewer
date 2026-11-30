@@ -248,3 +248,113 @@ fn canvas_pointer_and_history_buttons_share_the_persisted_gesture(cx: &mut TestA
     click(cx, "canvas-redo");
     assert_eq!(cursor(), 1);
 }
+
+/// 50,000 real directory entries sharing one valid HDR fixture. Separate inodes limit the link count.
+#[gpui::test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "GPUI accepts screen coordinates as f32"
+)]
+fn spatial_canvas_browses_and_edits_fifty_thousand_photos(cx: &mut TestAppContext) {
+    use ui_kit::testing::ClickOptions;
+    let photos = temporary();
+    let data = temporary();
+    let fixture = support::avif_fixture(photos.path());
+    let mut source = fixture.clone();
+    for i in 1..50_000 {
+        let path = photos.path().join(format!("{i:05}.avif"));
+        if i % 1000 == 0 {
+            std::fs::copy(&fixture, &path).unwrap_or_else(|e| panic!("{e}"));
+            source = path;
+        } else {
+            std::fs::hard_link(&source, path).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+    let (window, shell) = support::open_shell_with(
+        cx,
+        ShellOptions {
+            paths: Some(infinite_viewer_gpui::identity::Paths {
+                data: data.path().into(),
+                logs: data.path().join("logs"),
+                previews: data.path().join("preview"),
+                catalog: data.path().join("catalog"),
+            }),
+            images: Some(support::service(&[])),
+            ..ShellOptions::default()
+        },
+    );
+    shell.update(cx, |s, cx| s.open_path(fixture, cx));
+    support::draw(cx, window);
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        assert!(cx.update_window(window, |_, w, cx| w.click(id, cx)).is_ok());
+        support::draw(cx, window);
+    };
+    click(cx, "layout-canvas");
+    assert!(shell.read_with(cx, |s, _| s.host.canvas_layouts().canvas_overview()));
+    for _ in 0..4 {
+        let (overview, poses) = shell.read_with(cx, |s, _| {
+            let l = s.host.canvas_layouts();
+            (l.canvas_overview(), l.poses())
+        });
+        assert!(poses.len() <= 96);
+        if !overview {
+            break;
+        }
+        let pose = poses
+            .iter()
+            .max_by_key(|p| p.key)
+            .unwrap_or_else(|| panic!("empty overview"));
+        let [x, y] = pose.rect.center();
+        assert!(
+            cx.update_window(window, |_, w, cx| w.click_with_options(
+                "viewport",
+                ClickOptions::new()
+                    .with_count(2)
+                    .with_offset(point(px(x as f32), px(y as f32))),
+                cx
+            ))
+            .is_ok()
+        );
+        support::draw(cx, window);
+    }
+    let (bounds, poses, view) = shell.read_with(cx, |s, _| {
+        let l = s.host.canvas_layouts();
+        assert!(!l.canvas_overview());
+        (s.host.bounds(), l.poses(), l.canvas_view())
+    });
+    let bounds = bounds.unwrap_or_else(|| panic!("missing viewport"));
+    let pose = poses
+        .iter()
+        .find(|p| {
+            p.key > 24 && {
+                let [x, y] = p.rect.center();
+                x > 20.0
+                    && y > 20.0
+                    && x + 20.0 < f64::from(f32::from(bounds.size.width))
+                    && y + 20.0 < f64::from(f32::from(bounds.size.height))
+            }
+        })
+        .unwrap_or_else(|| panic!("no detail photo for {view:?}"));
+    let [x, y] = pose.rect.center();
+    let from = bounds.origin + point(px(x as f32), px(y as f32));
+    assert!(
+        cx.update_window(window, |_, w, cx| w.drag(
+            from,
+            from + point(px(12.0), px(9.0)),
+            cx
+        ))
+        .is_ok()
+    );
+    support::draw(cx, window);
+    let db = rusqlite::Connection::open(data.path().join("canvas.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let cursor = || {
+        db.query_row("SELECT cursor FROM boards", [], |row| row.get::<_, i64>(0))
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    assert_eq!(cursor(), 1);
+    click(cx, "canvas-undo");
+    assert_eq!(cursor(), 0);
+    cx.dispatch_action(window, FitPhoto);
+    support::draw(cx, window);
+    assert!(shell.read_with(cx, |s, _| s.host.canvas_layouts().canvas_overview()));
+}

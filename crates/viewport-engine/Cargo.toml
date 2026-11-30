@@ -13,7 +13,11 @@ name = "atlas_viewport_engine"
 [lints]
 workspace = true
 
+[features]
+spatial-canvas = ["dep:rusqlite"]
+
 [dependencies]
+rusqlite = { workspace = true, optional = true }
 glam.workspace = true
 serde.workspace = true
 
@@ -27,3 +31,8 @@ harness = false
 [[bench]]
 name = "canvas_edit"
 harness = false
+
+[[bench]]
+name = "canvas_index"
+harness = false
+required-features = ["spatial-canvas"]

@@ -1,3 +1,7 @@
+#[cfg(feature = "spatial-canvas")]
+mod canvas_index;
+#[cfg(feature = "spatial-canvas")]
+pub use canvas_index::{CanvasIndex, CanvasWindow};
 mod photo_color;
 pub use photo_color::{
     adjust_photo_linear, linear_channel_to_srgb, photo_color_uniform, srgb_channel_to_linear,

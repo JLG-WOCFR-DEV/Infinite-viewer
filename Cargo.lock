@@ -5618,6 +5618,7 @@ name = "infinite-viewer-viewport-engine"
 version = "0.0.1"
 dependencies = [
  "glam",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

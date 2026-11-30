@@ -16,6 +16,9 @@ pub struct LayoutPhoto {
 
 pub struct PhotoLayouts {
     canvas: canvas::Editor,
+    extent: Option<WorldRect>,
+    window: std::collections::BTreeMap<usize, WorldRect>,
+    overview: bool,
     mode: LayoutMode,
     items: Vec<LayoutPhoto>,
     active: usize,
@@ -31,6 +34,9 @@ impl Default for PhotoLayouts {
     fn default() -> Self {
         Self {
             canvas: canvas::Editor::default(),
+            extent: None,
+            window: std::collections::BTreeMap::new(),
+            overview: false,
             mode: LayoutMode::Focus,
             items: Vec::new(),
             active: 0,
@@ -84,7 +90,7 @@ impl PhotoLayouts {
             return;
         }
         let from = self.motion.as_ref().map(GalleryMotion::sample);
-        if self.active / LAYOUT_PAGE_SIZE != active / LAYOUT_PAGE_SIZE {
+        if self.extent.is_none() && self.active / LAYOUT_PAGE_SIZE != active / LAYOUT_PAGE_SIZE {
             self.cancel_canvas_gesture();
             self.canvas.selected.clear();
         }
@@ -197,10 +203,21 @@ impl PhotoLayouts {
         self.camera_mut().pan_screen_delta(Vec2::from_array(delta));
     }
     pub fn zoom(&mut self, point: [f32; 2], stops: f64) {
+        let min = if self.mode == LayoutMode::Canvas && self.extent.is_some() {
+            -24.0
+        } else {
+            -2.0
+        };
         self.camera_mut()
-            .zoom_at_with_limits(Vec2::from_array(point), stops, [-2.0, 3.0]);
+            .zoom_at_with_limits(Vec2::from_array(point), stops, [min, 3.0]);
     }
     pub fn reset_camera(&mut self) {
+        if self.mode == LayoutMode::Canvas
+            && let Some(r) = self.extent
+        {
+            self.frame_canvas(r);
+            return;
+        }
         self.cameras.remove(&self.mode);
         self.motion = None;
     }
@@ -212,7 +229,13 @@ impl PhotoLayouts {
         let mut items: Vec<_> = self
             .items
             .iter()
-            .filter(|item| item.index / LAYOUT_PAGE_SIZE == page)
+            .filter(|item| {
+                if self.mode == LayoutMode::Canvas && self.extent.is_some() {
+                    self.window.contains_key(&item.index)
+                } else {
+                    item.index / LAYOUT_PAGE_SIZE == page
+                }
+            })
             .collect();
         if self.mode == LayoutMode::Focus {
             items.retain(|p| p.index == self.active);
@@ -268,6 +291,18 @@ impl PhotoLayouts {
                 LayoutMode::Focus => self
                     .focus
                     .unwrap_or_else(|| WorldRect::from_center_size([w * 0.5, h * 0.5], [iw, ih])),
+                LayoutMode::Canvas if self.extent.is_some() => {
+                    let r = self.window[&item.index];
+                    let world = if self.overview {
+                        r
+                    } else if let Some(p) = self.canvas.placement(item.index) {
+                        WorldRect::from_center_size(p.center, [p.width, p.width / aspect])
+                    } else {
+                        let width = r.width().min(r.height() * aspect);
+                        WorldRect::from_center_size(r.center(), [width, width / aspect])
+                    };
+                    world.translated(w * 0.5, h * 0.5)
+                }
                 LayoutMode::Canvas => {
                     col = (0..columns)
                         .min_by(|&a, &b| heights[a].total_cmp(&heights[b]))

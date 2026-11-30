@@ -116,6 +116,39 @@ impl PartialEq for PreparedImage {
 }
 
 impl PreparedImage {
+    /// Most populated RGB bin of a small linear HDR preview. Keep its actual premultiplied samples.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "bounded, quantized linear channels"
+    )]
+    pub fn dominant_swatch(mut self) -> Self {
+        let mut bins = [(0_u32, [0.0_f32; 4]); 512];
+        for p in bytemuck::cast_slice::<u8, f16>(self.bytes()).chunks_exact(4) {
+            let mut key = 0;
+            for c in &p[..3] {
+                let v = c.to_f32().max(0.0);
+                key = key * 8 + (8.0 * v / (1.0 + v)).clamp(0.0, 7.0) as usize;
+            }
+            let bin = &mut bins[key];
+            bin.0 += 1;
+            for (sum, c) in bin.1.iter_mut().zip(p) {
+                *sum += c.to_f32();
+            }
+        }
+        let (n, sums) = bins.into_iter().max_by_key(|b| b.0).unwrap_or_default();
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "swatches are computed from small thumbnails"
+        )]
+        let color = sums.map(|v| f16::from_f32(v / n.max(1) as f32));
+        self.width = 1;
+        self.height = 1;
+        self.pixels = Pixels::Made(color.to_vec());
+        self
+    }
+
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
