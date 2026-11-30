@@ -13,7 +13,9 @@ mod grid_view;
 mod motion;
 mod photo_effects;
 mod photo_inspection;
+mod photo_layouts;
 mod photo_view;
+pub use photo_layouts::{LAYOUT_PAGE_SIZE, LayoutPhoto, PhotoLayouts};
 mod scene;
 
 pub use animation::{AnimationTimeline, PlaybackSpeed};

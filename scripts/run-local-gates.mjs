@@ -288,6 +288,8 @@ const v2Packages = Object.freeze([
   '-p',
   'infinite-viewer-gpui',
   '-p',
+  'infinite-viewer-viewport-engine',
+  '-p',
   'infinite-viewer-ui-kit',
   '-p',
   'infinite-viewer-viewport-surface',

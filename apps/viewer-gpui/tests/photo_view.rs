@@ -147,3 +147,42 @@ fn the_pointer_drives_the_view(cx: &mut TestAppContext) {
     let _ = cx.update_window(window, |_, window, cx| window.double_click("viewport", cx));
     assert_eq!(zoom(cx, window), Some(fitted));
 }
+
+#[gpui::test]
+fn gallery_buttons_page_pin_and_return_to_the_selected_photo(cx: &mut TestAppContext) {
+    use viewport_engine::LayoutMode;
+    let directory = temporary();
+    let path = support::avif_fixture(directory.path());
+    for i in 1..=24 {
+        std::fs::copy(&path, directory.path().join(format!("photo-{i}.avif")))
+            .unwrap_or_else(|e| panic!("fixture copy: {e}"));
+    }
+    let (window, shell) = support::open_shell_with(
+        cx,
+        ShellOptions {
+            images: Some(support::service(&[])),
+            ..ShellOptions::default()
+        },
+    );
+    shell.update(cx, |shell, cx| shell.open_path(path, cx));
+    support::draw(cx, window);
+    for (id, mode) in [
+        ("layout-grid", LayoutMode::Grid),
+        ("layout-next", LayoutMode::Grid),
+        ("layout-canvas", LayoutMode::Canvas),
+        ("layout-compare", LayoutMode::Compare),
+        ("layout-reference", LayoutMode::Compare),
+        ("layout-focus", LayoutMode::Focus),
+    ] {
+        assert!(
+            cx.update_window(window, |_, window, cx| window.click(id, cx))
+                .is_ok()
+        );
+        support::draw(cx, window);
+        assert_eq!(shell.read_with(cx, |s, _| s.host.layout_mode()), mode);
+    }
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.position_label()).as_deref(),
+        Some("25 / 25")
+    );
+}

@@ -59,6 +59,7 @@ IMAGE = {
     "shown": True,
     "calibration_drawn": False,
     "zoom_percent": 100.0,
+    "layouts": [["grid", 2], ["canvas", 2], ["compare", 2], ["focus", 1]],
     "command_to_present_ms": {"samples": 120, "p50": 1.2, "p95": 2.5, "p99": 4.0, "max": 6.1, "unit": "ms"},
 }
 
@@ -73,12 +74,14 @@ png = gates.gradient_png(5, 3)
 assert png.startswith(b"\x89PNG\r\n\x1a\n") and png[12:16] == b"IHDR" and png.endswith(b"IEND\xaeB`\x82")
 assert png[16:24] == (5).to_bytes(4, "big") + (3).to_bytes(4, "big"), "the header carries the size"
 assert gates.evaluate_image({"image": IMAGE})[1]["command_to_present_ms"]["p95"] == 2.5
+assert image_failures(layouts=[["grid", 1]]) == ["native gallery modes"]
 assert image_failures(shown=False) == ["image shown in the layer"]
 assert image_failures(calibration_drawn=True) == ["image shown in the layer"], "the pattern must not hide the image"
 assert image_failures(requested=False) == ["image shown in the layer"]
 assert image_failures(command_to_present_ms={"samples": 99}) == ["view commands presented"]
 assert [item["check"] for item in gates.evaluate_image(GOOD)[0] if not item["ok"]] == [
     "image shown in the layer",
+    "native gallery modes",
     "view commands presented",
 ], "a report without an image fails closed"
 _, published = gates.evaluate_autotest(GOOD)

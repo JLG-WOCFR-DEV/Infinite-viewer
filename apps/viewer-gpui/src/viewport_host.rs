@@ -9,8 +9,11 @@
 //! ([`ViewportHost::apply_view`]) and shows the zoom it reports. A command that changes the view presents a frame
 //! at once, without waiting for GPUI's next paint.
 
+mod gallery;
+use gallery::Gallery;
 use std::sync::Arc;
 use std::time::Instant;
+use viewport_engine::{LayoutMode, WorldRect};
 
 use decoded_image::DecodedImage;
 use serde::Serialize;
@@ -159,6 +162,7 @@ pub struct ViewportHost {
     /// sRGB-encoded colour around the image.
     background: [f32; 3],
     /// The camera on the open photo.
+    gallery: Gallery,
     view: PhotoView,
     effects: PhotoEffects,
     surface_style: PhotoSurface,
@@ -191,6 +195,7 @@ impl ViewportHost {
             shown: None,
             preparing: None,
             background: [0.0; 3],
+            gallery: Gallery::default(),
             view: PhotoView::new(),
             effects: PhotoEffects::default(),
             surface_style: PhotoSurface::default(),
@@ -302,6 +307,7 @@ impl ViewportHost {
             let size = [current.image.width(), current.image.height()];
             self.view.set_photo(Some(size), same_request);
             self.viewed = Some((current.request, Arc::clone(&current.image)));
+            self.refresh_gallery();
         }
     }
 
@@ -314,6 +320,13 @@ impl ViewportHost {
     /// [`Self::apply_view`], travelling to the new view on the camera spring when `motion` asks for it (M1). A
     /// flight presents nothing yet: [`Self::advance_view`] moves it, frame by frame.
     pub fn apply_view_with(&mut self, command: PhotoViewCommand, motion: PhotoMotion) -> bool {
+        if self.layout_mode() != LayoutMode::Focus {
+            let changed = self.gallery.layouts.command(command);
+            if changed {
+                self.present_async();
+            }
+            return changed;
+        }
         let started = Instant::now();
         let framed = self.framed_photo();
         let before = self.view.photo_rect_px();
@@ -351,6 +364,7 @@ impl ViewportHost {
 
     /// The camera and photo effects share one present per tick.
     pub fn advance_view(&mut self, dt_seconds: f32) {
+        let layout = self.gallery.layouts.tick(dt_seconds);
         let was_flying = self.view.is_flying();
         let camera = self.view.tick(dt_seconds);
         let hovered = self.hovered();
@@ -358,17 +372,22 @@ impl ViewportHost {
         if effects {
             self.effects.tick(dt_seconds, hovered);
         }
-        if camera || (was_flying && !self.view.is_flying()) || effects {
+        if layout || camera || (was_flying && !self.view.is_flying()) || effects {
             self.present_async();
         }
     }
 
     pub fn view_in_motion(&self) -> bool {
-        self.view.is_flying()
+        self.gallery.layouts.moving()
+            || self.view.is_flying()
             || (self.shows_image() && !self.shows_calibration() && self.effects.moving(self.hovered()))
     }
 
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
+        if reduced_motion && self.gallery.layouts.moving() {
+            self.gallery.layouts.settle();
+            self.force = true;
+        }
         let changed = self.surface_style.lift == reduced_motion;
         self.surface_style.lift = !reduced_motion;
         if self.view.set_reduced_motion(reduced_motion) || (changed && self.shows_image()) {
@@ -378,12 +397,15 @@ impl ViewportHost {
 
     /// Whether a drag of the photo is in progress.
     pub const fn is_dragging_view(&self) -> bool {
-        self.view.is_dragging()
+        self.view.is_dragging() || self.gallery.layouts.dragging()
     }
 
     /// The zoom for the status bar: `ajusté · 20 %`, `zoom 141 %`. `None` when no photo is open.
     #[must_use]
     pub fn zoom_label(&self) -> Option<String> {
+        if self.layout_mode() != LayoutMode::Focus {
+            return Some(format!("zoom {:.0} %", self.gallery.layouts.zoom_percent()));
+        }
         let percent = self.view.zoom_percent()?;
         let percent = if percent < 10.0 {
             format!("{percent:.1}").replace('.', ",")
@@ -424,7 +446,33 @@ impl ViewportHost {
         self.placement
     }
 
+    fn layout_geometry(&mut self) {
+        let camera = self.view.camera();
+        let scale = f64::from(camera.dpi_scale);
+        let rect = self
+            .view
+            .photo_rect_px()
+            .filter(|_| {
+                self.viewed
+                    .as_ref()
+                    .is_some_and(|(t, _)| Some(*t) == self.gallery.ticket)
+            })
+            .map(|r| {
+                let [x, y, w, h] = r.map(|v| f64::from(v) / scale);
+                WorldRect::from_xywh(x, y, w, h)
+            });
+        self.gallery.layouts.geometry(camera.viewport_px.to_array(), rect);
+    }
+
     fn update_image_pass(&mut self) {
+        self.layout_geometry();
+        let correct = self
+            .shown_request()
+            .is_some_and(|ticket| Some(ticket) == self.gallery.ticket);
+        if correct && !self.gallery.layouts.needs_scene() {
+            self.gallery.focus_pending = false;
+        }
+        let scale = self.view.camera().dpi_scale;
         let placement = self.place();
         let mut style = self.surface_style;
         style.scale = if self.framed_photo() {
@@ -434,6 +482,16 @@ impl ViewportHost {
         };
         style.hover = self.effects.hover;
         if let Some(layer) = &mut self.layer {
+            let full = if correct {
+                layer.images.current_texture()
+            } else {
+                None
+            };
+            let tiles = self.gallery.tiles(full.as_ref(), scale);
+            if tiles.is_some() {
+                style.scale = scale;
+            }
+            layer.images.set_scene(tiles);
             layer.images.set_placement(placement);
             layer.images.set_surface(style, self.effects.opacity);
         }
@@ -528,7 +586,8 @@ impl ViewportHost {
 
     /// Whether the layer draws the calibration pattern.
     pub const fn shows_calibration(&self) -> bool {
-        self.calibration_forced || matches!(self.content, Content::Calibration)
+        self.calibration_forced
+            || matches!(self.content, Content::Calibration) && !self.gallery.layouts.needs_scene()
     }
 
     /// Whether the host drives a native layer (false in headless tests).
@@ -579,6 +638,7 @@ impl ViewportHost {
             [f32::from(bounds.size.width), f32::from(bounds.size.height)],
             window.scale_factor(),
         );
+        self.layout_geometry();
         if !self.native {
             return view_changed;
         }

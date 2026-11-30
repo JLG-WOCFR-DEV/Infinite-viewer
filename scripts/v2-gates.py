@@ -27,6 +27,7 @@ without the corpus is a run that did not check the photos, and must read as one.
 
 from __future__ import annotations
 
+import base64
 import difflib
 import json
 import os
@@ -419,6 +420,8 @@ def evaluate_image(report: dict) -> tuple[list[dict], dict]:
             {key: image.get(key) for key in ("requested", "shown", "calibration_drawn")},
             "requested, shown, and the calibration pattern not drawn over it",
         ),
+        check("native gallery modes", image.get("layouts") == [["grid", 2], ["canvas", 2], ["compare", 2], ["focus", 1]],
+              image.get("layouts"), "two photos on the native layer in Grid, Canvas and Compare, one in Focus"),
         check(
             "view commands presented",
             (latency.get("samples") or 0) >= VIEW_COMMANDS_MIN,
@@ -591,6 +594,8 @@ def run_autotest(with_image: bool = False) -> int:
         if with_image:
             image = Path(data) / "autotest-gradient.png"
             image.write_bytes(gradient_png(*AUTOTEST_IMAGE_SIZE))
+            fixture = ROOT / "tests/fixtures/ffmpeg-av1-hlg-10bit-420-256x48.avif.b64"
+            (Path(data) / "reference-hlg.avif").write_bytes(base64.b64decode(fixture.read_bytes()))
             extra["VIEWPORT_SURFACE_AUTOTEST_IMAGE"] = str(image)
         environment = isolated_environment(Path(data), extra)
         started = time.perf_counter()

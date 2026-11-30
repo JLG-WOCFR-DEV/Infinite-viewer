@@ -10,6 +10,10 @@ use viewport_surface::{FrameTarget, ReadbackError, Snapshot, copy_to_buffer, rea
 
 use crate::{PreparedImage, output_mode};
 
+mod scene;
+pub use scene::SceneTile;
+use scene::{SceneTarget, Stage};
+
 const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Bytes of an `Rgba16Float` pixel.
 const PIXEL_BYTES: u32 = 8;
@@ -84,7 +88,9 @@ pub fn fit_rect(image: (u32, u32), target: (u32, u32)) -> [u32; 4] {
 }
 
 /// The texture on the GPU and what the pass needs to know of it.
+#[derive(Clone)]
 struct Loaded {
+    view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     size: (u32, u32),
     source_peak: f32,
@@ -136,6 +142,7 @@ impl ImageUploader {
 }
 
 /// An image on the GPU, for the [`ImagePass`] whose uploader made it.
+#[derive(Clone)]
 pub struct UploadedImage {
     loaded: Loaded,
     /// The pass it was uploaded for: its bind group is of no use to another.
@@ -159,7 +166,9 @@ pub struct ImagePass {
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     bindings: Arc<Bindings>,
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    pipelines: HashMap<(wgpu::TextureFormat, Stage), wgpu::RenderPipeline>,
+    tiles: Option<Vec<SceneTile>>,
+    scene: Option<SceneTarget>,
     /// What is drawn when no image is set: a transparent pixel, so the pass shows its background.
     empty: Loaded,
     image: Option<Loaded>,
@@ -232,6 +241,8 @@ impl ImagePass {
             layout,
             bindings,
             pipelines: HashMap::new(),
+            tiles: None,
+            scene: None,
             empty,
             image: None,
             background: [0.0; 3],
@@ -296,8 +307,13 @@ impl ImagePass {
         self.background = srgb;
     }
 
-    fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
-        self.pipelines.entry(format).or_insert_with(|| {
+    fn pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        stage: Stage,
+    ) -> &wgpu::RenderPipeline {
+        self.pipelines.entry((format, stage)).or_insert_with(|| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("image pass"),
                 layout: Some(&self.layout),
@@ -309,9 +325,18 @@ impl ImagePass {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &self.shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(match stage {
+                        Stage::Photo => "fs_main",
+                        Stage::Layer => "fs_layer",
+                        Stage::Output => "fs_output",
+                    }),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: (stage == Stage::Layer)
+                            .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -319,6 +344,82 @@ impl ImagePass {
                 multiview_mask: None,
                 cache: None,
             })
+        })
+    }
+
+    fn uniforms(
+        &self,
+        target: FrameTarget,
+        rect: [f32; 4],
+        source_peak: f32,
+        style: PhotoSurface,
+        opacity: f32,
+    ) -> Uniforms {
+        let primaries = output_primaries(target.color_space);
+        let to_output = conversion(Primaries::Srgb, primaries);
+        #[allow(clippy::cast_possible_truncation, reason = "theme colours are of order 1")]
+        let theme_colour = |rgb: [f32; 3]| {
+            let linear = rgb.map(|c| srgb_eotf(f64::from(c)));
+            atlas_color_core::matrix::mul_vec(&to_output, linear).map(|c| c as f32)
+        };
+        let background = theme_colour(self.background);
+
+        let ring = theme_colour(style.focus_srgb);
+        Uniforms {
+            to_output: columns(&conversion(Primaries::Rec2020, primaries)),
+            rect,
+            background: [background[0], background[1], background[2], 1.0],
+            headroom: if target.headroom.is_finite() {
+                target.headroom.max(1.0)
+            } else {
+                1.0
+            },
+            source_peak,
+            mode: output_mode(target.color_space),
+            opacity,
+            surface: [
+                style.scale,
+                style.shadow_opacity,
+                style.hover,
+                if style.lift { 2.0 } else { 0.0 },
+            ],
+            ring: [
+                ring[0],
+                ring[1],
+                ring[2],
+                if style.focused { 1.5 * style.scale } else { 0.0 },
+            ],
+        }
+    }
+
+    /// Switch to ordered, potentially overlapping photo rectangles. None restores the single-photo pass.
+    pub fn set_scene(&mut self, tiles: Option<Vec<SceneTile>>) {
+        self.tiles = tiles;
+        if self.tiles.is_none() {
+            self.scene = None;
+        }
+    }
+
+    /// Number of photographic layers submitted by the current layout.
+    #[must_use]
+    pub fn photo_count(&self) -> usize {
+        self.tiles.as_ref().map_or_else(
+            || usize::from(self.image.is_some()),
+            |tiles| {
+                tiles
+                    .iter()
+                    .filter(|t| t.texture.is_some() && t.opacity > 0.0)
+                    .count()
+            },
+        )
+    }
+
+    /// The full-resolution texture currently shown by Focus can also appear in the moving layout.
+    #[must_use]
+    pub fn current_texture(&self) -> Option<UploadedImage> {
+        Some(UploadedImage {
+            loaded: self.image.clone()?,
+            bindings: Arc::clone(&self.bindings),
         })
     }
 
@@ -332,8 +433,12 @@ impl ImagePass {
         view: &wgpu::TextureView,
         target: FrameTarget,
     ) {
+        if self.tiles.is_some() {
+            self.draw_scene(device, queue, encoder, view, target);
+            return;
+        }
         let loaded = self.image.as_ref().unwrap_or(&self.empty);
-        let primaries = output_primaries(target.color_space);
+
         #[allow(
             clippy::cast_precision_loss,
             reason = "texture and swap-chain edges are at most 16384, exact in f32"
@@ -344,43 +449,10 @@ impl ImagePass {
             .placement
             .filter(|rect| self.image.is_some() && rect.iter().all(|edge| edge.is_finite()))
             .unwrap_or(fitted);
-        let to_output = conversion(Primaries::Srgb, primaries);
-        #[allow(clippy::cast_possible_truncation, reason = "theme colours are of order 1")]
-        let theme_colour = |rgb: [f32; 3]| {
-            let linear = rgb.map(|c| srgb_eotf(f64::from(c)));
-            atlas_color_core::matrix::mul_vec(&to_output, linear).map(|c| c as f32)
-        };
-        let background = theme_colour(self.background);
-        let style = self.surface;
-        let ring = theme_colour(style.focus_srgb);
-        let uniforms = Uniforms {
-            to_output: columns(&conversion(Primaries::Rec2020, primaries)),
-            rect,
-            background: [background[0], background[1], background[2], 1.0],
-            headroom: if target.headroom.is_finite() {
-                target.headroom.max(1.0)
-            } else {
-                1.0
-            },
-            source_peak: loaded.source_peak,
-            mode: output_mode(target.color_space),
-            opacity: self.opacity,
-            surface: [
-                style.scale,
-                style.shadow_opacity,
-                style.hover,
-                if style.lift { 2.0 } else { 0.0 },
-            ],
-            ring: [
-                ring[0],
-                ring[1],
-                ring[2],
-                if style.focused { 1.5 * style.scale } else { 0.0 },
-            ],
-        };
+        let uniforms = self.uniforms(target, rect, loaded.source_peak, self.surface, self.opacity);
         queue.write_buffer(&self.bindings.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let bind_group = loaded.bind_group.clone();
-        let pipeline = self.pipeline(device, target.format);
+        let pipeline = self.pipeline(device, target.format, Stage::Photo);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("image pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -508,6 +580,32 @@ fn upload_in_bands(
 
 impl Bindings {
     /// Uploads premultiplied `Rgba16Float` `bytes` of `size` pixels, with their mipmaps.
+    fn group(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        uniforms: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image pass"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
     fn load(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
@@ -539,25 +637,9 @@ impl Bindings {
         // The mipmap passes are submitted: once the GPU is done, what they used can go.
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("image pass"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        let bind_group = self.group(device, &view, &self.uniforms);
         Loaded {
+            view,
             bind_group,
             size: (width, height),
             source_peak,

@@ -297,9 +297,27 @@ impl ViewerSession {
             NavigateCommand::First => 0,
             NavigateCommand::Last => last,
         };
-        if let Some(item) = self.items.get(next_index) {
-            self.requested = Some(item.item_id);
+        self.select_index(expected, next_index)
+    }
+
+    /// Selects a photo in the currently listed order.
+    ///
+    /// # Errors
+    /// Returns a session error for a closed, stale or unavailable listing or index.
+    pub fn select_index(
+        &mut self,
+        expected: ContentRevision,
+        index: usize,
+    ) -> Result<RequestGeneration, SessionError> {
+        self.ensure_open()?;
+        if expected != self.content_revision {
+            return Err(SessionError::RevisionMismatch);
         }
+        if !self.order_ready {
+            return Err(SessionError::OpenedItemMissing);
+        }
+        let item = self.items.get(index).ok_or(SessionError::OpenedItemMissing)?;
+        self.requested = Some(item.item_id);
         self.request_generation = self.request_generation.next();
         self.sequence = self.sequence.saturating_add(1);
         Ok(self.request_generation)

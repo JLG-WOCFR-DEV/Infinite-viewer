@@ -441,6 +441,27 @@ impl ImageService {
         Ok(info)
     }
 
+    /// Reads gallery pixels without publishing a new foreground request. Runs on the thumbnail worker.
+    pub(crate) fn gallery_image(
+        &self,
+        path: &Path,
+        cancel: &Cancellation,
+    ) -> Result<Arc<DecodedImage>, ViewerError> {
+        if let Some(current) = lock(&self.inner.current)
+            .as_ref()
+            .filter(|photo| photo.path == path && self.is_latest(photo.ticket))
+        {
+            return Ok(Arc::clone(&current.image));
+        }
+        if let Some((cache, max_edge)) = self.previews()
+            && let Some((key, _)) = identify(path, max_edge)
+            && let Ok(Some(image)) = cache.get(&key)
+        {
+            return Ok(Arc::new(image));
+        }
+        self.decode_in_worker(path, cancel).map(Arc::new)
+    }
+
     /// Asks the worker for `path`, starting it if needed. **Blocks**, until `cancellation` gives the decode up:
     /// the answer is then [`ViewerError::Superseded`].
     fn decode_in_worker(

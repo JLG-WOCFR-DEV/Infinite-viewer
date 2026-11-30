@@ -583,3 +583,54 @@ fn fitted_surface_composites_in_hdr_and_inspection_keeps_exact_pixels() -> TestR
     assert!(close(rgb_at(&empty, 64, 64)[0], bg, 0.0, 0.001));
     Ok(())
 }
+
+#[test]
+fn scene_blends_hdr_before_encoding_the_drawable() -> TestResult {
+    use viewport_renderer::SceneTile;
+    let Some((device, queue)) = device() else {
+        return Ok(());
+    };
+    let mut pass = ImagePass::new(&device, &queue);
+    let upload = pass.uploader(&device, &queue);
+    let tex = |v: f32| -> Result<_, Box<dyn Error>> {
+        let source = image(1, 1, &[[v, v, v, 1.0]], v)?;
+        Ok(upload.upload(&prepare(&Arc::new(source), 8.0, NO_LIMIT)?))
+    };
+    let bright = tex(4.0)?;
+    pass.set_scene(Some(vec![
+        SceneTile {
+            texture: Some(tex(1.0)?),
+            rect: [0.0, 0.0, 48.0, 16.0],
+            opacity: 1.0,
+            active: false,
+        },
+        SceneTile {
+            texture: Some(bright.clone()),
+            rect: [16.0, 0.0, 16.0, 16.0],
+            opacity: 0.5,
+            active: false,
+        },
+        SceneTile {
+            texture: Some(bright),
+            rect: [32.0, 0.0, 16.0, 16.0],
+            opacity: 1.0,
+            active: false,
+        },
+    ]));
+    for space in [LINEAR, wgpu::SurfaceColorSpace::Bt2100Pq] {
+        let rendered = pass.render_offscreen(&device, &queue, (48, 16), space, 8.0)?;
+        for (x, value) in [(8, 1.0), (24, 2.5), (40, 4.0)] {
+            let expected = if space == LINEAR {
+                value
+            } else {
+                pq_inverse_eotf(value * REFERENCE_WHITE_NITS)
+            };
+            let actual = rgb_at(&rendered, x, 8)[0];
+            assert!(
+                close(actual, expected, 0.002, 0.002),
+                "{space:?} at {x}: {actual} expected {expected}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -152,6 +152,31 @@ impl PhotoSession {
         self.requested_path().filter(|path| Some(path) != before.as_ref())
     }
 
+    #[must_use]
+    pub fn path_at(&self, index: usize) -> Option<PathBuf> {
+        match &self.photos {
+            Photos::Folder(session) => session.items().get(index)?.path_key.to_path_buf().ok(),
+            Photos::List { paths, .. } => paths.get(index).cloned(),
+        }
+    }
+
+    pub fn select_index(&mut self, target: usize) -> Option<PathBuf> {
+        let path = self.path_at(target)?;
+        if self.requested_path().as_ref() == Some(&path) {
+            return None;
+        }
+        match &mut self.photos {
+            Photos::Folder(session) => {
+                session.select_index(session.content_revision(), target).ok()?;
+            }
+            Photos::List { index, direction, .. } => {
+                *direction = if target > *index { 1 } else { -1 };
+                *index = target;
+            }
+        }
+        Some(path)
+    }
+
     /// The photo the session wants shown.
     #[must_use]
     pub fn requested_path(&self) -> Option<PathBuf> {

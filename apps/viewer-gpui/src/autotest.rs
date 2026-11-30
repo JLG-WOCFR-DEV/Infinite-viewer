@@ -18,7 +18,7 @@ use serde_json::json;
 #[cfg(target_os = "macos")]
 use ui_kit::{App, Entity};
 use ui_kit::{Context, Window, WindowVisibility};
-use viewport_engine::PhotoViewCommand;
+use viewport_engine::{LayoutMode, PhotoViewCommand};
 use viewport_surface::{Driver, FrameRecord, PhaseSummary, summarise};
 
 use crate::shell::Shell;
@@ -197,6 +197,7 @@ fn image_report(shell: &Shell) -> serde_json::Value {
     json!({
         "requested": std::env::var_os(IMAGE_ENV).is_some(),
         "shown": shell.host.shows_image(),
+        "layouts":shell.layout_checks,
         "calibration_drawn": shell.host.shows_calibration(),
         "zoom_percent": shell.host.zoom_percent(),
         "command_to_present_ms": viewport_surface::distribution(shell.host.command_timings().to_vec(), "ms"),
@@ -273,7 +274,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         if let Some(path) = std::env::var_os(IMAGE_ENV).map(PathBuf::from) {
             let _ = this.update(cx, |shell, cx| {
                 enter(shell, &driver, "image");
-                shell.open_image(path, cx);
+                shell.open_path(path, cx);
             });
             let mut shown = false;
             for _ in 0..100 {
@@ -442,6 +443,29 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
             }
             let _ = this.update(cx, |shell, cx| shell.view_command(PhotoViewCommand::Fit, cx));
             sleep(200).await;
+            for (mode, phase, expected) in [
+                (LayoutMode::Grid, "grid", 2),
+                (LayoutMode::Canvas, "canvas", 2),
+                (LayoutMode::Compare, "compare", 2),
+                (LayoutMode::Focus, "focus", 1),
+            ] {
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    enter(shell, &driver, phase);
+                    shell.switch_layout(mode, window, cx);
+                });
+                let mut count = 0;
+                for _ in 0..80 {
+                    sleep(100).await;
+                    let settled = this.update(cx, |shell, _| {
+                        shell.host.rendered_photo_count() == expected && !shell.host.view_in_motion()
+                    });
+                    if matches!(settled, Ok(true)) {
+                        count = expected;
+                        break;
+                    }
+                }
+                let _ = this.update(cx, |shell, _| shell.layout_checks.push((phase, count)));
+            }
         }
 
         let _ = this.update(cx, |shell, cx| {

@@ -171,3 +171,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     colour += (u.ring.rgb - u.background.rgb) * ring;
     return vec4<f32>(encode(colour), 1.0);
 }
+
+// Premultiplied display-linear colour. Source peaks keep their own BT.2390 curve.
+@fragment
+fn fs_layer(in: VsOut) -> @location(0) vec4<f32> {
+    let uv = (in.pos.xy - u.rect.xy) / max(u.rect.zw, vec2<f32>(0.0001));
+    let texel = textureSample(image, image_sampler, uv);
+    let half_size = u.rect.zw * 0.5;
+    let point = in.pos.xy - u.rect.xy - half_size;
+    let side = min(u.rect.z, u.rect.w);
+    let radius = min(6.0 * u.surface.x, side * 0.06);
+    let distance = rounded_distance(point, half_size, radius);
+    let coverage = clamp(0.5-distance,0.0,1.0);
+    let ring = coverage-clamp(0.5-distance-u.ring.w,0.0,1.0);
+    if u.source_peak < 0.0 {
+        let neutral = mix(u.background.rgb, vec3<f32>(0.18), 0.4);
+        return vec4<f32>(neutral * (coverage - ring) + u.ring.rgb * ring, coverage) * u.opacity;
+    }
+    let a = clamp(texel.a,0.0,1.0);
+    let alpha = a*(coverage-ring);
+    var colour = u.ring.rgb * ring;
+    if alpha > 0.0 { colour += alpha * (u.to_output * to_display(texel.rgb/a)); }
+    let blur = min(14.0*u.surface.x,side*0.07);
+    var shadow = 0.0;
+    if blur > 0.0 {
+        let d = rounded_distance(point-vec2<f32>(0.0,0.45*blur),half_size,radius);
+        shadow = (1.0-coverage)*u.surface.y*(1.0-smoothstep(-0.5*blur,blur,d));
+    }
+    return vec4<f32>(colour,alpha+ring+shadow)*u.opacity;
+}
+
+@fragment
+fn fs_output(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(encode(textureLoad(image,vec2<i32>(in.pos.xy),0).rgb),1.0);
+}

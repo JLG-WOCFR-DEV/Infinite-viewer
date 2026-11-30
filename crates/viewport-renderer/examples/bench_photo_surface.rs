@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use decoded_image::{AssumedColor, ColorSignal, DecodedImage, SourceEncoding, f16};
-use viewport_renderer::{ImagePass, Limits, PhotoSurface, prepare};
+use viewport_renderer::{ImagePass, Limits, PhotoSurface, SceneTile, prepare};
 use viewport_surface::{FrameTarget, wgpu};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -65,7 +65,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         focus_srgb: [0.9, 0.85, 0.45],
     };
     println!("adapter\t{}", adapter.get_info().name);
-    for (case, style, opacity) in [("exact", PhotoSurface::default(), 1.0), ("framed", surface, 0.75)] {
+    for (case, style, opacity) in [
+        ("exact", PhotoSurface::default(), 1.0),
+        ("framed", surface, 0.75),
+        ("gallery24", surface, 1.0),
+    ] {
+        if case == "gallery24" {
+            let texture = pass.current_texture().ok_or("missing benchmark texture")?;
+            let tiles = (0..24_u16)
+                .map(|index| SceneTile {
+                    texture: Some(texture.clone()),
+                    rect: [
+                        f32::from(index % 6) * 314.0,
+                        f32::from(index / 6) * 264.0,
+                        324.0,
+                        274.0,
+                    ],
+                    opacity: 0.8,
+                    active: index == 12,
+                })
+                .collect();
+            pass.set_scene(Some(tiles));
+        }
         pass.set_surface(style, opacity);
         for index in 0..140 {
             let start = Instant::now();

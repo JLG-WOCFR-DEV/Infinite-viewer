@@ -545,6 +545,20 @@ Les tailles sont des estimations en jours d'agent.
 - Le test GPU `fitted_surface_composites_in_hdr_and_inspection_keeps_exact_pixels` relit les pixels du rendu.
   L’exemple `bench_photo_surface` mesure la durée d’une image jusqu’à la fin du travail GPU sur une cible HDR 1080p.
 
+#### A9. Grille, Canvas, Focus et Compare (M3)
+
+- La barre de vues s’ouvre avec la session photo. La Grille et le Canvas présentent jusqu’à 24 photos par page.
+  Le Canvas répartit les images en colonnes selon leurs proportions et conserve son déplacement et son zoom.
+  L’édition des positions appartient au M4.
+- Un clic sélectionne la photo et un double-clic la suit jusqu’en Focus. Compare affiche la photo active et
+  sa voisine. « Fixer la référence » garde la seconde photo pendant la navigation. Maj-clic permet aussi de
+  choisir cette référence dans la Grille, y compris avant de changer de page.
+- Les vues partagent les rectangles affichés au moment du changement. La photo active part en premier, puis
+  ses voisines démarrent par anneaux de 50 ms, jusqu’à huit anneaux. Le clavier et le mouvement réduit
+  appliquent directement la destination.
+- Les vignettes HDR sont préparées hors du fil d’interface, à 768 px de côté maximum. Le moteur compose
+  les photos en f16 linéaire puis encode la scène pour l’écran. Focus reprend la texture de la photo ouverte.
+
 ### Piste B : mémoire et vitesse de décodage
 
 #### B1. Budget mémoire du worker — 2 j

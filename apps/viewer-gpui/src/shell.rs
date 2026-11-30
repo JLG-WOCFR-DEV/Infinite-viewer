@@ -41,7 +41,7 @@ use crate::keymap::{ActualSize, FitPhoto, NextPhoto, OpenImage, PreviousPhoto, T
 use crate::photo_session::PhotoSession;
 use crate::viewport_host::{Fallback, ViewportHost};
 use viewer_session::NavigateCommand;
-use viewport_engine::{PHOTO_ZOOM_STEP_LOG2, PhotoMotion, PhotoViewCommand};
+use viewport_engine::{LAYOUT_PAGE_SIZE, LayoutMode, PHOTO_ZOOM_STEP_LOG2, PhotoMotion, PhotoViewCommand};
 
 pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// Interval of the engine-owned present loop while the pattern animates.
@@ -238,6 +238,9 @@ pub struct Shell {
     image: ImageState,
     /// The opened photo and its folder's photos (lot A5).
     photos: Option<PhotoSession>,
+    reference: Option<usize>,
+    #[cfg(feature = "autotest")]
+    pub(crate) layout_checks: Vec<(&'static str, usize)>,
     /// Counts the openings, so that a folder listed late never replaces a later opening.
     openings: u64,
     /// The request being opened and when it was asked, until its first pixels are on the GPU.
@@ -373,6 +376,9 @@ impl Shell {
             images,
             image: ImageState::Idle,
             photos: None,
+            reference: None,
+            #[cfg(feature = "autotest")]
+            layout_checks: Vec::new(),
             openings: 0,
             opening: None,
             open_timings: Vec::new(),
@@ -426,6 +432,8 @@ impl Shell {
     /// looked up beside the decode and shown until the full image arrives (lot A2).
     pub fn open_image(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         let ticket = self.images.begin();
+        self.host.gallery_request(ticket);
+        self.configure_gallery();
         self.opening = Some((ticket, Instant::now()));
         let file_name = image_service::file_name(&path);
         self.image = ImageState::Decoding {
@@ -523,6 +531,7 @@ impl Shell {
             ImageState::Decoding { .. } | ImageState::Preview(_) | ImageState::Ready(_) => Fallback::Keep,
             ImageState::Failed { .. } => Fallback::Blank,
         };
+        self.load_thumbnail(cx);
         let Some(job) = self.host.sync_image(fallback) else {
             // Nothing new goes to the GPU, as in a window without a layer: unless a frame is still on its way, the
             // photo ahead has nothing to wait for.
@@ -571,6 +580,7 @@ impl Shell {
     /// Opens a photo and, behind it, its folder (lot A5): the photo is decoded at once, and its folder is listed
     /// off the UI thread so that previous and next know where to go. A folder opens on its first photo.
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        self.reference = None;
         self.openings += 1;
         let opening = self.openings;
         if path.is_dir() {
@@ -603,6 +613,8 @@ impl Shell {
                 if let Some(next) = moved {
                     this.open_image(next, cx);
                 } else {
+                    this.configure_gallery();
+                    this.load_thumbnail(cx);
                     // The photo may have been ready before its folder was known.
                     this.prefetch_neighbour(cx);
                 }
@@ -614,6 +626,7 @@ impl Shell {
 
     fn open_folder(&mut self, folder: PathBuf, opening: u64, cx: &mut Context<'_, Self>) {
         self.photos = None;
+        self.configure_gallery();
         let file_name = image_service::file_name(&folder);
         self.set_image(
             ImageState::Decoding {
@@ -655,7 +668,7 @@ impl Shell {
 
     /// Opens the source on the sidebar's visible row `row` (lot A6): its photos are read from the catalogue, off
     /// the UI thread and without writing, in the order the V1's grid shows them, and the first one is opened.
-    /// Previous and next then walk the source. This is not the Grid: there are no thumbnails.
+    /// Navigation and the gallery use this same ordering.
     pub fn open_source_row(&mut self, row: usize, cx: &mut Context<'_, Self>) {
         let Some(source) = self.sources.read(cx).source().visible_source(row).cloned() else {
             return;
@@ -663,9 +676,11 @@ impl Shell {
         let Some(catalog) = self.paths.as_ref().map(|paths| paths.catalog.clone()) else {
             return;
         };
+        self.reference = None;
         self.openings += 1;
         let opening = self.openings;
         self.photos = None;
+        self.configure_gallery();
         self.set_image(
             ImageState::Decoding {
                 file_name: source.name.clone(),
@@ -706,6 +721,61 @@ impl Shell {
         cx.notify();
     }
 
+    fn configure_gallery(&mut self) {
+        let mut entries = Vec::new();
+        let mut active = 0;
+        let mut reference = None;
+        if let Some(photos) = &self.photos {
+            let pos = photos.position();
+            active = pos.and_then(|p| usize::try_from(p.index - 1).ok()).unwrap_or(0);
+            let total = pos.and_then(|p| usize::try_from(p.total).ok()).unwrap_or(1);
+            let start = active / LAYOUT_PAGE_SIZE * LAYOUT_PAGE_SIZE;
+            let end = (start + LAYOUT_PAGE_SIZE).min(total);
+            reference = self
+                .reference
+                .filter(|r| *r != active)
+                .or_else(|| active.checked_add(1).filter(|i| *i < total))
+                .or_else(|| active.checked_sub(1));
+            entries = (start..end)
+                .chain(reference.filter(|i| !(start..end).contains(i)))
+                .filter_map(|i| Some((i, photos.path_at(i)?)))
+                .collect();
+        }
+        self.host
+            .configure_gallery(self.openings, entries, active, reference);
+    }
+
+    fn load_thumbnail(&mut self, cx: &Context<'_, Self>) {
+        let Some(job) = self.host.next_thumbnail() else {
+            return;
+        };
+        let work = cx.background_executor().spawn(async move { job.run() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.host.accept_thumbnail(result);
+                this.load_thumbnail(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn switch_layout(&mut self, mode: LayoutMode, window: &Window, cx: &mut Context<'_, Self>) {
+        self.configure_gallery();
+        self.host
+            .switch_layout(mode, cx.reduce_motion() || window.last_input_was_keyboard());
+        self.load_thumbnail(cx);
+        self.drive_view_motion(cx);
+        cx.notify();
+    }
+
+    fn select_photo(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if let Some(path) = self.photos.as_mut().and_then(|p| p.select_index(index)) {
+            self.open_image(path, cx);
+        }
+    }
+
     /// Asks for an image or a folder with the system's panel, and opens the answer.
     pub fn prompt_open(cx: &Context<'_, Self>) {
         let chosen = cx.prompt_for_paths(ui_kit::gpui::PathPromptOptions {
@@ -739,7 +809,13 @@ impl Shell {
         match &self.image {
             _ if unavailable => SharedString::from("Viewport : couche HDR indisponible"),
             ImageState::Preview(info) | ImageState::Ready(info) => {
-                SharedString::from(format!("Photo : {}", info.file_name))
+                let label = match self.host.layout_mode() {
+                    LayoutMode::Grid => "Grille",
+                    LayoutMode::Canvas => "Canvas",
+                    LayoutMode::Compare => "Compare",
+                    LayoutMode::Focus => "Photo",
+                };
+                SharedString::from(format!("{label} : {}", info.file_name))
             }
             ImageState::Failed { file_name, .. } => {
                 SharedString::from(format!("Photo illisible : {file_name}"))
@@ -1132,6 +1208,34 @@ impl Shell {
         let Some(position) = self.viewport_point(event.position) else {
             return;
         };
+        if self.host.layout_mode() != LayoutMode::Focus {
+            if let Some(index) = self.host.hit_photo(position) {
+                if event.modifiers.shift {
+                    self.reference = Some(index);
+                    self.configure_gallery();
+                    self.load_thumbnail(cx);
+                    cx.notify();
+                    return;
+                }
+                if self.host.layout_mode() == LayoutMode::Compare
+                    && let Some(old) = self
+                        .photos
+                        .as_ref()
+                        .and_then(PhotoSession::position)
+                        .and_then(|p| usize::try_from(p.index - 1).ok())
+                    && index != old
+                {
+                    self.reference = Some(old);
+                }
+                self.select_photo(index, cx);
+                if event.click_count >= 2 {
+                    self.switch_layout(LayoutMode::Focus, window, cx);
+                    return;
+                }
+            }
+            self.view_command(PhotoViewCommand::DragStart { position }, cx);
+            return;
+        }
         if event.click_count >= 2 {
             let command = PhotoViewCommand::ToggleFit {
                 anchor: Some(position),
@@ -1347,6 +1451,83 @@ impl Shell {
             .test_support()
     }
 
+    fn layout_bar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let mut bar = div()
+            .id("layout-bar")
+            .role(Role::Toolbar)
+            .aria_label("Vues photo")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .bg(theme::palette(cx).panel);
+        for (id, title, mode) in [
+            ("layout-grid", "Grille", LayoutMode::Grid),
+            ("layout-canvas", "Canvas", LayoutMode::Canvas),
+            ("layout-focus", "Focus", LayoutMode::Focus),
+            ("layout-compare", "Compare", LayoutMode::Compare),
+        ] {
+            bar = bar.child(
+                toggle_button(id, title, self.host.layout_mode() == mode)
+                    .compact()
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_layout(mode, window, cx))),
+            );
+        }
+        let pos = self.photos.as_ref().and_then(PhotoSession::position);
+        if let Some((active, total)) =
+            pos.and_then(|p| Some((usize::try_from(p.index - 1).ok()?, usize::try_from(p.total).ok()?)))
+        {
+            if self.host.layout_mode() == LayoutMode::Compare && total > 1 {
+                bar = bar.child(
+                    toggle_button("layout-reference", "Fixer la référence", self.reference.is_some())
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reference = if this.reference.is_some() {
+                                None
+                            } else {
+                                Some(if active + 1 < total {
+                                    active + 1
+                                } else {
+                                    active - 1
+                                })
+                            };
+                            this.configure_gallery();
+                            this.load_thumbnail(cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            if total > LAYOUT_PAGE_SIZE
+                && matches!(self.host.layout_mode(), LayoutMode::Grid | LayoutMode::Canvas)
+            {
+                let page = active / LAYOUT_PAGE_SIZE;
+                if page > 0 {
+                    bar = bar.child(button("layout-prev", "Page précédente").compact().on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_photo((page - 1) * LAYOUT_PAGE_SIZE, cx);
+                        }),
+                    ));
+                }
+                if (page + 1) * LAYOUT_PAGE_SIZE < total {
+                    bar = bar.child(
+                        button("layout-next", "Page suivante")
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_photo((page + 1) * LAYOUT_PAGE_SIZE, cx);
+                            })),
+                    );
+                }
+            }
+        }
+        if self.host.layout_mode() != LayoutMode::Focus && self.host.missing_thumbnails() > 0 {
+            bar = bar.child(text(format!(
+                "Vignettes indisponibles : {}",
+                self.host.missing_thumbnails()
+            )));
+        }
+        bar
+    }
+
     fn sidebar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let palette = theme::palette(cx);
         let empty = match &self.catalog {
@@ -1476,7 +1657,7 @@ impl Shell {
                     ))
             })
             .when_some(failure, |this, message| this.child(failure_notice(message, palette)))
-            .when(self.host.is_native() && !unavailable, |this| {
+            .when(self.host.is_native() && self.host.shows_calibration() && !unavailable, |this| {
                 this.child(div().absolute().top(px(6.0)).left(px(6.0)).child(overlay_label(
                     "label-ramp",
                     "rampe de luminance 0 → max (repère noir = 1,0, rouge = marge)",
@@ -1667,6 +1848,7 @@ impl Render for Shell {
             .text_color(palette.foreground)
             .when_some(self.menu_bar.clone(), ParentElement::child)
             .child(self.toolbar(cx))
+            .when(self.photos.is_some(), |el| el.child(self.layout_bar(cx)))
             .child(
                 div()
                     .id("main")

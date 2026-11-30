@@ -3,7 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::{WorldRect, ease_out_cubic};
+use crate::{DEFAULT_CAMERA_SPRING_FREQUENCY, WorldRect, ease_out_cubic};
+
+const RING_DELAY_SECONDS: f32 = 0.05;
+const LAST_RING: u8 = 7;
+// At 18 rad/s the remaining travel is below 0.001% after 0.8 s.
+const SPRING_SECONDS: f32 = 0.8;
 
 pub const GALLERY_FOCUS_SECONDS: f32 = 0.24;
 pub const GALLERY_REFLOW_SECONDS: f32 = 0.18;
@@ -36,6 +41,8 @@ impl GalleryPose {
 #[derive(Debug, Clone)]
 pub struct GalleryMotion {
     tracks: Vec<(GalleryPose, GalleryPose)>,
+    /// The radial ring of each keyed track for a v2 layout change.
+    rings: Option<Vec<u8>>,
     elapsed: f32,
     duration: Option<f32>,
 }
@@ -46,6 +53,7 @@ impl GalleryMotion {
     pub fn hold(poses: Vec<GalleryPose>) -> Self {
         Self {
             tracks: poses.into_iter().map(|pose| (pose, pose)).collect(),
+            rings: None,
             elapsed: 0.0,
             duration: None,
         }
@@ -78,9 +86,43 @@ impl GalleryMotion {
         tracks.sort_by_key(|(_, target)| target.active);
         Self {
             tracks,
+            rings: None,
             elapsed: 0.0,
             duration: Some(duration.max(0.0)),
         }
+    }
+
+    /// Morphs from displayed window rectangles, with the active item's spring starting immediately.
+    /// `instant` lands every item on its destination, including newly introduced and retiring items.
+    #[must_use]
+    pub fn morph(from: Vec<GalleryPose>, to: Vec<GalleryPose>, active: u128, instant: bool) -> Self {
+        let mut motion = Self::between(from, to, 0.0);
+        if instant || motion.tracks.is_empty() {
+            return motion;
+        }
+        let anchor = motion.tracks.iter().find(|(_, target)| target.key == active);
+        let rings: Vec<_> = motion
+            .tracks
+            .iter()
+            .map(|(source, _)| {
+                if source.key == active {
+                    return 0;
+                }
+                anchor.map_or(1, |(origin, _)| {
+                    let [cx, cy] = origin.rect.center();
+                    let [x, y] = source.rect.center();
+                    let distance = ((x - cx) / origin.rect.width().max(1.0))
+                        .hypot((y - cy) / origin.rect.height().max(1.0));
+                    (1..LAST_RING)
+                        .find(|&ring| distance < f64::from(ring) + 0.5)
+                        .unwrap_or(LAST_RING)
+                })
+            })
+            .collect();
+        motion.duration =
+            Some(SPRING_SECONDS + f32::from(rings.iter().copied().max().unwrap_or(0)) * RING_DELAY_SECONDS);
+        motion.rings = Some(rings);
+        motion
     }
 
     #[must_use]
@@ -109,9 +151,36 @@ impl GalleryMotion {
             }
         });
         let position = f64::from(ease_out_cubic(progress));
+        let spring = self.rings.as_ref().map(|_| {
+            std::array::from_fn::<_, 8, _>(|ring| {
+                #[allow(clippy::cast_precision_loss, reason = "eight rings")]
+                let t = (ring as f32).mul_add(-RING_DELAY_SECONDS, self.elapsed);
+                if t >= SPRING_SECONDS || self.duration.is_some_and(|end| self.elapsed >= end) {
+                    1.0
+                } else {
+                    let wt = DEFAULT_CAMERA_SPRING_FREQUENCY * f64::from(t.max(0.0));
+                    (1.0 + wt).mul_add(-(-wt).exp(), 1.0)
+                }
+            })
+        });
         self.tracks
             .iter()
-            .map(|(from, to)| {
+            .enumerate()
+            .map(|(index, (from, to))| {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "opacity progress is between zero and one"
+                )]
+                let (position, progress) = match (&self.rings, &spring) {
+                    (Some(rings), Some(values)) => {
+                        let value = values[usize::from(rings[index])];
+                        (value, value as f32)
+                    }
+                    _ => (position, progress),
+                };
+                if spring.is_some() && position >= 1.0 {
+                    return *to;
+                }
                 let start = from.rect.to_xywh();
                 let end = to.rect.to_xywh();
                 let rect: [f64; 4] =
