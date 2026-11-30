@@ -212,7 +212,7 @@ fn the_image_is_fitted_whole_centred_and_never_enlarged() {
 fn overview_swatch_keeps_the_dominant_hdr_bin() -> TestResult {
     let bright = [4.0, 0.5, 0.125, 1.0];
     let other = [0.0, 0.0, 0.0, 1.0];
-    let data = [other, bright, bright]
+    let data: Vec<f16> = [other, bright, bright]
         .into_iter()
         .flatten()
         .map(f16::from_f32)
