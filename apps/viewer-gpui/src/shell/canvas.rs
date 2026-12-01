@@ -198,7 +198,7 @@ impl Shell {
                         button("canvas-frame-remove", "Supprimer le cadre")
                             .compact()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.canvas_request(Operation::Frame(id, None), cx)
+                                this.canvas_request(Operation::Frame(id, None), cx);
                             })),
                     )
                 },
