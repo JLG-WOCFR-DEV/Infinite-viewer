@@ -41,6 +41,16 @@ fn config(timeout: Duration, idle: Duration, stderr_limit: u64) -> SupervisorCon
         .unwrap_or_else(|error| unreachable!("test config must be valid: {error}"))
 }
 
+/// Grace for tests that require the cooperative `ShutdownAck`. It matches the desktop host's
+/// `TERMINATION_GRACE`: the short 30 ms grace above bounds non-cooperative kills, but a
+/// healthy fixture's ack round trip occasionally exceeded it under parallel test load.
+const COOPERATIVE_GRACE: Duration = Duration::from_millis(250);
+
+fn cooperative_config(timeout: Duration, idle: Duration) -> SupervisorConfig {
+    SupervisorConfig::new(timeout, COOPERATIVE_GRACE, idle, 0)
+        .unwrap_or_else(|error| unreachable!("test config must be valid: {error}"))
+}
+
 fn request() -> DetectRequest {
     #[cfg(unix)]
     let (path, parts) = (
@@ -229,7 +239,7 @@ async fn lazy_shutdown_is_idempotent_and_never_spawns() {
 async fn explicit_shutdown_observes_ack_reaps_and_joins_before_return() {
     let supervisor = FileTypeSupervisor::new(
         spec("success", []),
-        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+        cooperative_config(Duration::from_secs(1), Duration::from_secs(1)),
     );
     let metrics = supervisor.metrics();
     supervisor
@@ -254,7 +264,7 @@ async fn concurrent_shutdown_callers_share_one_join_and_acknowledgement() {
     const CALLERS: usize = 8;
     let supervisor = FileTypeSupervisor::new(
         spec("success", []),
-        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+        cooperative_config(Duration::from_secs(1), Duration::from_secs(1)),
     );
     let metrics = supervisor.metrics();
     supervisor
@@ -659,7 +669,7 @@ async fn dropped_invocation_cancels_kills_and_does_not_leak_queue_capacity() {
 async fn idle_timeout_and_last_supervisor_drop_stop_and_reap_children() {
     let supervisor = FileTypeSupervisor::new(
         spec("success", []),
-        config(Duration::from_secs(1), Duration::from_millis(50), 0),
+        cooperative_config(Duration::from_secs(1), Duration::from_millis(50)),
     );
     let metrics = supervisor.metrics();
     supervisor
@@ -672,7 +682,7 @@ async fn idle_timeout_and_last_supervisor_drop_stop_and_reap_children() {
 
     let supervisor = FileTypeSupervisor::new(
         spec("success", []),
-        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+        cooperative_config(Duration::from_secs(1), Duration::from_secs(1)),
     );
     let metrics = supervisor.metrics();
     supervisor

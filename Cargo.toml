@@ -138,3 +138,9 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
+
+# The file-type supervisor verifies the SHA-256 of its sidecar before every spawn. Unoptimized
+# SHA-256 took 50 ms (p50) to 208 ms (max) per spawn for the 0.8 MB test fixture, consuming most
+# of the request deadline in debug builds and tests; release builds already optimize it.
+[profile.dev.package.sha2]
+opt-level = 3
