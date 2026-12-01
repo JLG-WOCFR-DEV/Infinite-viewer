@@ -31,6 +31,6 @@
     "@wdio/types": "9.31.2",
     "@wdio/utils": "9.31.2",
     "typescript": "7.0.2",
-    "vitest": "4.1.11"
+    "vitest": "5.1.2"
   }
 }

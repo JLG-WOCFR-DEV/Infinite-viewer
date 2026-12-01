@@ -52,6 +52,7 @@ export default defineConfig(({ mode }) => ({
     include: ['src/**/*.test.ts', '../../packages/**/*.test.ts'],
     coverage: {
       provider: 'v8',
+      allowExternal: true,
       reporter: ['text', 'json-summary', 'lcov'],
       reportsDirectory: '../../artifacts/coverage/frontend',
       include: [
