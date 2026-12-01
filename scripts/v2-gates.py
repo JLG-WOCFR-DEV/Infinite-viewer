@@ -34,6 +34,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import statistics
 import struct
 import subprocess
@@ -82,6 +83,12 @@ ASYNC_PRESENTS_MIN = 120
 # The corpus gate (lot C2). The exit code of a gate that could not run, as automake and others use it: the gate
 # runner reads it as « skipped », never as « passed ».
 SKIPPED = 77
+# A gate never takes the foreground from someone using the machine (see `wait_for_idle`).
+TAKE_FOCUS_ENV = "INFINITE_VIEWER_V2_TAKE_FOCUS"
+IDLE_BEFORE_S = 60.0
+IDLE_WAIT_S = 600.0
+IDLE_POLL_S = 2.0
+IDLE_SLACK_S = 0.5
 CORPUS_ENV = "INFINITE_VIEWER_V2_CORPUS"
 CORPUS_LABEL = "local-gate"
 CORPUS_REPORT = ROOT / "artifacts" / "v2" / "conformance" / f"{CORPUS_LABEL}.json"
@@ -281,6 +288,102 @@ def require_binary(*paths: Path) -> None:
     for path in paths or (BINARY,):
         if not path.exists():
             raise SystemExit(f"missing {path.relative_to(ROOT)}: build it first (see the v2 profile)")
+
+
+# ---- the person at the machine -----------------------------------------------------------------------------------
+# The app these gates drive takes the foreground and floats above the other windows: it has to, to be drawn and to
+# receive keys. It must never do that to someone who is using the machine, so a launch waits until the keyboard and
+# the pointer have been idle, and the first input after it closes the app. macOS only: elsewhere idle time is not read.
+
+
+def forced_focus() -> bool:
+    """`INFINITE_VIEWER_V2_TAKE_FOCUS=1`: a machine nobody works on, or someone who asked for the run and waits."""
+    return os.environ.get(TAKE_FOCUS_ENV) == "1"
+
+
+def user_idle_seconds() -> float | None:
+    """Seconds since the last keyboard or pointer input of the session, screen sharing included. The events the
+    scripted run sends stay inside the app and do not count. `None` where it is not read."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+
+    services = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    since = services.CGEventSourceSecondsSinceLastEventType
+    since.restype = ctypes.c_double
+    since.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+    return since(0, 0xFFFFFFFF)  # the combined session state, any input event
+
+
+def wait_for_idle() -> None:
+    """Returns once nobody has touched the machine for `IDLE_BEFORE_S`; gives up after `IDLE_WAIT_S`."""
+    if forced_focus():
+        return
+    deadline = time.monotonic() + IDLE_WAIT_S
+    announced = False
+    while (idle := user_idle_seconds()) is not None and idle < IDLE_BEFORE_S:
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"NOT RUN: the machine stayed in use for {IDLE_WAIT_S:.0f} s; the app was not opened. "
+                             f"Rerun when it is idle, or set {TAKE_FOCUS_ENV}=1 and leave it alone.")
+        if not announced:
+            print(f"waiting for {IDLE_BEFORE_S:.0f} s without keyboard or pointer input before the app takes the "
+                  "foreground", flush=True)
+            announced = True
+        time.sleep(min(IDLE_BEFORE_S - idle, IDLE_POLL_S))
+
+
+def close_app(process: subprocess.Popen, group: bool = False) -> None:
+    """Ends a launch; with `group`, the whole process group, for an app started through a wrapper."""
+    if group and os.name == "posix":
+        os.killpg(process.pid, signal.SIGKILL)
+    else:
+        process.kill()
+    process.communicate()
+
+
+def yield_to_user(process: subprocess.Popen, launched: float, group: bool = False) -> None:
+    """Closes the app and stops the gate when there was an input since `launched`."""
+    if forced_focus() or (idle := user_idle_seconds()) is None:
+        return
+    if idle + IDLE_SLACK_S < time.monotonic() - launched:
+        close_app(process, group)
+        raise SystemExit("INTERRUPTED: keyboard or pointer input while the gate ran; the app was closed so that it "
+                         "would not take the foreground back. Rerun when the machine is idle.")
+
+
+def launch_app(arguments: list[str], **options) -> tuple[subprocess.Popen, float]:
+    wait_for_idle()
+    return subprocess.Popen(arguments, **options), time.monotonic()
+
+
+def watch_app(process: subprocess.Popen, launched: float, seconds: float) -> None:
+    """Lets the app run `seconds`, yielding to an input."""
+    deadline = time.monotonic() + seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(remaining, IDLE_POLL_S / 4))
+        yield_to_user(process, launched)
+
+
+def run_app(arguments: list[str], *, timeout: float, capture_output: bool = False, group: bool = False,
+            **options) -> subprocess.CompletedProcess:
+    """`subprocess.run` for a launch that opens the app's window."""
+    if capture_output:
+        options |= {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if group and os.name == "posix":
+        options["start_new_session"] = True
+    process, launched = launch_app(arguments, **options)
+    try:
+        while True:
+            try:
+                output, errors = process.communicate(timeout=IDLE_POLL_S / 4)
+                return subprocess.CompletedProcess(arguments, process.returncode, output, errors)
+            except subprocess.TimeoutExpired:
+                yield_to_user(process, launched, group)
+                if time.monotonic() - launched > timeout:
+                    raise subprocess.TimeoutExpired(arguments, timeout) from None
+    finally:
+        if process.poll() is None:
+            close_app(process, group)
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -598,8 +701,9 @@ def run_autotest(with_image: bool = False) -> int:
             (Path(data) / "reference-hlg.avif").write_bytes(base64.b64decode(fixture.read_bytes()))
             extra["VIEWPORT_SURFACE_AUTOTEST_IMAGE"] = str(image)
         environment = isolated_environment(Path(data), extra)
+        wait_for_idle()  # outside the duration: waiting for the machine is not part of the run
         started = time.perf_counter()
-        process = subprocess.run([str(BINARY), "--theme", "light"], env=environment, cwd=ROOT, timeout=180, check=False)
+        process = run_app([str(BINARY), "--theme", "light"], env=environment, cwd=ROOT, timeout=180)
         duration = time.perf_counter() - started
     report_path = out / "autotest.json"
     if process.returncode != 0 or not report_path.exists():
@@ -694,12 +798,11 @@ def run_ax_snapshot(update: bool) -> int:
     out.mkdir(parents=True)
     dump = out / "shell.macos-ax.json"
     with tempfile.TemporaryDirectory() as data:
-        process = subprocess.run(
+        process = run_app(
             [str(BINARY), "--theme", "light", "--dump-ax", str(dump)],
             env=isolated_environment(Path(data)),
             cwd=ROOT,
             timeout=90,
-            check=False,
         )
     if process.returncode != 0 or not dump.exists():
         print(f"FAIL ax-snapshot: the app exited with {process.returncode} and wrote no tree "
@@ -787,12 +890,11 @@ def run_ax_focus(update: bool) -> int:
     out.mkdir(parents=True)
     dump = out / "focus-walk.json"
     with tempfile.TemporaryDirectory() as data:
-        process = subprocess.run(
+        process = run_app(
             [str(BINARY), "--theme", "light", "--dump-ax-focus", str(dump)],
             env=isolated_environment(Path(data)),
             cwd=ROOT,
             timeout=120,
-            check=False,
         )
     if process.returncode != 0 or not dump.exists():
         print(f"FAIL ax-focus: the app exited with {process.returncode} and wrote no walk "
@@ -941,15 +1043,15 @@ def measure_startup(runs: int, data: Path) -> dict:
     in_process, wall = [], []
     started = time.perf_counter()
     for _ in range(runs):
+        wait_for_idle()
         before = time.perf_counter()
-        result = subprocess.run(
+        result = run_app(
             [str(BINARY), "--measure-startup", "--theme", "light"],
             env=isolated_environment(data),
             cwd=ROOT,
             capture_output=True,
             text=True,
             timeout=60,
-            check=False,
         )
         after = time.perf_counter()
         match = re.search(r'"first_frame_ms":\s*([0-9.]+)', result.stdout)
@@ -970,14 +1072,14 @@ def measure_idle_memory(runs: int, settle_s: float, data: Path) -> dict:
     rss, footprint, pss = [], [], []
     started = time.perf_counter()
     for _ in range(runs):
-        process = subprocess.Popen(
+        process, launched = launch_app(
             [str(BINARY), "--theme", "light"],
             env=isolated_environment(data),
             cwd=ROOT,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        time.sleep(settle_s)
+        watch_app(process, launched, settle_s)
         sample = memory_sample(process.pid)
         if "rss" in sample:
             rss.append(sample["rss"])
@@ -1075,11 +1177,11 @@ def measure_openings(image: Path, runs: int, preview_cache: bool) -> tuple[list[
     arguments = [str(BINARY), "--theme", "light", "--measure-open", str(image), "--runs", str(runs)]
     if not preview_cache:
         arguments.append("--no-preview-cache")
+    wait_for_idle()
     started = time.perf_counter()
     with tempfile.TemporaryDirectory() as data:
-        result = subprocess.run(
+        result = run_app(
             arguments, env=isolated_environment(Path(data)), cwd=ROOT, capture_output=True, text=True, timeout=600,
-            check=False,
         )
     duration = time.perf_counter() - started
     for line in reversed(result.stdout.splitlines()):
@@ -1146,11 +1248,12 @@ def measure_browsing(folder: Path, prefetch: bool) -> dict:
     if not prefetch:
         arguments.append("--no-prefetch")
     timed = sys.platform == "darwin"
+    wait_for_idle()
     started = time.perf_counter()
     with tempfile.TemporaryDirectory() as data:
-        result = subprocess.run(
+        result = run_app(
             (["/usr/bin/time", "-l"] if timed else []) + arguments, env=isolated_environment(Path(data)), cwd=ROOT,
-            capture_output=True, text=True, timeout=600, check=False,
+            capture_output=True, text=True, timeout=600, group=timed,
         )
     duration = time.perf_counter() - started
     peak = re.search(r"(\d+)\s+peak memory footprint", result.stderr) if timed else None
@@ -1174,11 +1277,11 @@ def measure_shown_photo_memory(image: Path, runs: int, settle_s: float) -> dict:
     started = time.perf_counter()
     for _ in range(runs):
         with tempfile.TemporaryDirectory() as data:
-            process = subprocess.Popen(
+            process, launched = launch_app(
                 [str(BINARY), "--theme", "light", "--no-prefetch", "--no-preview-cache", str(image)],
                 env=isolated_environment(Path(data)), cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            time.sleep(settle_s)
+            watch_app(process, launched, settle_s)
             sample = memory_sample(process.pid)
             if "private" in sample:
                 footprint.append(sample["private"])

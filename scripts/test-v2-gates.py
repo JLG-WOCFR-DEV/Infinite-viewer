@@ -3,6 +3,10 @@
 
 import copy
 import importlib.util
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("v2_gates", Path(__file__).with_name("v2-gates.py"))
@@ -331,5 +335,50 @@ assert gates.parse_worker_path("a.heic: the pixels differ\n61 the same, 11 refus
 assert gates.SKIPPED == 77 and gates.CRITERION3_PASS_MIN == 46
 assert len(gates.CORPUS_CHECKS) == 2
 
-print("v2 gates self-test: autotest checks per platform, AX snapshot lines and diff, budgets, samples, percentiles "
-      "and the corpus gate passed")
+
+
+# ---- the person at the machine: no gate takes the foreground from someone using it ------------------------------
+def raised(action):
+    try:
+        action()
+    except (SystemExit, subprocess.TimeoutExpired) as error:
+        return str(error)
+    return None
+
+
+APP = [sys.executable, "-c", "import time; print('ran'); time.sleep(float(__import__('sys').argv[1]))"]
+os.environ.pop(gates.TAKE_FOCUS_ENV, None)
+gates.IDLE_BEFORE_S, gates.IDLE_WAIT_S, gates.IDLE_POLL_S = 1.0, 0.4, 0.2
+
+# Someone keeps typing: the app is not opened.
+gates.user_idle_seconds = lambda: 0.0
+launches = []
+popen, gates.subprocess.Popen = gates.subprocess.Popen, lambda *a, **k: launches.append(a)
+assert raised(lambda: gates.run_app([*APP, "0"], timeout=30)).startswith("NOT RUN") and launches == []
+gates.subprocess.Popen = popen
+
+# An idle machine: the app runs to the end and its output comes back.
+gates.user_idle_seconds = lambda: 1000.0
+done = gates.run_app([*APP, "0.8"], timeout=30, capture_output=True, text=True)
+assert done.returncode == 0 and done.stdout.strip() == "ran"
+assert raised(lambda: gates.run_app([*APP, "30"], timeout=0.5)) is not None
+
+# An input while it runs: the app is closed at once and the gate does not pass.
+started = time.monotonic()
+gates.user_idle_seconds = lambda: 1000.0 if time.monotonic() - started < 1.0 else 0.0
+assert raised(lambda: gates.run_app([*APP, "30"], timeout=60)).startswith("INTERRUPTED")
+assert time.monotonic() - started < 10
+started = time.monotonic()
+process, launched = gates.launch_app([*APP, "30"], stdout=subprocess.DEVNULL)
+assert raised(lambda: gates.watch_app(process, launched, 20)).startswith("INTERRUPTED") and process.poll() is not None
+
+# Asked for explicitly, or where idle time is not read: no wait, no interruption.
+gates.user_idle_seconds = lambda: 0.0
+os.environ[gates.TAKE_FOCUS_ENV] = "1"
+assert gates.run_app([*APP, "0.8"], timeout=30).returncode == 0
+del os.environ[gates.TAKE_FOCUS_ENV]
+gates.user_idle_seconds = lambda: None
+assert gates.run_app([*APP, "0.8"], timeout=30).returncode == 0
+
+print("v2 gates self-test: autotest checks per platform, AX snapshot lines and diff, budgets, samples, percentiles, "
+      "the corpus gate and the yield to the person at the machine passed")

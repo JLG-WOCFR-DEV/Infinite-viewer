@@ -90,8 +90,10 @@ ADR 0035 is the reference.
   window, WebView, IPC or platform behavior.
 - v2: `npm run quality:v2` (profile `v2`) is required before a handoff or push. It runs the headless GPUI tests and AX
   snapshot, then drives the app (layer autotest with per-platform checks, startup and memory benchmark, plus the
-  `NSAccessibility` snapshot on macOS), which needs an unlocked session and an otherwise idle machine. Its report says
-  what it covered: tests run and skipped, and whether the photo corpus was there. Set `INFINITE_VIEWER_V2_CORPUS` to
+  `NSAccessibility` snapshot on macOS), which needs an unlocked session and an otherwise idle machine. The app takes
+  the foreground, so on macOS every launch waits for 60 s without keyboard or pointer input and the first input closes
+  it: never work around this to get a green run, and set `INFINITE_VIEWER_V2_TAKE_FOCUS=1` only when the person at the
+  Mac asks for it. Its report says what it covered: tests run and skipped, and whether the photo corpus was there. Set `INFINITE_VIEWER_V2_CORPUS` to
   the corpus folder: a run without it did not check decoding on photos, and is not evidence for a change of the
   decoders or of colour conversion. Before a session on another OS, `scripts/v2-cross-clippy.sh linux|windows`
   type-checks its `cfg` code from macOS. For window, layer, input or platform changes, also run the relevant manual
