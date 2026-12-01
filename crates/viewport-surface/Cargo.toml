@@ -106,3 +106,7 @@ windows = { workspace = true, features = [
 wayland-backend = { version = "0.3.17", features = [ "client_system" ] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = [ "client", "staging" ] }
+
+[[example]]
+name = "appkit_surface"
+crate-type = ["staticlib"]
