@@ -35,7 +35,7 @@ describe('ViewportSyncPayloadSchema', () => {
         theme: 'dark',
         instanceCount: 50_000,
       }),
-    ).toThrow(/positive/);
+    ).toThrow(/positive|greater than 0/);
   });
 
   it('accepts the native two-to-six image comparison layout', () => {

@@ -18,7 +18,7 @@
     "@infinite-viewer/contracts": "*",
     "@infinite-viewer/ui": "*",
     "@tauri-apps/api": "2.11.1",
-    "effect": "3.22.1",
+    "effect": "4.1.7",
     "lucide-react": "1.37.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

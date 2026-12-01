@@ -186,6 +186,19 @@ describe('SearchBrowsePageSchema', () => {
       }),
     ).toThrow(/canvasRect|positive/);
   });
+
+  it('still decodes payloads written before canvasRect existed (Effect 3 compatibility)', () => {
+    const { canvasRect: _omitted, ...legacyAsset } = SEARCH_ASSET;
+    const legacyPage = {
+      rootId: 'root-1',
+      query: 'bretagne',
+      offset: 0,
+      total: 2,
+      assets: [legacyAsset, { ...legacyAsset, assetId: 'asset-2', canvasRect: undefined }],
+    };
+    const page = Schema.decodeUnknownSync(SearchBrowsePageSchema)(legacyPage);
+    expect(page.assets.map((asset) => asset.canvasRect)).toEqual([null, null]);
+  });
 });
 
 describe('ScanProgressSchema', () => {

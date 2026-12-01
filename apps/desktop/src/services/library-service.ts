@@ -133,7 +133,7 @@ export async function openLibrary(rootId: string, limit = 512): Promise<Reopened
   return library;
 }
 
-const decodeScanFolderResult = Schema.decodeUnknown(ScanFolderResultSchema);
+const decodeScanFolderResult = Schema.decodeUnknownEffect(ScanFolderResultSchema);
 const decodeScanProgress = Schema.decodeUnknownSync(ScanProgressSchema);
 
 function assertScanProgressTransition(previous: ScanProgress | null, current: ScanProgress): void {
@@ -182,7 +182,7 @@ export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: 
         progressFailure = error instanceof Error ? error : new Error(String(error));
       }
     });
-    const nativeScan = Effect.async<unknown, Error>((resume) => {
+    const nativeScan = Effect.callback<unknown, Error>((resume) => {
       let settled = false;
       void invoke<unknown>(LIBRARY_COMMANDS.scanFolder, {
         folderGrantId,
@@ -346,7 +346,7 @@ export function browseClassificationFilterIsActive(filter: BrowseClassificationF
   return filter.minimumRating !== null || filter.favoriteOnly || filter.label !== null;
 }
 
-const decodeBrowseLocationsPage = Schema.decodeUnknown(BrowseLocationsPageSchema);
+const decodeBrowseLocationsPage = Schema.decodeUnknownEffect(BrowseLocationsPageSchema);
 
 export function readBrowseLocations(rootId: string, locationKeys: ReadonlyArray<string>) {
   if (locationKeys.length > 10_000) {
@@ -385,8 +385,8 @@ export function readBrowseLocations(rootId: string, locationKeys: ReadonlyArray<
   );
 }
 
-const decodeSearchBrowsePage = Schema.decodeUnknown(SearchBrowsePageSchema);
-const decodeAssetNote = Schema.decodeUnknown(AssetNoteSchema);
+const decodeSearchBrowsePage = Schema.decodeUnknownEffect(SearchBrowsePageSchema);
+const decodeAssetNote = Schema.decodeUnknownEffect(AssetNoteSchema);
 
 export function searchLibraryAssets(rootId: string, query: string, offset = 0, limit = 40) {
   const load = hasTauriRuntime()

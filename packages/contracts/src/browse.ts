@@ -1,51 +1,53 @@
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
-export const AssetLabelSchema = Schema.Literal('yellow', 'red', 'blue', 'green');
+import { UuidSchema } from './uuid';
+
+export const AssetLabelSchema = Schema.Literals(['yellow', 'red', 'blue', 'green']);
 export type AssetLabel = typeof AssetLabelSchema.Type;
 
 export const NormalizedCropSchema = Schema.Struct({
-  x: Schema.Number.pipe(Schema.between(0, 1)),
-  y: Schema.Number.pipe(Schema.between(0, 1)),
-  width: Schema.Number.pipe(Schema.positive(), Schema.between(0, 1)),
-  height: Schema.Number.pipe(Schema.positive(), Schema.between(0, 1)),
+  x: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  y: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  width: Schema.Number.check(Schema.isGreaterThan(0), Schema.isBetween({ minimum: 0, maximum: 1 })),
+  height: Schema.Number.check(Schema.isGreaterThan(0), Schema.isBetween({ minimum: 0, maximum: 1 })),
 });
 export type NormalizedCrop = typeof NormalizedCropSchema.Type;
 
-export const CanvasRectSchema = Schema.Tuple(
+export const CanvasRectSchema = Schema.Tuple([
   Schema.Number,
   Schema.Number,
-  Schema.Number.pipe(Schema.positive()),
-  Schema.Number.pipe(Schema.positive()),
-);
+  Schema.Number.check(Schema.isGreaterThan(0)),
+  Schema.Number.check(Schema.isGreaterThan(0)),
+]);
 export type CanvasRect = typeof CanvasRectSchema.Type;
 
 export const BrowseAssetSchema = Schema.Struct({
   assetId: Schema.String,
-  locationKey: Schema.UUID,
-  layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  locationKey: UuidSchema,
+  layoutIndex: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   rootId: Schema.String,
   relativePath: Schema.String,
   fileName: Schema.String,
   mediaType: Schema.String,
-  width: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
-  height: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
-  rating: Schema.Number.pipe(Schema.int(), Schema.between(0, 5)),
+  width: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+  height: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+  rating: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 5 })),
   favorite: Schema.Boolean,
   label: Schema.NullOr(AssetLabelSchema),
   missing: Schema.Boolean,
-  geometryRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  quarterTurns: Schema.Number.pipe(Schema.int(), Schema.between(0, 3)),
-  straightenDegrees: Schema.Number.pipe(Schema.between(-45, 45)),
+  geometryRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  quarterTurns: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 3 })),
+  straightenDegrees: Schema.Number.check(Schema.isBetween({ minimum: -45, maximum: 45 })),
   crop: Schema.NullOr(NormalizedCropSchema),
   previewCachePath: Schema.NullOr(Schema.String),
-  canvasRect: Schema.optionalWith(Schema.NullOr(CanvasRectSchema), { default: () => null }),
+  canvasRect: Schema.NullOr(CanvasRectSchema).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type BrowseAsset = typeof BrowseAssetSchema.Type;
 
 export const BrowsePageSchema = Schema.Struct({
   rootId: Schema.String,
-  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  offset: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   assets: Schema.Array(BrowseAssetSchema),
 });
 export type BrowsePage = typeof BrowsePageSchema.Type;
@@ -53,8 +55,8 @@ export type BrowsePage = typeof BrowsePageSchema.Type;
 export const ReopenedLibrarySchema = Schema.Struct({
   rootId: Schema.String,
   rootPath: Schema.String,
-  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  offset: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   assets: Schema.Array(BrowseAssetSchema),
 });
 export type ReopenedLibrary = typeof ReopenedLibrarySchema.Type;
@@ -62,29 +64,31 @@ export type ReopenedLibrary = typeof ReopenedLibrarySchema.Type;
 export const RecentLibrarySummarySchema = Schema.Struct({
   rootId: Schema.String,
   rootPath: Schema.String,
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type RecentLibrarySummary = typeof RecentLibrarySummarySchema.Type;
 
 export const RecentLibrarySummariesSchema = Schema.Array(RecentLibrarySummarySchema);
 
 export const ManualCollectionSummarySchema = Schema.Struct({
-  collectionId: Schema.UUID,
-  name: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(80)),
-  assetCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  collectionId: UuidSchema,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  assetCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type ManualCollectionSummary = typeof ManualCollectionSummarySchema.Type;
 
 export const ManualCollectionSummariesSchema = Schema.Array(ManualCollectionSummarySchema);
 
 export const CollectionMembershipMutationSchema = Schema.Struct({
-  collectionId: Schema.UUID,
-  changedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  collectionId: UuidSchema,
+  changedCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type CollectionMembershipMutation = typeof CollectionMembershipMutationSchema.Type;
 
 export const BrowseClassificationFilterSchema = Schema.Struct({
-  minimumRating: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.between(1, 5))),
+  minimumRating: Schema.NullOr(
+    Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 5 })),
+  ),
   favoriteOnly: Schema.Boolean,
   label: Schema.NullOr(AssetLabelSchema),
 });
@@ -98,7 +102,7 @@ export const EMPTY_BROWSE_CLASSIFICATION_FILTER: BrowseClassificationFilter = {
 
 export const BrowseLocationsPageSchema = Schema.Struct({
   rootId: Schema.String,
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   assets: Schema.Array(BrowseAssetSchema),
 });
 export type BrowseLocationsPage = typeof BrowseLocationsPageSchema.Type;
@@ -106,8 +110,8 @@ export type BrowseLocationsPage = typeof BrowseLocationsPageSchema.Type;
 export const SearchBrowsePageSchema = Schema.Struct({
   rootId: Schema.String,
   query: Schema.String,
-  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  offset: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   assets: Schema.Array(BrowseAssetSchema),
 });
 export type SearchBrowsePage = typeof SearchBrowsePageSchema.Type;
@@ -119,35 +123,35 @@ export const ScanIssueSchema = Schema.Struct({
 export type ScanIssue = typeof ScanIssueSchema.Type;
 
 export const ScanFolderResultSchema = Schema.Struct({
-  scanId: Schema.UUID,
+  scanId: UuidSchema,
   rootId: Schema.String,
   rootPath: Schema.String,
-  discoveredCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  issueCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  removedLocationCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  recoveredFromScanId: Schema.NullOr(Schema.UUID),
+  discoveredCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  skippedCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  issueCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  removedLocationCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  recoveredFromScanId: Schema.NullOr(UuidSchema),
   issues: Schema.Array(ScanIssueSchema),
 });
 export type ScanFolderResult = typeof ScanFolderResultSchema.Type;
 
 export const ScanProgressSchema = Schema.Struct({
-  scanId: Schema.UUID,
+  scanId: UuidSchema,
   rootId: Schema.String,
-  processedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  totalCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  discoveredCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  issueCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  committedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  recoveredFromScanId: Schema.NullOr(Schema.UUID),
+  processedCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  totalCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  discoveredCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  skippedCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  issueCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  committedCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  recoveredFromScanId: Schema.NullOr(UuidSchema),
   completed: Schema.Boolean,
 });
 export type ScanProgress = typeof ScanProgressSchema.Type;
 
 export const AssetClassificationSchema = Schema.Struct({
   assetId: Schema.String,
-  rating: Schema.Number.pipe(Schema.int(), Schema.between(0, 5)),
+  rating: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 5 })),
   favorite: Schema.Boolean,
   label: Schema.NullOr(AssetLabelSchema),
 });
@@ -160,11 +164,11 @@ export type AssetClassificationBatch = typeof AssetClassificationBatchSchema.Typ
 
 export const AssetNoteSchema = Schema.Struct({
   assetId: Schema.String,
-  note: Schema.NullOr(Schema.String.pipe(Schema.maxLength(8_192))),
+  note: Schema.NullOr(Schema.String.check(Schema.isMaxLength(8_192))),
 });
 export type AssetNote = typeof AssetNoteSchema.Type;
 
-export const RotationDirectionSchema = Schema.Literal('clockwise', 'counterclockwise');
+export const RotationDirectionSchema = Schema.Literals(['clockwise', 'counterclockwise']);
 export type RotationDirection = typeof RotationDirectionSchema.Type;
 
 export const AssetRotationSchema = Schema.Struct({
@@ -181,35 +185,35 @@ export type AssetRotationBatch = typeof AssetRotationBatchSchema.Type;
 
 export const AssetGeometrySchema = Schema.Struct({
   assetId: Schema.String,
-  quarterTurns: Schema.Number.pipe(Schema.int(), Schema.between(0, 3)),
-  straightenDegrees: Schema.Number.pipe(Schema.between(-45, 45)),
-  geometryRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  quarterTurns: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 3 })),
+  straightenDegrees: Schema.Number.check(Schema.isBetween({ minimum: -45, maximum: 45 })),
+  geometryRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   crop: Schema.NullOr(NormalizedCropSchema),
 });
 export type AssetGeometry = typeof AssetGeometrySchema.Type;
 
 export const AssetCropSchema = Schema.Struct({
   assetId: Schema.String,
-  aspectRatio: Schema.NullOr(Schema.Number.pipe(Schema.positive())),
+  aspectRatio: Schema.NullOr(Schema.Number.check(Schema.isGreaterThan(0))),
 });
 export type AssetCrop = typeof AssetCropSchema.Type;
 
 export const AssetGeometryUpdateSchema = Schema.Struct({
   assetId: Schema.String,
   crop: Schema.NullOr(NormalizedCropSchema),
-  straightenDegrees: Schema.Number.pipe(Schema.between(-45, 45)),
+  straightenDegrees: Schema.Number.check(Schema.isBetween({ minimum: -45, maximum: 45 })),
 });
 export type AssetGeometryUpdate = typeof AssetGeometryUpdateSchema.Type;
 
 export const CanvasPositionUpdateSchema = Schema.Struct({
   rootId: Schema.String,
-  locationKey: Schema.UUID,
+  locationKey: UuidSchema,
   rect: CanvasRectSchema,
 });
 export type CanvasPositionUpdate = typeof CanvasPositionUpdateSchema.Type;
 
 export const CanvasPositionEntrySchema = Schema.Struct({
-  locationKey: Schema.UUID,
+  locationKey: UuidSchema,
   rect: CanvasRectSchema,
 });
 export type CanvasPositionEntry = typeof CanvasPositionEntrySchema.Type;
@@ -261,11 +265,11 @@ export const LIBRARY_EVENTS = {
 export const LibraryWatchRescanSchema = Schema.Struct({
   rootId: Schema.String,
   watchId: Schema.String,
-  snapshotRevision: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  changedPathCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  snapshotRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  changedPathCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   overflowRescan: Schema.Boolean,
-  discoveredCount: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
-  removedLocationCount: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
+  discoveredCount: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+  removedLocationCount: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
   error: Schema.NullOr(Schema.String),
 });
 export type LibraryWatchRescan = typeof LibraryWatchRescanSchema.Type;

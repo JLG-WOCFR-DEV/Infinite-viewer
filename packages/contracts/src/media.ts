@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-export const WorkerHealthSchema = Schema.Literal(
+export const WorkerHealthSchema = Schema.Literals([
   'starting',
   'ready',
   'busy',
@@ -8,22 +8,22 @@ export const WorkerHealthSchema = Schema.Literal(
   'crashed',
   'restarting',
   'stopping',
-);
+]);
 export type WorkerHealth = typeof WorkerHealthSchema.Type;
 
-export const JobPrioritySchema = Schema.Literal(
+export const JobPrioritySchema = Schema.Literals([
   'focus',
   'visible',
   'overscan',
   'predicted',
   'cache',
   'metadata',
-);
+]);
 export type JobPriority = typeof JobPrioritySchema.Type;
 
 export const BufferLeaseSchema = Schema.Struct({
   leaseId: Schema.String,
-  byteLen: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  byteLen: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   transport: Schema.Literal('file'),
   checksumBlake3: Schema.String,
 });
@@ -31,27 +31,27 @@ export type BufferLease = typeof BufferLeaseSchema.Type;
 
 export const ImageMetadataSchema = Schema.Struct({
   mediaType: Schema.String,
-  sourceWidth: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  sourceHeight: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  displayWidth: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  displayHeight: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  orientation: Schema.Number.pipe(Schema.int(), Schema.between(1, 8)),
-  byteSize: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  modifiedAtMs: Schema.NullOr(Schema.Number.pipe(Schema.int())),
+  sourceWidth: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  sourceHeight: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  displayWidth: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  displayHeight: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  orientation: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 8 })),
+  byteSize: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  modifiedAtMs: Schema.NullOr(Schema.Number.check(Schema.isInt())),
 });
 export type ImageMetadata = typeof ImageMetadataSchema.Type;
 
 export const ImageBufferDescriptorSchema = Schema.Struct({
-  width: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  height: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  strideBytes: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  width: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  height: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  strideBytes: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
   pixelFormat: Schema.Literal('rgba8Unorm'),
   colorSpace: Schema.Literal('srgb'),
   contentHash: Schema.String,
 });
 export type ImageBufferDescriptor = typeof ImageBufferDescriptorSchema.Type;
 
-export const MediaJobResultSchema = Schema.Union(
+export const MediaJobResultSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('metadata'),
     metadata: ImageMetadataSchema,
@@ -62,17 +62,17 @@ export const MediaJobResultSchema = Schema.Union(
     image: ImageBufferDescriptorSchema,
     lease: BufferLeaseSchema,
   }),
-);
+]);
 export type MediaJobResult = typeof MediaJobResultSchema.Type;
 
 export const WorkerCapabilitiesSchema = Schema.Struct({
-  protocolVersion: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  protocolVersion: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
   capabilities: Schema.Array(Schema.String),
-  maxParallelDecodes: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  maxParallelDecodes: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
 });
 export type WorkerCapabilities = typeof WorkerCapabilitiesSchema.Type;
 
-export const WorkerFailureCodeSchema = Schema.Literal(
+export const WorkerFailureCodeSchema = Schema.Literals([
   'queueFull',
   'sourceMissing',
   'sourceDenied',
@@ -84,12 +84,12 @@ export const WorkerFailureCodeSchema = Schema.Literal(
   'decodeFailed',
   'io',
   'invalidRequest',
-);
+]);
 export type WorkerFailureCode = typeof WorkerFailureCodeSchema.Type;
 
-export const WorkerProtocolErrorCodeSchema = Schema.Literal('invalidCommand', 'frameTooLarge', 'inputIo');
+export const WorkerProtocolErrorCodeSchema = Schema.Literals(['invalidCommand', 'frameTooLarge', 'inputIo']);
 
-export const WorkerEventSchema = Schema.Union(
+export const WorkerEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('hello'),
     health: WorkerHealthSchema,
@@ -101,10 +101,10 @@ export const WorkerEventSchema = Schema.Union(
   }),
   Schema.Struct({
     type: Schema.Literal('heartbeat'),
-    sequence: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-    uptimeMs: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-    queuedJobs: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-    activeJobs: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+    sequence: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+    uptimeMs: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+    queuedJobs: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+    activeJobs: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   }),
   Schema.Struct({
     type: Schema.Literal('jobStarted'),
@@ -133,39 +133,41 @@ export const WorkerEventSchema = Schema.Union(
   }),
   Schema.Struct({
     type: Schema.Literal('pong'),
-    nonce: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+    nonce: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   }),
   Schema.Struct({
     type: Schema.Literal('protocolError'),
     code: WorkerProtocolErrorCodeSchema,
   }),
-);
+]);
 export type WorkerEvent = typeof WorkerEventSchema.Type;
 
 export const SequencedWorkerEventSchema = Schema.Struct({
-  sequence: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  workerGeneration: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  sequence: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  workerGeneration: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   event: WorkerEventSchema,
 });
 export type SequencedWorkerEvent = typeof SequencedWorkerEventSchema.Type;
 
 export const MediaWorkerStatusSchema = Schema.Struct({
   available: Schema.Boolean,
-  processId: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  processId: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
   health: WorkerHealthSchema,
-  protocolVersion: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  protocolVersion: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
   capabilities: Schema.Array(Schema.String),
-  maxParallelDecodes: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
-  queuedJobs: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  activeJobs: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  lastHeartbeatSequence: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
-  lastHeartbeatUptimeMs: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
-  lastHeartbeatReceivedAtMs: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
-  workerGeneration: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  restartCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  nextRestartDelayMs: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
+  maxParallelDecodes: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))),
+  queuedJobs: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  activeJobs: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  lastHeartbeatSequence: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+  lastHeartbeatUptimeMs: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+  lastHeartbeatReceivedAtMs: Schema.NullOr(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  ),
+  workerGeneration: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  restartCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  nextRestartDelayMs: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
   leaseSessionId: Schema.NullOr(Schema.String),
-  orphanedLeaseSessionsRemoved: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  orphanedLeaseSessionsRemoved: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type MediaWorkerStatus = typeof MediaWorkerStatusSchema.Type;
 

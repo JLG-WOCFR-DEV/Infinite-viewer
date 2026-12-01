@@ -1,11 +1,13 @@
 import { Schema } from 'effect';
 
+import { UuidSchema } from './uuid';
+
 import { CanvasRectSchema, NormalizedCropSchema } from './browse';
 
-export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'compare', 'focus');
+export const LayoutModeSchema = Schema.Literals(['grid', 'canvas', 'compare', 'focus']);
 export type LayoutMode = typeof LayoutModeSchema.Type;
 
-export const ThemeModeSchema = Schema.Literal('dark', 'light');
+export const ThemeModeSchema = Schema.Literals(['dark', 'light']);
 export type ThemeMode = typeof ThemeModeSchema.Type;
 
 export const VIEWPORT_EVENTS = {
@@ -15,33 +17,33 @@ export const VIEWPORT_EVENTS = {
 export const ViewportRectSchema = Schema.Struct({
   x: Schema.Number,
   y: Schema.Number,
-  width: Schema.Number.pipe(Schema.positive()),
-  height: Schema.Number.pipe(Schema.positive()),
+  width: Schema.Number.check(Schema.isGreaterThan(0)),
+  height: Schema.Number.check(Schema.isGreaterThan(0)),
 });
 export type ViewportRect = typeof ViewportRectSchema.Type;
 
 export const ViewportSyncPayloadSchema = Schema.Struct({
-  windowWidth: Schema.Number.pipe(Schema.positive()),
-  windowHeight: Schema.Number.pipe(Schema.positive()),
+  windowWidth: Schema.Number.check(Schema.isGreaterThan(0)),
+  windowHeight: Schema.Number.check(Schema.isGreaterThan(0)),
   viewport: ViewportRectSchema,
-  dpiScale: Schema.Number.pipe(Schema.positive()),
+  dpiScale: Schema.Number.check(Schema.isGreaterThan(0)),
   layoutMode: LayoutModeSchema,
   theme: ThemeModeSchema,
-  instanceCount: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  instanceCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
   reducedMotion: Schema.optional(Schema.Boolean),
 });
 export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
 
 export const ViewportSceneAssetSchema = Schema.Struct({
-  itemId: Schema.UUID,
+  itemId: UuidSchema,
   assetId: Schema.String,
-  layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  aspectRatio: Schema.Number.pipe(Schema.positive()),
-  quarterTurns: Schema.Number.pipe(Schema.int(), Schema.between(0, 3)),
-  straightenDegrees: Schema.Number.pipe(Schema.between(-45, 45)),
-  cropRect: Schema.Tuple(Schema.Number, Schema.Number, Schema.Number, Schema.Number),
+  layoutIndex: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  aspectRatio: Schema.Number.check(Schema.isGreaterThan(0)),
+  quarterTurns: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 3 })),
+  straightenDegrees: Schema.Number.check(Schema.isBetween({ minimum: -45, maximum: 45 })),
+  cropRect: Schema.Tuple([Schema.Number, Schema.Number, Schema.Number, Schema.Number]),
   cropEditing: Schema.Boolean,
-  cropAspectRatio: Schema.NullOr(Schema.Number.pipe(Schema.positive())),
+  cropAspectRatio: Schema.NullOr(Schema.Number.check(Schema.isGreaterThan(0))),
   canvasRect: Schema.NullOr(CanvasRectSchema),
   selected: Schema.Boolean,
   active: Schema.Boolean,
@@ -50,27 +52,27 @@ export const ViewportSceneAssetSchema = Schema.Struct({
 export type ViewportSceneAsset = typeof ViewportSceneAssetSchema.Type;
 
 export const ViewportScenePayloadSchema = Schema.Struct({
-  totalAssets: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  windowOffset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  windowLimit: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  totalAssets: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  windowOffset: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  windowLimit: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   assets: Schema.Array(ViewportSceneAssetSchema),
 });
 export type ViewportScenePayload = typeof ViewportScenePayloadSchema.Type;
 
 /** Coordinates are logical viewport pixels, independent of the display scale factor. */
 export const ViewportPickPayloadSchema = Schema.Struct({
-  x: Schema.Number.pipe(Schema.nonNegative()),
-  y: Schema.Number.pipe(Schema.nonNegative()),
+  x: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  y: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type ViewportPickPayload = typeof ViewportPickPayloadSchema.Type;
 
 export const ViewportPickResultSchema = Schema.Struct({
-  itemId: Schema.NullOr(Schema.UUID),
+  itemId: Schema.NullOr(UuidSchema),
 });
 export type ViewportPickResult = typeof ViewportPickResultSchema.Type;
 
 export const ViewportRevealPayloadSchema = Schema.Struct({
-  itemId: Schema.UUID,
+  itemId: UuidSchema,
   /** Land without a camera flight, e.g. when the action came from the keyboard. */
   instant: Schema.optional(Schema.Boolean),
 });
@@ -82,35 +84,35 @@ export const ViewportCameraResetPayloadSchema = Schema.Struct({
 export type ViewportCameraResetPayload = typeof ViewportCameraResetPayloadSchema.Type;
 
 export const ViewportPageWindowSchema = Schema.Struct({
-  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  limit: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  offset: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  limit: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  sceneRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   virtualized: Schema.Boolean,
 });
 export type ViewportPageWindow = typeof ViewportPageWindowSchema.Type;
 
 export const ViewportVisibilitySnapshotSchema = Schema.Struct({
-  visibleItemIds: Schema.Array(Schema.UUID),
-  overscanItemIds: Schema.Array(Schema.UUID),
-  sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  visibleItemIds: Schema.Array(UuidSchema),
+  overscanItemIds: Schema.Array(UuidSchema),
+  sceneRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type ViewportVisibilitySnapshot = typeof ViewportVisibilitySnapshotSchema.Type;
 
 export const ViewportAccessibilityNodeSchema = Schema.Struct({
-  itemId: Schema.UUID,
+  itemId: UuidSchema,
   label: Schema.String,
   selected: Schema.Boolean,
   focused: Schema.Boolean,
-  positionInSet: Schema.Number.pipe(Schema.int(), Schema.positive()),
-  setSize: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  positionInSet: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  setSize: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type ViewportAccessibilityNode = typeof ViewportAccessibilityNodeSchema.Type;
 
 export const ViewportAccessibilitySnapshotSchema = Schema.Struct({
   nodes: Schema.Array(ViewportAccessibilityNodeSchema),
-  sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  totalAssets: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  sceneRevision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  totalAssets: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export type ViewportAccessibilitySnapshot = typeof ViewportAccessibilitySnapshotSchema.Type;
 
@@ -118,10 +120,10 @@ export const ViewportSyncResultSchema = Schema.Struct({
   ready: Schema.Boolean,
   backend: Schema.String,
   adapter: Schema.String,
-  rendererGeneration: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  instanceCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  frameIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  lastFrameCpuMs: Schema.Number.pipe(Schema.nonNegative()),
+  rendererGeneration: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  instanceCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  frameIndex: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  lastFrameCpuMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type ViewportSyncResult = typeof ViewportSyncResultSchema.Type;
 
@@ -133,13 +135,13 @@ export const PreviewIngestResultSchema = Schema.Struct({
 export type PreviewIngestResult = typeof PreviewIngestResultSchema.Type;
 
 /** Pointer, pan and zoom coordinates use logical viewport pixels. */
-export const ViewportInputEventSchema = Schema.Union(
+export const ViewportInputEventSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal('pointerDown'), x: Schema.Number, y: Schema.Number }),
   Schema.Struct({
     type: Schema.Literal('pointerMove'),
     x: Schema.Number,
     y: Schema.Number,
-    dtMs: Schema.Number.pipe(Schema.nonNegative()),
+    dtMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
   }),
   Schema.Struct({ type: Schema.Literal('pointerUp') }),
   Schema.Struct({ type: Schema.Literal('pointerHover'), x: Schema.Number, y: Schema.Number }),
@@ -155,8 +157,11 @@ export const ViewportInputEventSchema = Schema.Union(
     y: Schema.Number,
     deltaLog2: Schema.Number,
   }),
-  Schema.Struct({ type: Schema.Literal('tick'), dtMs: Schema.Number.pipe(Schema.nonNegative()) }),
-);
+  Schema.Struct({
+    type: Schema.Literal('tick'),
+    dtMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+]);
 export type ViewportInputEvent = typeof ViewportInputEventSchema.Type;
 
 export const ViewportInputBatchSchema = Schema.Struct({
@@ -165,8 +170,8 @@ export const ViewportInputBatchSchema = Schema.Struct({
 export type ViewportInputBatch = typeof ViewportInputBatchSchema.Type;
 
 export const ViewportReplayResultSchema = Schema.Struct({
-  appliedEvents: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  worldCenter: Schema.Tuple(Schema.Number, Schema.Number),
+  appliedEvents: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  worldCenter: Schema.Tuple([Schema.Number, Schema.Number]),
   log2Zoom: Schema.Number,
   animating: Schema.Boolean,
 });
@@ -179,20 +184,20 @@ export const ViewportCropUpdateSchema = Schema.Struct({
 export type ViewportCropUpdate = typeof ViewportCropUpdateSchema.Type;
 
 export const ViewportCanvasPositionUpdateSchema = Schema.Struct({
-  itemId: Schema.UUID,
+  itemId: UuidSchema,
   rect: CanvasRectSchema,
 });
 export type ViewportCanvasPositionUpdate = typeof ViewportCanvasPositionUpdateSchema.Type;
 
 export const ViewportCanvasPositionCommitSchema = Schema.Struct({
-  anchorItemId: Schema.UUID,
+  anchorItemId: UuidSchema,
   positions: Schema.Array(ViewportCanvasPositionUpdateSchema),
 });
 export type ViewportCanvasPositionCommit = typeof ViewportCanvasPositionCommitSchema.Type;
 
 export const ViewportInputResultSchema = Schema.Struct({
-  appliedEvents: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  worldCenter: Schema.Tuple(Schema.Number, Schema.Number),
+  appliedEvents: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  worldCenter: Schema.Tuple([Schema.Number, Schema.Number]),
   log2Zoom: Schema.Number,
   animating: Schema.Boolean,
   cropUpdate: Schema.NullOr(ViewportCropUpdateSchema),
@@ -202,15 +207,15 @@ export const ViewportInputResultSchema = Schema.Struct({
 export type ViewportInputResult = typeof ViewportInputResultSchema.Type;
 
 export const BenchmarkSnapshotSchema = Schema.Struct({
-  frameIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  instanceCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  frameCpuMs: Schema.Number.pipe(Schema.nonNegative()),
-  frameSampleCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  frameCpuP50Ms: Schema.Number.pipe(Schema.nonNegative()),
-  frameCpuP95Ms: Schema.Number.pipe(Schema.nonNegative()),
-  frameCpuP99Ms: Schema.Number.pipe(Schema.nonNegative()),
-  frameCpuMaxMs: Schema.Number.pipe(Schema.nonNegative()),
-  uploadBytes: Schema.Number.pipe(Schema.nonNegative()),
+  frameIndex: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  instanceCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  frameCpuMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  frameSampleCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  frameCpuP50Ms: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  frameCpuP95Ms: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  frameCpuP99Ms: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  frameCpuMaxMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  uploadBytes: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type BenchmarkSnapshot = typeof BenchmarkSnapshotSchema.Type;
 

@@ -23,16 +23,16 @@ import { useLibraryStore } from './stores/use-library-store';
 const E2ELibraryPayloadSchema = Schema.Struct({
   rootId: Schema.String,
   rootPath: Schema.String,
-  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  offset: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   assets: Schema.Array(BrowseAssetSchema),
   issues: Schema.optional(Schema.Array(ScanIssueSchema)),
   scanSummary: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
-        discoveredCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-        skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-        removedLocationCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+        discoveredCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+        skippedCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+        removedLocationCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
         recoveredFromScanId: Schema.NullOr(Schema.String),
       }),
     ),

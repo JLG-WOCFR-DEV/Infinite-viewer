@@ -10,7 +10,7 @@ import type {
 } from '@infinite-viewer/contracts';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Effect, Either } from 'effect';
+import { Effect, Result } from 'effect';
 import { ArrowRight, Check, LoaderCircle, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useRef, useState, type UIEvent } from 'react';
 
@@ -643,7 +643,7 @@ export function RenamePanel({
       let token = resumeToken;
       if (!token) {
         const preparedOutcome = await Effect.runPromise(
-          Effect.either(
+          Effect.result(
             prepareRenameResume({
               rootId,
               operationId: historyOperation.operationId,
@@ -651,14 +651,14 @@ export function RenamePanel({
             }),
           ),
         );
-        if (Either.isLeft(preparedOutcome)) throw preparedOutcome.left;
-        const prepared = preparedOutcome.right;
+        if (Result.isFailure(preparedOutcome)) throw preparedOutcome.failure;
+        const prepared = preparedOutcome.success;
         if (!mountedRef.current || requestGenerationRef.current !== generation) return;
         token = prepared.resumeToken;
         setResumeToken(token);
       }
       const resumedOutcome = await Effect.runPromise(
-        Effect.either(
+        Effect.result(
           executeRenameResume(
             {
               rootId,
@@ -670,8 +670,8 @@ export function RenamePanel({
           ),
         ),
       );
-      if (Either.isLeft(resumedOutcome)) throw resumedOutcome.left;
-      const resumed = resumedOutcome.right;
+      if (Result.isFailure(resumedOutcome)) throw resumedOutcome.failure;
+      const resumed = resumedOutcome.success;
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
       try {
         await onResumeCompleted(resumed);

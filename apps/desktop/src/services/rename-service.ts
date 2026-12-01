@@ -37,33 +37,33 @@ function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
 }
 
-const decodePreview = Schema.decodeUnknown(RenamePreviewResultSchema);
-const decodeExecution = Schema.decodeUnknown(RenameExecutionResultSchema);
-const decodeOperationsListRequest = Schema.decodeUnknown(RenameOperationsListRequestSchema, {
+const decodePreview = Schema.decodeUnknownEffect(RenamePreviewResultSchema);
+const decodeExecution = Schema.decodeUnknownEffect(RenameExecutionResultSchema);
+const decodeOperationsListRequest = Schema.decodeUnknownEffect(RenameOperationsListRequestSchema, {
   onExcessProperty: 'error',
 });
-const decodeOperationsPage = Schema.decodeUnknown(RenameOperationsPageSchema, {
+const decodeOperationsPage = Schema.decodeUnknownEffect(RenameOperationsPageSchema, {
   onExcessProperty: 'error',
 });
-const decodeOperationStatusRequest = Schema.decodeUnknown(RenameOperationStatusRequestSchema, {
+const decodeOperationStatusRequest = Schema.decodeUnknownEffect(RenameOperationStatusRequestSchema, {
   onExcessProperty: 'error',
 });
-const decodeOperationStatus = Schema.decodeUnknown(RenameOperationStatusResultSchema, {
+const decodeOperationStatus = Schema.decodeUnknownEffect(RenameOperationStatusResultSchema, {
   onExcessProperty: 'error',
 });
-const decodeOperationReport = Schema.decodeUnknown(RenameOperationReportResultSchema, {
+const decodeOperationReport = Schema.decodeUnknownEffect(RenameOperationReportResultSchema, {
   onExcessProperty: 'error',
 });
-const decodeResumePrepareRequest = Schema.decodeUnknown(RenameResumePrepareRequestSchema, {
+const decodeResumePrepareRequest = Schema.decodeUnknownEffect(RenameResumePrepareRequestSchema, {
   onExcessProperty: 'error',
 });
-const decodeResumePrepareResult = Schema.decodeUnknown(RenameResumePrepareResultSchema, {
+const decodeResumePrepareResult = Schema.decodeUnknownEffect(RenameResumePrepareResultSchema, {
   onExcessProperty: 'error',
 });
-const decodeResumeExecuteRequest = Schema.decodeUnknown(RenameResumeExecuteRequestSchema, {
+const decodeResumeExecuteRequest = Schema.decodeUnknownEffect(RenameResumeExecuteRequestSchema, {
   onExcessProperty: 'error',
 });
-const decodeResumeResult = Schema.decodeUnknown(RenameResumeResultSchema, {
+const decodeResumeResult = Schema.decodeUnknownEffect(RenameResumeResultSchema, {
   onExcessProperty: 'error',
 });
 const RENAME_HISTORY_PAGE_SIZE = 25;
