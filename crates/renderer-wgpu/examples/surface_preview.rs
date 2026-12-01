@@ -165,7 +165,10 @@ fn run() -> Result<(), String> {
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|error| format!("readback failed: {error}"))?;
-    let pixels = readback.slice(..).get_mapped_range();
+    let pixels = readback
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| format!("readback mapping failed: {error}"))?;
 
     let mut ppm = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
     for rgba in pixels.chunks_exact(4) {

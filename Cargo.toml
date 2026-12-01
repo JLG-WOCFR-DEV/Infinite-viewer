@@ -117,7 +117,7 @@ tokio = { version = "1.49.0", features = [ "rt-multi-thread", "sync", "time" ] }
 tracing = "0.1.44"
 uuid = { version = "1.23.0", features = [ "serde", "v4" ] }
 walkdir = "2.5.0"
-wgpu = "29.0.3"
+wgpu = "30.0.2"
 windows-sys = "0.61.2"
 windows = { version = "0.62.2", default-features = false }
 libc = "0.2.189"

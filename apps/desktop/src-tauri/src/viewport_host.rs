@@ -311,6 +311,7 @@ impl ViewportHost {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|error| format!("failed to request wgpu adapter: {error}"))?;
@@ -353,6 +354,7 @@ impl ViewportHost {
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
 
@@ -402,6 +404,7 @@ impl ViewportHost {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&self.surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .map_err(|error| format!("failed to request replacement wgpu adapter: {error}"))?;
@@ -697,7 +700,7 @@ impl ViewportHost {
         self.queue.submit(Some(encoder.finish()));
         self.renderer
             .record_frame_time(frame_started.elapsed().saturating_sub(surface_wait));
-        output.present();
+        self.queue.present(output);
 
         Ok(self.sync_result())
     }
