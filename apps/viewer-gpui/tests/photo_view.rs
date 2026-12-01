@@ -247,6 +247,32 @@ fn canvas_pointer_and_history_buttons_share_the_persisted_gesture(cx: &mut TestA
     assert_eq!(cursor(), 0);
     click(cx, "canvas-redo");
     assert_eq!(cursor(), 1);
+    click(cx, "canvas-frame-new");
+    assert!(
+        cx.update_window(window, |_, w, cx| w.input("Été à Nantes", cx))
+            .is_ok()
+    );
+    support::draw(cx, window);
+    click(cx, "canvas-frame-save");
+    assert_eq!(cursor(), 2);
+    let db = rusqlite::Connection::open(data.path().join("canvas.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let (id, title): ([u8; 16], String) = db
+        .query_row("SELECT id,title FROM frame_edits WHERE step=2", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(title, "Été à Nantes");
+    let label_id = format!("frame-{}", uuid::Uuid::from_bytes(id));
+    assert!(
+        cx.update_window(window, |_, w, cx| w
+            .click(ui_kit::SharedString::from(label_id), cx))
+            .is_ok()
+    );
+    support::draw(cx, window);
+    click(cx, "canvas-frame-remove");
+    assert_eq!(cursor(), 3);
+    click(cx, "canvas-undo");
+    assert_eq!(cursor(), 2);
 }
 
 /// 50,000 real directory entries sharing one valid HDR fixture. Separate inodes limit the link count.

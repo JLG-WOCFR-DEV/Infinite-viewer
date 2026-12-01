@@ -559,7 +559,7 @@ Les tailles sont des estimations en jours d'agent.
 - Les vignettes HDR sont préparées hors du fil d’interface, à 768 px de côté maximum. Le moteur compose
   les photos en f16 linéaire puis encode la scène pour l’écran. Focus reprend la texture de la photo ouverte.
 
-#### A10. Édition du Canvas (M4 en cours)
+#### A10. Édition du Canvas (M4)
 
 - Sur la page de 24 photos, glisser une photo déplace la sélection. Maj-clic ajoute ou retire une photo.
   Maj-glisser depuis le fond trace un rectangle de sélection. Les quatre poignées redimensionnent le groupe
@@ -575,7 +575,11 @@ Les tailles sont des estimations en jours d'agent.
   entre l’ensemble et le détail. Les décodages portent sur les représentants ou les photos visibles.
 - Le test GPUI ouvre un dossier de 50 000 entrées AVIF et vérifie le zoom, le déplacement et Annuler.
   Le benchmark optimisé `canvas_index` chronomètre séparément les requêtes de détail et de vue d’ensemble.
-- Restent au M4 les guides d’alignement et les cadres titrés.
+- Pendant le déplacement, les bords et les centres de la sélection s’accrochent à ceux des photos et cadres
+  visibles à moins de 6 pixels logiques. Les guides disparaissent au relâchement ou à l’annulation du geste.
+- « Nouveau cadre » entoure la sélection ou, si elle est vide, le centre de la vue. Saisir un titre et valider
+  avec Entrée ou « Enregistrer ». Cliquer sur le titre pour le renommer, encadrer la sélection actuelle ou
+  supprimer le cadre. Les cadres annotent une zone fixe du Canvas. Leur historique est commun à celui des photos.
 
 ### Piste B : mémoire et vitesse de décodage
 

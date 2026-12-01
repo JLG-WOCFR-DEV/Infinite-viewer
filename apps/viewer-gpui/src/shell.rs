@@ -214,6 +214,7 @@ pub struct Shell {
     /// Focus of the viewport region, where plain-key shortcuts apply.
     pane_focus: FocusHandle,
     search: TextFieldState,
+    frame_title: TextFieldState,
     sources: Entity<Table<SourceRows>>,
     catalog: CatalogState,
     menu_bar: Option<MenuBar>,
@@ -291,8 +292,14 @@ impl Shell {
         let focus = cx.focus_handle();
         let pane_focus = cx.focus_handle().tab_stop(true);
         let search = TextFieldState::new("Filtrer les sources…", window, cx);
+        let frame_title = TextFieldState::new("Titre du cadre", window, cx);
         let sources = cx.new(|cx| Table::new("sources", "Sources", SourceRows::new(), cx));
         let subscriptions = vec![
+            frame_title.subscribe(window, cx, |shell, event, _, cx| match event {
+                TextFieldEvent::Submitted => shell.save_frame(cx),
+                TextFieldEvent::Changed => cx.notify(),
+                _ => {}
+            }),
             search.subscribe(window, cx, |shell, event, _, cx| {
                 if event == TextFieldEvent::Changed {
                     let query = shell.search.value(cx);
@@ -359,6 +366,7 @@ impl Shell {
             focus,
             pane_focus,
             search,
+            frame_title,
             sources,
             catalog: CatalogState::Loading,
             menu_bar: ui_kit::menu_bar(cx),
@@ -789,6 +797,7 @@ impl Shell {
     }
 
     pub(crate) fn switch_layout(&mut self, mode: LayoutMode, window: &Window, cx: &mut Context<'_, Self>) {
+        self.canvas.draft = None;
         self.configure_gallery();
         self.host
             .switch_layout(mode, cx.reduce_motion() || window.last_input_was_keyboard());
@@ -1560,6 +1569,12 @@ impl Shell {
             let state = self.canvas.state.as_ref();
             bar = bar
                 .child(
+                    button("canvas-frame-new", "Nouveau cadre")
+                        .compact()
+                        .disabled(!self.canvas.ready() || self.host.canvas_layouts().moving())
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_frame(None, window, cx))),
+                )
+                .child(
                     button("canvas-undo", "Annuler")
                         .compact()
                         .disabled(self.canvas.busy || !state.is_some_and(|s| s.can_undo))
@@ -1962,6 +1977,9 @@ impl Render for Shell {
             .when_some(self.menu_bar.clone(), ParentElement::child)
             .child(self.toolbar(cx))
             .when(self.photos.is_some(), |el| el.child(self.layout_bar(cx)))
+            .when_some(self.canvas.draft, |el, (id, _)| {
+                el.child(self.frame_editor(id, cx))
+            })
             .child(
                 div()
                     .id("main")

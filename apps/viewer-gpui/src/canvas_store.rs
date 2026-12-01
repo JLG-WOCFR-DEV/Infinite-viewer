@@ -1,13 +1,14 @@
 //! A v2-owned journal. A gesture is one `SQLite` transaction, including all selected photos.
 //! The single worker preserves submission order across folder changes. Each board has its own cursor.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use native_path_key::NativePathKey;
 use rusqlite::{Connection, TransactionBehavior, params};
-use viewport_engine::CanvasPlacement;
+use uuid::Uuid;
+use viewport_engine::{CanvasPlacement, WorldRect};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -29,8 +30,15 @@ pub fn board_key(path: &Path, source: Option<uuid::Uuid>) -> Option<Vec<u8>> {
     Some(key)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub title: String,
+    pub bounds: WorldRect,
+}
+
 #[derive(Default)]
 pub struct Snapshot {
+    pub frames: BTreeMap<Uuid, Frame>,
     pub placements: HashMap<PathBuf, CanvasPlacement>,
     pub aspects: HashMap<PathBuf, f64>,
     pub revision: i64,
@@ -42,6 +50,7 @@ pub struct Snapshot {
 pub enum Operation {
     Read,
     Place(Vec<(PathBuf, CanvasPlacement, f64)>),
+    Frame(Uuid, Option<Frame>),
     Undo,
     Redo,
 }
@@ -120,6 +129,9 @@ fn open(data: Option<&Path>) -> Result<Connection, Error> {
     };
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS canvas_aspects(asset BLOB PRIMARY KEY,aspect REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS frame_edits (
+        board BLOB NOT NULL, step INTEGER NOT NULL, id BLOB NOT NULL, title TEXT,
+        x REAL,y REAL,w REAL,h REAL, PRIMARY KEY(board,step,id)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS boards (
         board BLOB PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS edits (
@@ -138,18 +150,44 @@ fn execute(db: &mut Connection, board: &[u8], revision: i64, op: Operation) -> R
             Ok((r.get(0)?, r.get(1)?))
         })?;
     let mut last: i64 = tx.query_row(
-        "SELECT coalesce(max(step),0) FROM edits WHERE board=?",
+        "SELECT max(coalesce((SELECT max(step) FROM edits WHERE board=?1),0),coalesce((SELECT max(step) FROM frame_edits WHERE board=?1),0))",
         [board],
         |r| r.get(0),
     )?;
     let conflict = revision != version && !matches!(op, Operation::Read);
     if !conflict {
+        if matches!(op, Operation::Frame(..))
+            || matches!(&op, Operation::Place(changes) if !changes.is_empty())
+        {
+            tx.execute(
+                "DELETE FROM frame_edits WHERE board=? AND step>?",
+                params![board, cursor],
+            )?;
+            tx.execute(
+                "DELETE FROM edits WHERE board=? AND step>?",
+                params![board, cursor],
+            )?;
+        }
         let next = match op {
-            Operation::Place(changes) if !changes.is_empty() => {
+            Operation::Frame(id, frame) => {
+                let (title, rect) = frame.map_or((None, [0.0; 4]), |f| (Some(f.title), f.bounds.to_xywh()));
                 tx.execute(
-                    "DELETE FROM edits WHERE board=? AND step>?",
-                    params![board, cursor],
+                    "INSERT INTO frame_edits VALUES (?,?,?,?,?,?,?,?)",
+                    params![
+                        board,
+                        cursor + 1,
+                        id.as_bytes().as_slice(),
+                        title,
+                        rect[0],
+                        rect[1],
+                        rect[2],
+                        rect[3]
+                    ],
                 )?;
+                last = cursor + 1;
+                Some(last)
+            }
+            Operation::Place(changes) if !changes.is_empty() => {
                 let mut insert = tx.prepare("INSERT INTO edits VALUES (?,?,?,?,?,?)")?;
                 for (path, place, aspect) in changes {
                     let key = NativePathKey::from_absolute_path(&path)?;
@@ -210,6 +248,20 @@ fn execute(db: &mut Connection, board: &[u8], revision: i64, op: Operation) -> R
             );
         }
     }
+    {
+        let mut stmt = tx.prepare("SELECT id,title,x,y,w,h,max(step) FROM frame_edits WHERE board=? AND step<=? GROUP BY id HAVING title IS NOT NULL")?;
+        let mut rows = stmt.query(params![board, cursor])?;
+        while let Some(row) = rows.next()? {
+            let id = Uuid::from_bytes(row.get(0)?);
+            state.frames.insert(
+                id,
+                Frame {
+                    title: row.get(1)?,
+                    bounds: WorldRect::from_xywh(row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?),
+                },
+            );
+        }
+    }
     tx.commit()?;
     Ok(state)
 }
@@ -217,6 +269,44 @@ fn execute(db: &mut Connection, board: &[u8], revision: i64, op: Operation) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_history_interleaves_with_photos_across_reopen() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let mut db = open(Some(root.path()))?;
+        let id = Uuid::new_v4();
+        let frame = Frame {
+            title: "Été".into(),
+            bounds: WorldRect::from_xywh(-20.0, 12.0, 100.0, 80.0),
+        };
+        execute(&mut db, b"A", 0, Operation::Frame(id, Some(frame.clone())))?;
+        let photo = (
+            root.path().join("a.jpg"),
+            CanvasPlacement {
+                center: [0.0, 0.0],
+                width: 42.0,
+            },
+            1.0,
+        );
+        execute(&mut db, b"A", 1, Operation::Place(vec![photo]))?;
+        execute(&mut db, b"A", 2, Operation::Frame(id, None))?;
+        drop(db);
+        let mut db = open(Some(root.path()))?;
+        assert!(execute(&mut db, b"A", 0, Operation::Read)?.frames.is_empty());
+        let restored = execute(&mut db, b"A", 3, Operation::Undo)?;
+        assert_eq!(restored.frames.get(&id), Some(&frame));
+        assert_eq!(restored.placements.len(), 1);
+        execute(&mut db, b"A", 4, Operation::Undo)?;
+        let renamed = Frame {
+            title: "Hiver".into(),
+            ..frame
+        };
+        let state = execute(&mut db, b"A", 5, Operation::Frame(id, Some(renamed.clone())))?;
+        assert!(!state.can_redo && state.placements.is_empty());
+        assert_eq!(state.frames.get(&id), Some(&renamed));
+        assert!(execute(&mut db, b"B", 0, Operation::Read)?.frames.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn grouped_history_survives_reopen_and_branches_atomically() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;

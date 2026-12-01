@@ -13,12 +13,15 @@ pub struct CanvasPlacement {
 
 pub type CanvasPlacements = BTreeMap<usize, CanvasPlacement>;
 
+mod alignment;
+
 enum Gesture {
     Transform {
         start: Vec2,
         camera: Camera,
         originals: CanvasPlacements,
         grip: Option<SelectionResize>,
+        alignment: Option<alignment::Targets>,
     },
     Marquee {
         shape: SelectionMarquee,
@@ -32,6 +35,8 @@ pub(super) struct Editor {
     preview: CanvasPlacements,
     pub(super) selected: BTreeSet<usize>,
     gesture: Option<Gesture>,
+    guides: [Option<WorldRect>; 2],
+    frames: Vec<WorldRect>,
 }
 
 impl Editor {
@@ -105,6 +110,50 @@ impl PhotoLayouts {
     #[must_use]
     pub fn canvas_cell(&self, i: usize) -> Option<WorldRect> {
         self.window.get(&i).copied()
+    }
+
+    pub fn set_canvas_frames(&mut self, frames: Vec<WorldRect>) {
+        self.canvas.frames = frames;
+    }
+
+    #[must_use]
+    pub const fn canvas_guides(&self) -> &[Option<WorldRect>; 2] {
+        &self.canvas.guides
+    }
+
+    #[must_use]
+    pub fn project_frame(&self, rect: WorldRect) -> Option<WorldRect> {
+        if self.mode != LayoutMode::Canvas || self.moving() || !self.canvas_view().intersects(rect) {
+            return None;
+        }
+        let camera = self.canvas_camera();
+        let corner = camera
+            .world_to_screen(DVec2::new(rect.min_x, rect.min_y))
+            .as_dvec2();
+        Some(WorldRect::from_xywh(
+            corner.x,
+            corner.y,
+            rect.width() * camera.zoom(),
+            rect.height() * camera.zoom(),
+        ))
+    }
+
+    /// Enclose the selection with 16 logical pixels of padding, or use the middle of the viewport.
+    #[must_use]
+    pub fn new_frame_bounds(&self) -> WorldRect {
+        let c = self.canvas_camera();
+        if let Some(rect) = self.canvas_selection_bounds() {
+            let view = self.canvas_view();
+            return WorldRect::from_xywh(
+                view.min_x + rect.min_x / c.zoom(),
+                view.min_y + rect.min_y / c.zoom(),
+                rect.width() / c.zoom(),
+                rect.height() / c.zoom(),
+            )
+            .expanded(16.0 / c.zoom());
+        }
+        let view = self.canvas_view();
+        WorldRect::from_center_size(view.center(), [view.width() * 0.6, view.height() * 0.6])
     }
 
     fn canvas_camera(&self) -> Camera {
@@ -219,7 +268,24 @@ impl PhotoLayouts {
                 })
             })
             .collect();
+        let alignment = self
+            .canvas_selection_bounds()
+            .filter(|_| grip.is_none())
+            .map(|source| {
+                let viewport =
+                    WorldRect::from_xywh(0.0, 0.0, f64::from(self.size[0]), f64::from(self.size[1]));
+                let targets = self
+                    .destination()
+                    .into_iter()
+                    .filter(|p| usize::try_from(p.key).is_ok_and(|i| !self.canvas.selected.contains(&i)))
+                    .map(|p| p.rect)
+                    .filter(|r| viewport.intersects(*r))
+                    .chain(self.canvas.frames.iter().filter_map(|r| self.project_frame(*r)))
+                    .collect();
+                alignment::Targets { source, targets }
+            });
         self.canvas.gesture = Some(Gesture::Transform {
+            alignment,
             start: point,
             camera,
             originals,
@@ -239,12 +305,19 @@ impl PhotoLayouts {
                 start,
                 camera,
                 originals,
+                alignment,
                 grip,
             }) => {
-                let delta = camera.screen_to_world(current) - camera.screen_to_world(*start);
+                self.canvas.guides = [None; 2];
+                let mut delta = camera.screen_to_world(current) - camera.screen_to_world(*start);
                 if current.distance(*start) < 3.0 {
                     self.canvas.preview.clear();
                     return true;
+                }
+                if let Some(targets) = alignment {
+                    let (correction, guides) = targets.snap((current - *start).as_dvec2());
+                    delta += correction / camera.zoom();
+                    self.canvas.guides = guides;
                 }
                 let factor = grip
                     .and_then(|g| g.factor(camera.screen_to_world(current)))
@@ -280,6 +353,7 @@ impl PhotoLayouts {
     }
 
     pub fn finish_canvas_gesture(&mut self) -> CanvasPlacements {
+        self.canvas.guides = [None; 2];
         self.canvas.gesture = None;
         let edits = std::mem::take(&mut self.canvas.preview);
         self.canvas.placed.extend(edits.clone());
@@ -287,6 +361,7 @@ impl PhotoLayouts {
     }
 
     pub fn cancel_canvas_gesture(&mut self) -> bool {
+        self.canvas.guides = [None; 2];
         let Some(gesture) = self.canvas.gesture.take() else {
             return false;
         };
@@ -302,6 +377,47 @@ impl PhotoLayouts {
 mod tests {
     use super::*;
     use crate::{LayoutPhoto, PhotoViewCommand};
+
+    #[test]
+    fn frame_edges_snap_in_screen_pixels_at_zoom_and_clear_on_release() -> Result<(), &'static str> {
+        let mut scene = PhotoLayouts::default();
+        scene.geometry([600.0, 400.0], None);
+        scene.items(
+            vec![LayoutPhoto {
+                index: 0,
+                aspect: 1.0,
+            }],
+            0,
+            None,
+        );
+        scene.switch(LayoutMode::Canvas, true);
+        scene.zoom([300.0, 200.0], 1.0);
+        let mut rect = scene.poses()[0].rect;
+        let start = rect.center();
+        let displacement = 30.0;
+        let view = scene.canvas_view();
+        let zoom = scene.canvas_camera().zoom();
+        rect = rect.translated(displacement, displacement);
+        let frame = WorldRect::from_xywh(
+            view.min_x + rect.min_x / zoom,
+            view.min_y + rect.min_y / zoom,
+            rect.width() / zoom,
+            rect.height() / zoom,
+        );
+        scene.set_canvas_frames(vec![frame]);
+        #[allow(clippy::cast_possible_truncation, reason = "logical pointer coordinates")]
+        let start = start.map(|v| v as f32);
+        assert!(scene.canvas_press(start, false));
+        scene.canvas_move([start[0] + 22.0, start[1] + 22.0]);
+        assert!(scene.canvas_guides().iter().all(Option::is_none));
+        scene.canvas_move([start[0] + 26.0, start[1] + 34.0]);
+        assert!(scene.canvas_guides().iter().all(Option::is_some));
+        let aligned = scene.canvas_selection_bounds().ok_or("selection")?;
+        assert!((aligned.min_x - rect.min_x).abs() < 0.001 && (aligned.min_y - rect.min_y).abs() < 0.001);
+        assert_eq!(scene.finish_canvas_gesture().len(), 1);
+        assert!(scene.canvas_guides().iter().all(Option::is_none));
+        Ok(())
+    }
 
     #[test]
     fn group_lasso_move_resize_and_cancel_at_zoom() -> Result<(), &'static str> {
