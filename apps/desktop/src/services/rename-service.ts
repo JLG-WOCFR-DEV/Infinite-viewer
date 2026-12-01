@@ -389,13 +389,13 @@ export function executeRenameResume(payload: RenameResumeExecuteRequest, expecte
       (cause) =>
         new RenameResumeServiceError('staleResume', 'La confirmation de reprise est invalide.', cause),
     ),
-    Effect.flatMap((request) =>
-      Effect.tryPromise({
+    Effect.flatMap((request) => {
+      const execute = () =>
+        e2eAdapter?.resumeExecute
+          ? e2eAdapter.resumeExecute(request)
+          : invoke<unknown>(RENAME_COMMANDS.resumeExecute, { payload: request });
+      return Effect.tryPromise({
         try: async () => {
-          const execute = () =>
-            e2eAdapter?.resumeExecute
-              ? e2eAdapter.resumeExecute(request)
-              : invoke<unknown>(RENAME_COMMANDS.resumeExecute, { payload: request });
           try {
             return await execute();
           } catch (cause: unknown) {
@@ -404,8 +404,8 @@ export function executeRenameResume(payload: RenameResumeExecuteRequest, expecte
           }
         },
         catch: normalizeResumeFailure,
-      }),
-    ),
+      });
+    }),
     Effect.flatMap(decodeResumeResult),
     Effect.flatMap((result) =>
       sameUuid(result.rootId, payload.rootId) &&

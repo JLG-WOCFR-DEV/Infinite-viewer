@@ -51,6 +51,12 @@ afterEach(() => {
   clearMocks();
 });
 
+const expectRejectedExtra = () =>
+  expect(Effect.runPromise(Effect.flip(listRenameOperations({ rootId: ROOT_ID })))).resolves.toMatchObject({
+    name: 'RenameOperationQueryServiceError',
+    code: 'unavailable',
+  } satisfies Partial<RenameOperationQueryServiceError>);
+
 describe('rename IPC service', () => {
   it('lists and loads only decoded root-scoped rename summaries', async () => {
     const cursor = `ivr1_${'11'.repeat(40)}`;
@@ -315,13 +321,6 @@ describe('rename IPC service', () => {
       nextCursor: null,
     }));
 
-    const expectRejectedExtra = () =>
-      expect(
-        Effect.runPromise(Effect.flip(listRenameOperations({ rootId: ROOT_ID }))),
-      ).resolves.toMatchObject({
-        name: 'RenameOperationQueryServiceError',
-        code: 'unavailable',
-      } satisfies Partial<RenameOperationQueryServiceError>);
     await expectRejectedExtra();
     expect(responseIndex).toBe(1);
     await expectRejectedExtra();

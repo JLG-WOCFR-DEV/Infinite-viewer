@@ -74,6 +74,11 @@ function isScanProgress(value: unknown): value is ScanProgress {
   );
 }
 
+async function readBase64Fixture(name: string): Promise<Buffer> {
+  const encoded = await readFile(join(process.cwd(), '../../tests/fixtures', name), 'utf8');
+  return Buffer.from(encoded.trim(), 'base64');
+}
+
 async function writeTinyPngCorpus(root: string, count: number): Promise<void> {
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -1171,17 +1176,8 @@ describe('Infinite Viewer native desktop smoke', () => {
       const platformFixtures =
         process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
           ? [
-              writeFile(
-                join(scanRoot, 'reference.heic'),
-                Buffer.from(
-                  (
-                    await readFile(
-                      join(process.cwd(), '../../tests/fixtures/macos-imageio-tiny.heic.b64'),
-                      'utf8',
-                    )
-                  ).trim(),
-                  'base64',
-                ),
+              readBase64Fixture('macos-imageio-tiny.heic.b64').then((bytes) =>
+                writeFile(join(scanRoot, 'reference.heic'), bytes),
               ),
             ]
           : [];
@@ -1202,71 +1198,23 @@ describe('Infinite Viewer native desktop smoke', () => {
           '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#ffcc44"/></svg>',
           'utf8',
         ),
-        writeFile(
-          join(scanRoot, 'reference.dds'),
-          Buffer.from(
-            (
-              await readFile(join(process.cwd(), '../../tests/fixtures/dds-dxt1-red-4x4.dds.b64'), 'utf8')
-            ).trim(),
-            'base64',
-          ),
+        readBase64Fixture('dds-dxt1-red-4x4.dds.b64').then((bytes) =>
+          writeFile(join(scanRoot, 'reference.dds'), bytes),
         ),
-        writeFile(
-          join(scanRoot, 'reference.svgz'),
-          Buffer.from(
-            (
-              await readFile(join(process.cwd(), '../../tests/fixtures/svgz-red-40x20.svgz.b64'), 'utf8')
-            ).trim(),
-            'base64',
-          ),
+        readBase64Fixture('svgz-red-40x20.svgz.b64').then((bytes) =>
+          writeFile(join(scanRoot, 'reference.svgz'), bytes),
         ),
-        writeFile(
-          join(scanRoot, 'reference.dng'),
-          Buffer.from(
-            (
-              await readFile(
-                join(process.cwd(), '../../tests/fixtures/dng-embedded-preview-32x32.dng.b64'),
-                'utf8',
-              )
-            ).trim(),
-            'base64',
-          ),
+        readBase64Fixture('dng-embedded-preview-32x32.dng.b64').then((bytes) =>
+          writeFile(join(scanRoot, 'reference.dng'), bytes),
         ),
-        writeFile(
-          join(scanRoot, 'reference.jp2'),
-          Buffer.from(
-            (
-              await readFile(
-                join(process.cwd(), '../../tests/fixtures/openjpeg-lossless-rgba-32x32.jp2.b64'),
-                'utf8',
-              )
-            ).trim(),
-            'base64',
-          ),
+        readBase64Fixture('openjpeg-lossless-rgba-32x32.jp2.b64').then((bytes) =>
+          writeFile(join(scanRoot, 'reference.jp2'), bytes),
         ),
-        writeFile(
-          join(scanRoot, 'reference.j2k'),
-          Buffer.from(
-            (
-              await readFile(
-                join(process.cwd(), '../../tests/fixtures/openjpeg-lossy-rgb-512x384.j2k.b64'),
-                'utf8',
-              )
-            ).trim(),
-            'base64',
-          ),
+        readBase64Fixture('openjpeg-lossy-rgb-512x384.j2k.b64').then((bytes) =>
+          writeFile(join(scanRoot, 'reference.j2k'), bytes),
         ),
-        writeFile(
-          join(scanRoot, 'reference.psd'),
-          Buffer.from(
-            (
-              await readFile(
-                join(process.cwd(), '../../tests/fixtures/upstream-psd-0.3.5-rle-alpha.psd.b64'),
-                'utf8',
-              )
-            ).trim(),
-            'base64',
-          ),
+        readBase64Fixture('upstream-psd-0.3.5-rle-alpha.psd.b64').then((bytes) =>
+          writeFile(join(scanRoot, 'reference.psd'), bytes),
         ),
         ...platformFixtures,
       ]);

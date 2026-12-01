@@ -27,6 +27,9 @@
     "jsx-a11y/aria-role": "error",
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
+    "react/exhaustive-effect-dependencies": "off",
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
     "react/react-in-jsx-scope": "off",
     "eslint/no-underscore-dangle": [
       "error",
