@@ -63,11 +63,11 @@ const focusNavigation = await readFile(resolve('apps/desktop/src/hooks/use-focus
 const catalog = await readFile(resolve('crates/catalog-store/src/lib.rs'), 'utf8');
 
 assert(
-  viewportContract.includes("Schema.Literal('grid', 'canvas', 'compare', 'focus')"),
+  viewportContract.includes("Schema.Literals(['grid', 'canvas', 'compare', 'focus'])"),
   'Compare/Focus layout contract missing',
 );
 assert(viewportContract.includes('active: Schema.Boolean'), 'Active scene asset contract missing');
-assert(viewportContract.includes('itemId: Schema.UUID'), 'Focus item identity contract missing');
+assert(viewportContract.includes('itemId: UuidSchema'), 'Focus item identity contract missing');
 assert(renderer.includes('LayoutMode::Focus'), 'Focus renderer path missing');
 assert(renderer.includes('FOCUS_PREVIEW_LOD: u16 = 640'), 'Focus LOD constant missing');
 assert(renderer.includes('scene_node_asset_indices'), 'Focus visibility mapping missing');

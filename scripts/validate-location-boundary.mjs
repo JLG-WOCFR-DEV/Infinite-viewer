@@ -16,7 +16,7 @@ const source = Object.fromEntries(
   await Promise.all(Object.entries(files).map(async ([name, path]) => [name, await readFile(path, 'utf8')])),
 );
 
-requireIncludes(source.browseContract, 'locationKey: Schema.UUID', files.browseContract);
+requireIncludes(source.browseContract, 'locationKey: UuidSchema', files.browseContract);
 requireExcludes(source.browseContract, 'absolutePath', files.browseContract);
 requireExcludes(source.app, 'absolutePath', files.app);
 requireExcludes(source.previewPipeline, 'absolutePath', files.previewPipeline);

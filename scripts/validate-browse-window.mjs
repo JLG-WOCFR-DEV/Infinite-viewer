@@ -161,9 +161,9 @@ async function validateSourceContracts() {
     files.viewportContract.includes("pageWindow: 'viewport_page_window'"),
     'typed viewport page command is missing',
   );
-  assert(files.viewportContract.includes('itemId: Schema.UUID'), 'Viewport items must use location UUIDs');
+  assert(files.viewportContract.includes('itemId: UuidSchema'), 'Viewport items must use location UUIDs');
   assert(
-    files.viewportContract.includes('visibleItemIds: Schema.Array(Schema.UUID)'),
+    files.viewportContract.includes('visibleItemIds: Schema.Array(UuidSchema)'),
     'Viewport visibility must report item identities',
   );
   assert(files.appContract.includes('pub layout_index: usize'), 'Rust payload layout index is missing');
