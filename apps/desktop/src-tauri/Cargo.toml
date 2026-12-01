@@ -54,7 +54,7 @@ unimplemented = "deny"
 unwrap_used = "deny"
 
 [build-dependencies]
-tauri-build = { version = "2.6.0", features = [  ] }
+tauri-build = { version = "2.8.0", features = [  ] }
 
 [dependencies]
 atlas-accessibility-bridge = { package = "infinite-viewer-accessibility-bridge", path = "../../../crates/accessibility-bridge" }
@@ -81,8 +81,8 @@ glam.workspace = true
 rusqlite = { workspace = true, features = [ "backup" ] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2.11.2", features = [ "macos-private-api" ] }
-tauri-plugin-dialog = "2.7.1"
+tauri = { version = "2.13.0", features = [ "macos-private-api" ] }
+tauri-plugin-dialog = "2.9.0"
 tauri-plugin-wdio = { version = "1", optional = true }
 tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 thiserror.workspace = true
@@ -99,10 +99,10 @@ tokio = { workspace = true, features = [ "macros" ] }
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gdk = "0.18.2"
-gdkx11 = "0.18.2"
-glib = "0.18.5"
-gtk = "0.18.2"
+gdk = "0.19.0"
+gdkx11 = "0.19.0"
+glib = "0.22.0"
+gtk = "0.19.0"
 raw-window-handle.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

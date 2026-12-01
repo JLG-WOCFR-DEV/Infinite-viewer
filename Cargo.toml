@@ -47,6 +47,7 @@ members = [
   "crates/svg-codec",
   "crates/viewport-engine",
 ]
+exclude = [ "third_party/tauri-plugin-wdio-webdriver" ]
 
 [workspace.package]
 version = "0.0.1"
@@ -120,6 +121,10 @@ wgpu = "29.0.3"
 windows-sys = "0.61.2"
 windows = { version = "0.62.2", default-features = false }
 libc = "0.2.189"
+
+[patch.crates-io]
+# E2E-only embedded WebDriver; see third_party/tauri-plugin-wdio-webdriver/Cargo.toml.
+tauri-plugin-wdio-webdriver = { path = "third_party/tauri-plugin-wdio-webdriver" }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }

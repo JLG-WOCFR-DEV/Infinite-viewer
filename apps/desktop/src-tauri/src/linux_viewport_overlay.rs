@@ -24,7 +24,6 @@ use std::thread_local;
 use std::time::{Duration, Instant};
 
 use gdk::{EventMask, ModifierType, ScrollDirection, WindowAttr, WindowType, WindowWindowClass};
-use glib::ObjectExt;
 use gtk::prelude::*;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
