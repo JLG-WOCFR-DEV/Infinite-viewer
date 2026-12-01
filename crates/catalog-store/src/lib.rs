@@ -10019,6 +10019,91 @@ mod tests {
         Ok(())
     }
 
+    /// Catalogue written by the bundled `SQLite` that shipped before `rusqlite` 0.41 (3.53.x).
+    const LEGACY_SQLITE_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/catalog-v15-sqlite-3.53.2.sqlite3"
+    );
+    const LEGACY_FIXTURE_ROOT_ID: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001);
+    const LEGACY_FIXTURE_ASSET_ID: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002);
+
+    /// Regenerates the committed legacy catalogue. Run it only with the `SQLite` release the
+    /// fixture name records:
+    /// `cargo test -p infinite-viewer-catalog-store --lib -- --ignored write_legacy_sqlite_fixture`
+    #[test]
+    #[ignore = "writes the committed legacy SQLite fixture"]
+    fn write_legacy_sqlite_fixture() -> Result<(), Box<dyn std::error::Error>> {
+        let path = PathBuf::from(LEGACY_SQLITE_FIXTURE);
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        {
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(path))?;
+            let sqlite_version: String =
+                store
+                    .connection
+                    .query_row("SELECT sqlite_version()", [], |row| row.get(0))?;
+            assert_eq!(sqlite_version, "3.53.2");
+            store.upsert_root(&RootRecord {
+                id: LEGACY_FIXTURE_ROOT_ID,
+                path: test_absolute_root("legacy-library"),
+                volume_id: Some("volume-1".to_owned()),
+                created_at: 1,
+            })?;
+            store.upsert_asset(&test_asset(LEGACY_FIXTURE_ASSET_ID))?;
+            store.upsert_asset_location(&AssetLocationRecord {
+                asset_id: LEGACY_FIXTURE_ASSET_ID,
+                root_id: LEGACY_FIXTURE_ROOT_ID,
+                relative_path: PathBuf::from("Bretagne/cote-sauvage.jpg"),
+                file_id: None,
+                byte_size: 12_000_000,
+                modified_at: 2,
+                last_seen_at: 3,
+            })?;
+            store.replace_search_document(&SearchDocument {
+                asset_id: LEGACY_FIXTURE_ASSET_ID,
+                file_name: "cote-sauvage.jpg".to_owned(),
+                path: "Bretagne/cote-sauvage.jpg".to_owned(),
+                tags: "Bretagne mer littoral".to_owned(),
+                metadata: "Nikon 50mm".to_owned(),
+            })?;
+            store.set_asset_note(LEGACY_FIXTURE_ASSET_ID, "legacy note")?;
+            store.quick_check()?;
+            store.connection.execute_batch("VACUUM")?;
+        }
+        // Closing the last WAL connection checkpoints into the main database file.
+        assert!(!PathBuf::from(format!("{LEGACY_SQLITE_FIXTURE}-wal")).exists());
+        std::fs::remove_file(format!("{LEGACY_SQLITE_FIXTURE}.open-lock"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn opens_catalog_written_by_the_previous_bundled_sqlite() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("catalog.sqlite3");
+        std::fs::copy(LEGACY_SQLITE_FIXTURE, &path)?;
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(path))?;
+        store.quick_check()?;
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
+        assert_eq!(store.asset_count()?, 1);
+        assert!(store.asset_exists(LEGACY_FIXTURE_ASSET_ID)?);
+        assert_eq!(
+            store.search_asset_ids("Bretagne", 10)?,
+            vec![LEGACY_FIXTURE_ASSET_ID]
+        );
+        assert_eq!(
+            store.asset_note(LEGACY_FIXTURE_ASSET_ID)?.as_deref(),
+            Some("legacy note")
+        );
+        store.set_asset_note(LEGACY_FIXTURE_ASSET_ID, "rewritten by the current SQLite")?;
+        assert_eq!(
+            store.asset_note(LEGACY_FIXTURE_ASSET_ID)?.as_deref(),
+            Some("rewritten by the current SQLite")
+        );
+        store.quick_check()?;
+        Ok(())
+    }
+
     #[test]
     fn canvas_positions_are_atomic_root_scoped_upserted_and_returned_by_browse() -> Result<(), CatalogError> {
         let mut store = CatalogStore::open_in_memory(true)?;
@@ -14523,7 +14608,7 @@ mod tests {
         location_count: usize,
         leave_last_miss: bool,
     ) -> Result<u64, Box<dyn std::error::Error>> {
-        let (store, root_id, _generation) = file_type_candidate_store(location_count)?;
+        let (mut store, root_id, _generation) = file_type_candidate_store(location_count)?;
         let descriptor = file_type_descriptor("resume-cached-perf")?;
         store.connection.execute(
             "INSERT INTO file_type_detections (
@@ -14682,7 +14767,7 @@ mod tests {
     }
 
     fn file_type_candidate_sweep_vm_steps(location_count: usize) -> Result<u64, Box<dyn std::error::Error>> {
-        let (store, root_id, scan_id) = file_type_candidate_store(location_count)?;
+        let (mut store, root_id, scan_id) = file_type_candidate_store(location_count)?;
         let descriptor = file_type_descriptor("vm-steps")?;
         let callbacks = Arc::new(AtomicU64::new(0));
         let observed_callbacks = Arc::clone(&callbacks);
