@@ -254,25 +254,28 @@ impl ViewportHost {
             return None;
         };
         let headroom = layer.surface.headroom().effective();
-        let same = |other: &Arc<DecodedImage>, prepared_for: f32, follows: bool| {
-            Arc::ptr_eq(other, &image) && (!follows || (prepared_for - headroom).abs() < f32::EPSILON)
-        };
         let shown = self
             .shown
             .as_ref()
-            .is_some_and(|shown| same(&shown.image, shown.headroom, shown.follows_headroom));
+            .is_some_and(|shown| Arc::ptr_eq(&shown.image, &image));
         let preparing = self
             .preparing
             .as_ref()
-            .is_some_and(|(image, headroom)| same(image, *headroom, true));
+            .is_some_and(|(queued, _)| Arc::ptr_eq(queued, &image));
         if shown {
             self.preparing = None;
-            if let (Some(shown), Some((request, _))) = (&mut self.shown, &self.viewed)
-                && shown.request != *request
-            {
-                shown.request = *request;
-                self.effects.reveal();
-                self.force = true;
+            if let Some(shown) = &mut self.shown {
+                if shown.follows_headroom && (shown.headroom - headroom).abs() >= f32::EPSILON {
+                    shown.headroom = headroom;
+                    self.force = true;
+                }
+                if let Some((request, _)) = &self.viewed
+                    && shown.request != *request
+                {
+                    shown.request = *request;
+                    self.effects.reveal();
+                    self.force = true;
+                }
             }
             return None;
         }

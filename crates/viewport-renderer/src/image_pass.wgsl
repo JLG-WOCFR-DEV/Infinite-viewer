@@ -25,11 +25,20 @@ struct Uniforms {
     opacity: f32,
     surface: vec4<f32>,
     ring: vec4<f32>,
+    // ISO 21496-1 GPU gain map parameters (gm_inv_gamma.w > 0.5 when active).
+    gm_to_app: mat3x3<f32>,
+    gm_from_app: mat3x3<f32>,
+    gm_min: vec4<f32>,
+    gm_max: vec4<f32>,
+    gm_inv_gamma: vec4<f32>,
+    gm_base_offset: vec4<f32>,
+    gm_alt_offset: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var image: texture_2d<f32>;
 @group(0) @binding(2) var image_sampler: sampler;
+@group(0) @binding(3) var gain_map: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -93,13 +102,39 @@ fn compress(value: f32) -> f32 {
     return pq_eotf(e2 * source_max) / REFERENCE_WHITE_NITS;
 }
 
+// Evaluates an ISO 21496-1 gain map on the GPU for the current display headroom.
+fn apply_gain_map(colour: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if u.gm_inv_gamma.w <= 0.5 {
+        return colour;
+    }
+    let base_h = u.gm_min.w;
+    let alt_h = u.gm_max.w;
+    let diff = alt_h - base_h;
+    if abs(diff) < 1e-6 {
+        return colour;
+    }
+    var weight = clamp((log2(max(u.headroom, 1.0)) - base_h) / diff, 0.0, 1.0);
+    if alt_h < base_h {
+        weight = -weight;
+    }
+    if abs(weight) < 1e-6 {
+        return colour;
+    }
+    let encoded = clamp(textureSampleLevel(gain_map, image_sampler, uv, 0.0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let base_app = u.gm_to_app * colour;
+    let log_gain = u.gm_min.xyz + (u.gm_max.xyz - u.gm_min.xyz) * pow(encoded, u.gm_inv_gamma.xyz);
+    let gained_app = (base_app + u.gm_base_offset.xyz) * exp2(log_gain * weight) - u.gm_alt_offset.xyz;
+    return clamp(u.gm_from_app * gained_app, vec3<f32>(-65504.0), vec3<f32>(65504.0));
+}
+
 fn to_display(colour: vec3<f32>) -> vec3<f32> {
     let largest = max(colour.r, max(colour.g, colour.b));
     if largest <= 0.0 {
         return colour;
     }
     var mapped = largest;
-    if u.source_peak > u.headroom {
+    // When a gain map is active, it already adapts the image to u.headroom.
+    if u.gm_inv_gamma.w <= 0.5 && u.source_peak > u.headroom {
         mapped = compress(largest);
     }
     // Whatever the image declared, nothing leaves the working space above the display's peak.
@@ -165,7 +200,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     if coverage > 0.0 && texel.a > 0.0 {
         let alpha = min(texel.a, 1.0);
-        let shown = u.to_output * to_display(texel.rgb / alpha);
+        let gained = apply_gain_map(texel.rgb / alpha, uv);
+        let shown = u.to_output * to_display(gained);
         colour += (shown - u.background.rgb) * (alpha * (coverage - ring) * u.opacity);
     }
     colour += (u.ring.rgb - u.background.rgb) * ring;
@@ -191,7 +227,7 @@ fn fs_layer(in: VsOut) -> @location(0) vec4<f32> {
     let a = clamp(texel.a,0.0,1.0);
     let alpha = a*(coverage-ring);
     var colour = u.ring.rgb * ring;
-    if alpha > 0.0 { colour += alpha * (u.to_output * to_display(texel.rgb/a)); }
+    if alpha > 0.0 { colour += alpha * (u.to_output * to_display(apply_gain_map(texel.rgb / a, uv))); }
     let blur = min(14.0*u.surface.x,side*0.07);
     var shadow = 0.0;
     if blur > 0.0 {

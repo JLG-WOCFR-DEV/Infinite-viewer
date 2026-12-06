@@ -317,6 +317,34 @@ fn a_gain_map_follows_the_display_headroom() -> TestResult {
         greens.push(shown[1]);
     }
     assert!(greens[0] < greens[1] && greens[1] < greens[2], "{greens:?}");
+
+    // Upload once at SDR headroom and render at 1.0, 2.0, 4.0 without re-uploading:
+    // the fragment shader evaluates the ISO 21496-1 gain map dynamically on the GPU.
+    let (device, queue) = &gpu;
+    let prepared = prepare(&Arc::new(with_map.clone()), 1.0, NO_LIMIT)?;
+    assert!(
+        prepared.borrows_the_image(),
+        "opaque image with gain map stays zero-copy"
+    );
+    let mut pass = ImagePass::new(device, queue);
+    pass.set_image(device, queue, &prepared);
+    for headroom in [1.0_f32, 2.0, 4.0] {
+        let reference = with_map
+            .with_gain_map_applied(f64::from(headroom).log2())
+            .ok_or("a gain map")?;
+        let expected = mul_vec(
+            &to_srgb,
+            [reference[0], reference[1], reference[2]].map(|sample| f64::from(sample.to_f32())),
+        );
+        let snapshot = pass.render_offscreen(device, queue, (width, height), LINEAR, headroom)?;
+        let shown = rgb_at(&snapshot, 3, 3);
+        for channel in 0..3 {
+            assert!(
+                close(shown[channel], expected[channel], 0.01, 2e-3),
+                "dynamic GPU gain map at headroom {headroom}: {shown:?} against {expected:?}"
+            );
+        }
+    }
     Ok(())
 }
 

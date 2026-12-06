@@ -21,22 +21,29 @@ pub(super) enum Stage {
 struct Slot {
     last: Option<Uniforms>,
     source: wgpu::TextureView,
+    gain_map: wgpu::TextureView,
     uniforms: wgpu::Buffer,
     group: wgpu::BindGroup,
 }
 
 impl Slot {
-    fn new(device: &wgpu::Device, bindings: &Bindings, source: &wgpu::TextureView) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        bindings: &Bindings,
+        source: &wgpu::TextureView,
+        gain_map: &wgpu::TextureView,
+    ) -> Self {
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("layout tile uniforms"),
             size: size_of::<Uniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let group = bindings.group(device, source, &uniforms);
+        let group = bindings.group(device, source, gain_map, &uniforms);
         Self {
             last: None,
             source: source.clone(),
+            gain_map: gain_map.clone(),
             uniforms,
             group,
         }
@@ -67,7 +74,7 @@ impl SceneTarget {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let output = bindings.group(device, &view, &bindings.uniforms);
+        let output = bindings.group(device, &view, &bindings.empty_gain_map, &bindings.uniforms);
         Self {
             size: (width, height),
             view,
@@ -116,13 +123,17 @@ impl ImagePass {
                 pass.set_scissor_rect(left, top, width, height);
                 let loaded = tile.texture.as_ref().map_or(&self.empty, |t| &t.loaded);
                 let source = &loaded.view;
+                let gain_map = &loaded.gain_map_view;
                 if count == scene.slots.len() {
-                    scene.slots.push(Slot::new(device, &self.bindings, source));
+                    scene
+                        .slots
+                        .push(Slot::new(device, &self.bindings, source, gain_map));
                 }
                 let slot = &mut scene.slots[count];
-                if slot.source != *source {
+                if slot.source != *source || slot.gain_map != *gain_map {
                     slot.source = source.clone();
-                    slot.group = self.bindings.group(device, source, &slot.uniforms);
+                    slot.gain_map = gain_map.clone();
+                    slot.group = self.bindings.group(device, source, gain_map, &slot.uniforms);
                 }
                 uniforms.rect = tile.rect;
                 // A negative peak selects the neutral placeholder in the layer shader.
@@ -131,6 +142,7 @@ impl ImagePass {
                 } else {
                     -1.0
                 };
+                uniforms.gain_map = loaded.gain_map_params;
                 uniforms.opacity = tile.opacity;
                 uniforms.ring[3] = if tile.active {
                     1.5 * self.surface.scale

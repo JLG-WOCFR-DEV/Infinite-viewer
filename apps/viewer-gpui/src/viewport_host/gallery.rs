@@ -63,6 +63,8 @@ impl ThumbnailJob {
     }
 }
 
+const MAX_IN_FLIGHT_THUMBNAILS: usize = 4;
+
 #[derive(Default)]
 pub(super) struct Gallery {
     pub(super) layouts: PhotoLayouts,
@@ -75,7 +77,7 @@ pub(super) struct Gallery {
     pub(super) ticket: Option<Ticket>,
     thumbnails: HashMap<usize, Thumbnail>,
     failed: HashSet<usize>,
-    busy: Option<Cancellation>,
+    in_flight: HashMap<usize, Cancellation>,
     headroom: Option<f32>,
     pub(super) focus_pending: bool,
 }
@@ -83,7 +85,7 @@ pub(super) struct Gallery {
 impl Gallery {
     fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        if let Some(cancel) = self.busy.take() {
+        for (_, cancel) in self.in_flight.drain() {
             cancel.cancel();
         }
     }
@@ -226,12 +228,17 @@ impl ViewportHost {
         let layer = self.layer.as_ref()?;
         let headroom = layer.surface.headroom().effective();
         if g.headroom.is_some_and(|h| (h - headroom).abs() > f32::EPSILON) {
-            g.cancel();
-            g.thumbnails.retain(|_, t| !t.follows_headroom);
-            g.failed.clear();
+            // Regular thumbnails evaluate gain maps on the GPU directly from `target.headroom`;
+            // only baked 1x1 overview swatches need re-preparation when headroom changes.
+            if g.overview {
+                g.cancel();
+                g.thumbnails.retain(|_, t| !t.follows_headroom);
+                g.failed.clear();
+            }
+            self.force = true;
         }
         g.headroom = Some(headroom);
-        if !g.layouts.needs_scene() || g.busy.is_some() {
+        if !g.layouts.needs_scene() || g.in_flight.len() >= MAX_IN_FLIGHT_THUMBNAILS {
             return None;
         }
         let (index, path) = g
@@ -240,11 +247,13 @@ impl ViewportHost {
             .filter(|(i, _)| {
                 g.layouts.mode() != LayoutMode::Compare || *i == g.active || Some(*i) == g.reference
             })
-            .filter(|(i, _)| !g.thumbnails.contains_key(i) && !g.failed.contains(i))
+            .filter(|(i, _)| {
+                !g.thumbnails.contains_key(i) && !g.failed.contains(i) && !g.in_flight.contains_key(i)
+            })
             .min_by_key(|(i, _)| (*i != g.active, Some(*i) != g.reference, i.abs_diff(g.active)))?;
         let images = self.images.clone()?;
         let cancel = Cancellation::default();
-        g.busy = Some(cancel.clone());
+        g.in_flight.insert(*index, cancel.clone());
         Some(ThumbnailJob {
             overview: g.overview,
             edge: if g.overview {
@@ -270,7 +279,7 @@ impl ViewportHost {
         if g.generation != result.generation {
             return;
         }
-        g.busy = None;
+        g.in_flight.remove(&result.index);
         if let Some(thumbnail) = result.thumbnail {
             g.thumbnails.insert(result.index, thumbnail);
         } else {

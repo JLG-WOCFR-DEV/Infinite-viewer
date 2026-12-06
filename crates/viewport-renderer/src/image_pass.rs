@@ -8,6 +8,7 @@ use atlas_color_core::primaries::{Primaries, conversion};
 use atlas_color_core::transfer::srgb_eotf;
 use viewport_surface::{FrameTarget, ReadbackError, Snapshot, copy_to_buffer, read_staging, wgpu};
 
+use crate::prepare::{GainMapGpuParams, PreparedGainMap};
 use crate::{PreparedImage, output_mode};
 
 mod scene;
@@ -33,6 +34,8 @@ struct Uniforms {
     surface: [f32; 4],
     // Display-linear ring colour and its width in physical pixels.
     ring: [f32; 4],
+    // ISO 21496-1 GPU gain map parameters.
+    gain_map: GainMapGpuParams,
 }
 
 /// The primaries a surface colour space shows, which the pass converts to before it encodes.
@@ -91,6 +94,8 @@ pub fn fit_rect(image: (u32, u32), target: (u32, u32)) -> [u32; 4] {
 #[derive(Clone)]
 struct Loaded {
     view: wgpu::TextureView,
+    gain_map_view: wgpu::TextureView,
+    gain_map_params: GainMapGpuParams,
     bind_group: wgpu::BindGroup,
     size: (u32, u32),
     source_peak: f32,
@@ -101,6 +106,7 @@ struct Bindings {
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    empty_gain_map: wgpu::TextureView,
     mipmaps: Mipmaps,
 }
 
@@ -125,7 +131,7 @@ impl ImageUploader {
         self
     }
 
-    /// Uploads `prepared` with its mipmaps. **Blocks** while the GPU takes it: call it off the UI thread.
+    /// Uploads `prepared` with its mipmaps (and optional GPU gain map). **Blocks** while the GPU takes it: call it off the UI thread.
     #[must_use]
     pub fn upload(&self, prepared: &PreparedImage) -> UploadedImage {
         UploadedImage {
@@ -133,6 +139,7 @@ impl ImageUploader {
                 (&self.device, &self.queue),
                 (prepared.width(), prepared.height()),
                 prepared.bytes(),
+                prepared.gain_map(),
                 prepared.source_peak(),
                 self.band_bytes,
             ),
@@ -205,6 +212,7 @@ impl ImagePass {
                 },
                 texture_entry(1),
                 sampler_entry(2),
+                texture_entry(3),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -219,10 +227,12 @@ impl ImagePass {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
         });
+        let empty_gain_map = upload_gain_map_texture((device, queue), (1, 1), &[0; PIXEL_BYTES as usize]);
         let bindings = Arc::new(Bindings {
             layout: bind_group_layout,
             uniforms,
             sampler,
+            empty_gain_map,
             mipmaps: Mipmaps::new(device),
         });
         // One transparent pixel with an empty size: the pass then draws its background alone.
@@ -232,6 +242,7 @@ impl ImagePass {
                 (device, queue),
                 (1, 1),
                 &[0; PIXEL_BYTES as usize],
+                None,
                 1.0,
                 UPLOAD_BAND_BYTES,
             )
@@ -389,6 +400,7 @@ impl ImagePass {
                 ring[2],
                 if style.focused { 1.5 * style.scale } else { 0.0 },
             ],
+            gain_map: GainMapGpuParams::inactive(),
         }
     }
 
@@ -449,7 +461,8 @@ impl ImagePass {
             .placement
             .filter(|rect| self.image.is_some() && rect.iter().all(|edge| edge.is_finite()))
             .unwrap_or(fitted);
-        let uniforms = self.uniforms(target, rect, loaded.source_peak, self.surface, self.opacity);
+        let mut uniforms = self.uniforms(target, rect, loaded.source_peak, self.surface, self.opacity);
+        uniforms.gain_map = loaded.gain_map_params;
         queue.write_buffer(&self.bindings.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let bind_group = loaded.bind_group.clone();
         let pipeline = self.pipeline(device, target.format, Stage::Photo);
@@ -578,12 +591,42 @@ fn upload_in_bands(
     }
 }
 
+fn upload_gain_map_texture(
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    (width, height): (u32, u32),
+    bytes: &[u8],
+) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gain map"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TEXTURE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    upload_in_bands(
+        (device, queue),
+        &texture,
+        (width, height),
+        bytes,
+        UPLOAD_BAND_BYTES,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 impl Bindings {
     /// Uploads premultiplied `Rgba16Float` `bytes` of `size` pixels, with their mipmaps.
     fn group(
         &self,
         device: &wgpu::Device,
         view: &wgpu::TextureView,
+        gain_map_view: &wgpu::TextureView,
         uniforms: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -602,6 +645,10 @@ impl Bindings {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(gain_map_view),
+                },
             ],
         })
     }
@@ -611,6 +658,7 @@ impl Bindings {
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         (width, height): (u32, u32),
         bytes: &[u8],
+        gain_map: Option<&PreparedGainMap>,
         source_peak: f32,
         band_bytes: usize,
     ) -> Loaded {
@@ -637,9 +685,20 @@ impl Bindings {
         // The mipmap passes are submitted: once the GPU is done, what they used can go.
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.group(device, &view, &self.uniforms);
+        let (gain_map_view, gain_map_params) = gain_map.map_or_else(
+            || (self.empty_gain_map.clone(), GainMapGpuParams::inactive()),
+            |map| {
+                (
+                    upload_gain_map_texture((device, queue), (map.width, map.height), map.bytes()),
+                    map.params,
+                )
+            },
+        );
+        let bind_group = self.group(device, &view, &gain_map_view, &self.uniforms);
         Loaded {
             view,
+            gain_map_view,
+            gain_map_params,
             bind_group,
             size: (width, height),
             source_peak,

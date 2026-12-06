@@ -29,6 +29,7 @@
 //! A decode ahead is given up as soon as a request arrives for another file: the session is going elsewhere, and
 //! that request must not wait behind it in the worker. The worker stops as soon as it can (`decode-worker`).
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -51,6 +52,9 @@ pub const NEIGHBOUR_BYTES: u64 = 512 * 1024 * 1024;
 const GIVEN_UP_GRACE: Duration = Duration::from_millis(100);
 /// How many decoded neighbours are kept at most: the photo ahead and the one just left.
 const NEIGHBOURS: usize = 2;
+/// Cap for the in-memory `(path, max_edge) -> (FileStamp, PreviewKey)` index so repeated cache lookups
+/// avoid re-hashing unchanged files while keeping memory bounded.
+const MAX_KEY_INDEX_ENTRIES: usize = 16_384;
 
 /// Gives the worker's options for each launch, numbered from 0. Production always answers the same; tests start
 /// the first worker with a fault and its relaunch without.
@@ -217,6 +221,8 @@ struct Inner {
     neighbour_budget: AtomicU64,
     /// The decodes ahead that are running.
     ahead: Mutex<Vec<Arc<Ahead>>>,
+    /// Fast `(path, max_edge) -> (FileStamp, PreviewKey)` index to avoid full-file BLAKE3 hashing on revisits.
+    key_index: Mutex<HashMap<(PathBuf, u32), (FileStamp, PreviewKey)>>,
     /// Decodes asked of the worker.
     decodes: AtomicU64,
 }
@@ -366,6 +372,7 @@ impl ImageService {
                 neighbours: Mutex::new(Vec::new()),
                 neighbour_budget: AtomicU64::new(NEIGHBOUR_BYTES),
                 ahead: Mutex::new(Vec::new()),
+                key_index: Mutex::new(HashMap::new()),
                 decodes: AtomicU64::new(0),
             }),
         }
@@ -453,8 +460,15 @@ impl ImageService {
         {
             return Ok(Arc::clone(&current.image));
         }
+        if let Some(stamp) = FileStamp::of(path)
+            && let Some(neighbour) = lock(&self.inner.neighbours)
+                .iter()
+                .find(|entry| entry.path == path && entry.stamp == stamp)
+        {
+            return Ok(Arc::clone(&neighbour.image));
+        }
         if let Some((cache, max_edge)) = self.previews()
-            && let Some((key, _)) = identify(path, max_edge)
+            && let Some((key, _)) = self.identify_cached(path, max_edge)
             && let Ok(Some(image)) = cache.get(&key)
         {
             return Ok(Arc::new(image));
@@ -637,7 +651,7 @@ impl ImageService {
     #[must_use]
     pub fn preview(&self, ticket: Ticket, path: &Path) -> Option<ImageInfo> {
         let (cache, max_edge) = self.previews()?;
-        let (key, stamp) = identify(path, max_edge)?;
+        let (key, stamp) = self.identify_cached(path, max_edge)?;
         let found = cache.get(&key).unwrap_or_else(|error| {
             tracing::warn!(target: "images", %error, "the preview cache cannot be read");
             None
@@ -689,7 +703,7 @@ impl ImageService {
         let mut written = 0;
         for Unsaved { path, lookup, image } in unsaved {
             let known = lookup.map(|lookup| (lookup.key, lookup.stamp));
-            let Some((key, stamp)) = known.or_else(|| identify(&path, max_edge)) else {
+            let Some((key, stamp)) = known.or_else(|| self.identify_cached(&path, max_edge)) else {
                 continue;
             };
             if FileStamp::of(&path) != Some(stamp) {
@@ -796,6 +810,27 @@ impl ImageService {
     #[must_use]
     pub fn launches(&self) -> u64 {
         self.inner.launches.load(Ordering::Acquire)
+    }
+
+    /// Resolves `(PreviewKey, FileStamp)` using the in-memory stamp index first, avoiding full-file BLAKE3
+    /// hashing when `(len, modified)` is unchanged since the last lookup.
+    fn identify_cached(&self, path: &Path, max_edge: u32) -> Option<(PreviewKey, FileStamp)> {
+        let stamp = FileStamp::of(path)?;
+        let cache_key = (path.to_path_buf(), max_edge);
+        if let Some(&(cached_stamp, key)) = lock(&self.inner.key_index).get(&cache_key)
+            && cached_stamp == stamp
+        {
+            return Some((key, stamp));
+        }
+        let (key, hashed_stamp) = identify(path, max_edge)?;
+        if FileStamp::of(path) == Some(hashed_stamp) {
+            let mut index = lock(&self.inner.key_index);
+            if index.len() >= MAX_KEY_INDEX_ENTRIES && !index.contains_key(&cache_key) {
+                index.clear();
+            }
+            index.insert(cache_key, (hashed_stamp, key));
+        }
+        Some((key, hashed_stamp))
     }
 
     /// The running worker's session, if one runs. Tests use it to find leaked regions.

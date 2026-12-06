@@ -781,19 +781,18 @@ impl Shell {
     }
 
     fn load_thumbnail(&mut self, cx: &Context<'_, Self>) {
-        let Some(job) = self.host.next_thumbnail() else {
-            return;
-        };
-        let work = cx.background_executor().spawn(async move { job.run() });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.host.accept_thumbnail(result);
-                this.load_thumbnail(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        while let Some(job) = self.host.next_thumbnail() {
+            let work = cx.background_executor().spawn(async move { job.run() });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.host.accept_thumbnail(result);
+                    this.load_thumbnail(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn switch_layout(&mut self, mode: LayoutMode, window: &Window, cx: &mut Context<'_, Self>) {
