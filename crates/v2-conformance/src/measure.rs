@@ -34,7 +34,9 @@ impl WorkingImage {
     pub fn from_decoded(image: &decoded_image::DecodedImage) -> Self {
         let pixels = image
             .pixels()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|rgba| [rgba[0], rgba[1], rgba[2]].map(|v| f64::from(v.to_f32())))
             .collect();
         Self {

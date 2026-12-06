@@ -877,7 +877,7 @@ mod tests {
                 file_id: FileIdDisposition::UseObservation,
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -943,7 +943,7 @@ mod tests {
                 asset_id: asset(20),
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1012,8 +1012,8 @@ mod tests {
         let second = plan_reconciliation(&existing_locations, &[at_y, at_x])?;
 
         assert_eq!(actions_by_path(&first), actions_by_path(&second));
-        assert!(first.stale_locations.is_empty());
-        assert!(second.stale_locations.is_empty());
+        assert_eq!(first.stale_locations, [] as [LocationId; 0]);
+        assert_eq!(second.stale_locations, [] as [LocationId; 0]);
         assert!(
             first
                 .observations
@@ -1169,7 +1169,7 @@ mod tests {
                 asset_id: asset(10),
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1220,7 +1220,7 @@ mod tests {
                 asset_id: asset(10),
             }
         );
-        assert!(rename_plan.stale_locations.is_empty());
+        assert_eq!(rename_plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1346,7 +1346,7 @@ mod tests {
                 asset_id: asset(10),
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1409,7 +1409,7 @@ mod tests {
                 file_id: FileIdDisposition::UseObservation,
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1428,7 +1428,7 @@ mod tests {
                 asset: AssetTarget::Existing(asset(10)),
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1504,7 +1504,7 @@ mod tests {
                 asset: AssetTarget::Existing(asset(10)),
             }
         );
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1524,8 +1524,8 @@ mod tests {
                     asset: NewAssetToken::FileId(shared.clone()),
                 }
         }));
-        assert!(forward.stale_locations.is_empty());
-        assert!(reverse.stale_locations.is_empty());
+        assert_eq!(forward.stale_locations, [] as [LocationId; 0]);
+        assert_eq!(reverse.stale_locations, [] as [LocationId; 0]);
         Ok(())
     }
 
@@ -1544,7 +1544,7 @@ mod tests {
 
         let plan = plan_conservative_merge(&[], &observations)?;
         assert_eq!(plan.observations.len(), COUNT);
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         assert!(plan.stats.work_units <= COUNT.saturating_mul(6));
         Ok(())
     }
@@ -1608,7 +1608,7 @@ mod tests {
         let plan = plan_reconciliation(&existing_locations, &observations)?;
         let input_count = COUNT.saturating_mul(2);
         assert_eq!(plan.observations.len(), COUNT);
-        assert!(plan.stale_locations.is_empty());
+        assert_eq!(plan.stale_locations, [] as [LocationId; 0]);
         assert!(
             plan.stats.work_units <= input_count.saturating_mul(8),
             "planner exceeded its linear-work envelope: {} units for {input_count} inputs",

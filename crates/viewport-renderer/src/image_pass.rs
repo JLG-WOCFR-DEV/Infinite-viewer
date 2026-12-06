@@ -614,7 +614,7 @@ impl Bindings {
         source_peak: f32,
         band_bytes: usize,
     ) -> Loaded {
-        let levels = u32::BITS - width.max(height).max(1).leading_zeros();
+        let levels = width.max(height).max(1).bit_width();
         let size = wgpu::Extent3d {
             width,
             height,

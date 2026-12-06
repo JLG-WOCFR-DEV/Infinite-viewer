@@ -651,7 +651,7 @@ def evaluate_autotest(report: dict, platform_name: str = "macos") -> tuple[list[
         "not_gated": [item for item in every if item["check"] not in gated],
         "resize_atomic": f"{atomic}/{changes}",
         "layout_only_atomic": f"{sidebar.get('geometry_change_with_host_transaction') or 0}/{sidebar_changes}",
-        "layout_only_note": "gated on macOS since D5 (third_party/gpui-pre-apple); published elsewhere",
+        "layout_only_note": "gated on macOS since D5 (third_party/gpui-fast-apple); published elsewhere",
         "requested_transactions": {
             "resize": resize.get("geometry_change_with_requested_transaction"),
             "layout_only": sidebar.get("geometry_change_with_requested_transaction"),
@@ -1140,7 +1140,7 @@ def run_measure() -> int:
             **provenance(),
             "machine": machine(),
             "duration_s": round(time.perf_counter() - started, 2),
-            "pin": {"gpui-kit": "=0.9.1", "gpui-pre": "=0.3.12", "wgpu": "=30.0.1"},
+            "pin": {"gpui-kit": "=0.12.0", "gpui-fast": "=0.1.20", "wgpu": "=30.0.1"},
             "cargo_profile": PROFILE,
             "binary": binary,
             "startup": startup,

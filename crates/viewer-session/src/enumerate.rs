@@ -294,7 +294,9 @@ fn extension_bytes(file_name: &[u8], platform: NativePathPlatform) -> Option<Vec
                 return None;
             }
             let units = file_name
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect::<Vec<_>>();
             let dot = units.iter().rposition(|unit| *unit == u16::from(b'.'))?;

@@ -491,8 +491,7 @@ pub fn apple_gain_map(bytes: &[u8], max_pixels: u64) -> Option<AppleGainMap> {
     } else {
         // SAFETY: `metadata` is a valid CGImageMetadata; the XMP CFData is owned.
         Owned::new(unsafe { CGImageMetadataCreateXMPData(metadata, std::ptr::null()) })
-            .map(|xmp| copy_data(xmp.0))
-            .unwrap_or_default()
+            .map_or_default(|xmp| copy_data(xmp.0))
     };
     Some(AppleGainMap {
         kind,
@@ -788,7 +787,7 @@ fn draw(image: &Owned, width: usize, height: usize) -> Result<Vec<u16>, AppleFlo
 
 /// `CoreGraphics` bitmaps hold premultiplied alpha; the contract wants straight alpha.
 fn unpremultiply(pixels: &mut [u16]) {
-    for pixel in pixels.chunks_exact_mut(CHANNELS) {
+    for pixel in pixels.as_chunks_mut::<CHANNELS>().0 {
         let alpha = f16::from_bits(pixel[3]).to_f32();
         if alpha > 0.0 && alpha < 1.0 {
             for channel in &mut pixel[..3] {

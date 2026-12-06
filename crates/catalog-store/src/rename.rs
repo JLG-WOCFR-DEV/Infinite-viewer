@@ -174,7 +174,10 @@ impl UserRenameOperationCursor {
             .filter(|encoded| encoded.len() == Self::TOKEN_HEX_LENGTH && encoded.is_ascii())
             .ok_or(CatalogError::InvalidRenameOperationQuery)?;
         let mut payload = [0_u8; Self::TOKEN_PAYLOAD_BYTES];
-        for (target, pair) in payload.iter_mut().zip(encoded.as_bytes().chunks_exact(2)) {
+        for (target, pair) in payload
+            .iter_mut()
+            .zip(encoded.as_bytes().as_chunks::<2>().0.iter())
+        {
             let high = decode_cursor_hex_nibble(pair[0])?;
             let low = decode_cursor_hex_nibble(pair[1])?;
             *target = (high << 4) | low;

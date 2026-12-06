@@ -1,39 +1,18 @@
 [workspace]
 resolver = "2"
 exclude = [
-  "third_party/gpui-pre-apple",
-  "third_party/gpui-pre-macos",
-  "third_party/tauri-plugin-wdio-webdriver",
+  "third_party/gpui-fast-apple",
 ]
 members = [
-  "apps/desktop/src-tauri",
-  "apps/delivery-lab",
-  "apps/hdr-lab",
-  "apps/file-type-lab",
   "apps/viewer-gpui",
-  "crates/accessibility-bridge",
   "crates/avif-codec",
-  "crates/atlas-app",
-  "crates/atlas-bench",
-  "crates/board-text",
   "crates/cache-store",
-  "crates/capture-core",
+  "crates/catalog-store",
   "crates/color-core",
   "crates/color-management",
-  "crates/catalog-store",
   "crates/decode-worker",
   "crates/decoded-image",
-  "crates/delivery-core",
-  "crates/delivery-queue",
-  "crates/delivery-runtime",
   "crates/file-type-core",
-  "crates/file-type-coordinator",
-  "crates/file-type-protocol",
-  "crates/file-type-runtime-inventory",
-  "crates/file-type-runtime-layout",
-  "crates/file-type-scheduler",
-  "crates/file-type-supervisor",
-  "crates/file-type-worker",
   "crates/geometry-core",
   "crates/jpeg2000-codec",
   "crates/library-scanner",
@@ -44,85 +23,45 @@ members = [
   "crates/native-file-id",
   "crates/native-path-key",
   "crates/platform-image-codec",
-  "crates/platform-integration",
   "crates/preview-cache",
   "crates/psd-codec",
   "crates/raw-preview-codec",
-  "crates/provider-filen-cli",
-  "crates/provider-local-folder",
-  "crates/provider-pcloud",
-  "crates/provider-s3",
   "crates/reconciliation-core",
   "crates/rename-core",
-  "crates/rename-fs",
-  "crates/rename-runtime",
-  "crates/renderer-wgpu",
-  "crates/secret-store",
   "crates/svg-codec",
   "crates/ui-kit",
+  "crates/v2-conformance",
+  "crates/viewer-session",
   "crates/viewport-engine",
   "crates/viewport-renderer",
   "crates/viewport-surface",
-  "crates/viewer-session",
-  "crates/v2-conformance",
 ]
-# Packages built by `cargo check`, `cargo clippy`, `cargo test` and `cargo nextest run` when no
-# package or `--workspace` flag is given: the V1 closure (desktop shell, media worker, benchmark
-# harness, the Magika sidecar used by the shell, and their dependencies). Capture, delivery, cloud
-# providers, secret storage and the three labs stay members and are proved by the `quality`/`full`
-# local profiles, which name them explicitly, and by `npm run cargo:check:deferred`. The v2 members
-# (`apps/viewer-gpui`, `crates/ui-kit`, `crates/viewport-surface`, `crates/viewport-renderer`,
-# `crates/decoded-image`,
-# `crates/color-management`, `crates/media-decode`, `crates/media-transport`, `crates/decode-worker`,
-# `crates/preview-cache`, `crates/v2-conformance`, ADR 0035) are not default members either: V1 commands never compile GPUI. Use the `cargo v2-*` aliases.
+# The V1 Tauri desktop app and its exclusive crates are archived on branch `v1-archive` (`b9cc345`).
+# Default workspace commands target the v2 application and its active crates directly.
 default-members = [
-  "apps/desktop/src-tauri",
-  "crates/accessibility-bridge",
-  "crates/avif-codec",
-  "crates/atlas-app",
-  "crates/atlas-bench",
-  "crates/board-text",
-  "crates/cache-store",
-  "crates/catalog-store",
-  "crates/file-type-core",
-  "crates/file-type-coordinator",
-  "crates/file-type-protocol",
-  "crates/file-type-runtime-inventory",
-  "crates/file-type-runtime-layout",
-  "crates/file-type-scheduler",
-  "crates/file-type-supervisor",
-  "crates/file-type-worker",
-  "crates/geometry-core",
-  "crates/jpeg2000-codec",
-  "crates/library-scanner",
-  "crates/media-protocol",
-  "crates/media-worker",
-  "crates/native-file-id",
-  "crates/native-path-key",
-  "crates/platform-image-codec",
-  "crates/platform-integration",
-  "crates/psd-codec",
-  "crates/raw-preview-codec",
-  "crates/reconciliation-core",
-  "crates/rename-core",
-  "crates/rename-fs",
-  "crates/rename-runtime",
-  "crates/renderer-wgpu",
-  "crates/svg-codec",
+  "apps/viewer-gpui",
+  "crates/color-management",
+  "crates/decode-worker",
+  "crates/decoded-image",
+  "crates/media-decode",
+  "crates/media-transport",
+  "crates/preview-cache",
+  "crates/ui-kit",
+  "crates/v2-conformance",
   "crates/viewport-engine",
-  "crates/viewer-session",
+  "crates/viewport-renderer",
+  "crates/viewport-surface",
 ]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/JLG-WOCFR-DEV/Infinite-viewer"
 publish = false
 
 [workspace.dependencies]
-arboard = "=3.6.1"
 anyhow = "1.0.103"
 atlas-avif-codec = { package = "infinite-viewer-avif-codec", path = "crates/avif-codec" }
 atlas-jpeg2000-codec = { package = "infinite-viewer-jpeg2000-codec", path = "crates/jpeg2000-codec" }
@@ -131,7 +70,6 @@ atlas-raw-preview-codec = { package = "infinite-viewer-raw-preview-codec", path 
 base64 = "0.22.1"
 bytemuck = { version = "1.25.0", features = [ "derive" ] }
 blake3 = { version = "1.8.5", features = [ "serde" ] }
-core-foundation-sys = "0.8.7"
 cpu-time = "1.0.0"
 fs2 = "0.4.3"
 flate2 = { version = "1.1.10", default-features = false, features = [ "rust_backend" ] }
@@ -158,14 +96,6 @@ imageio = "0.9.1"
 hayro-jpeg2000 = { version = "0.4.0", default-features = false, features = [ "image", "std" ] }
 jxl-oxide = { version = "0.12.5", default-features = false, features = [ "image", "moxcms" ] }
 notify = "8.2.0"
-magika = "=1.1.0"
-ort = { version = "=2.0.0-rc.12", default-features = false, features = [
-  "api-24",
-  "load-dynamic",
-  "ndarray",
-  "std",
-] }
-parking_lot = "0.12.5"
 pollster = "0.4.0"
 raw-window-handle = "0.6.2"
 resvg = { version = "0.48.1", default-features = false, features = [
@@ -184,16 +114,14 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [ "ansi", "fmt", "std" ] }
 uuid = { version = "1.23.0", features = [ "serde", "v4" ] }
 walkdir = "2.5.0"
-wgpu = "29.0.3"
-# v2 (ADR 0035). GPUI Kit 0.9.1 pins gpui-pre =0.3.12, the crates.io snapshot of zed-industries/zed
-# d2a4fb6ded7c470be25d1541281da3882495b65b. If gpui-pre stops publishing, depend on that zed
-# revision by git and map `gpui-pre*` to the git crates with `[patch.crates-io]`: same code, checked through the
-# `zed-rev` metadata (phase 0 chrome spike report, section 4). Upgrades follow ADR 0035: at most monthly, one
-# gpui-kit minor at a time, as their own change.
-gpui-kit = "=0.9.1"
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12" }
-# The exact wgpu GPUI renders with on Linux, so an X11 fallback can share its device. V1 stays on `wgpu` 29.
+# v2 (ADR 0035, updated 2026-12-04): GPUI Kit 0.12.0 with the `gpui-fast` 0.1.20 retained/incremental backend.
+# Upgrades remain pinned with `=` and gated by headless UI tests, AX snapshot and surface autotest.
+gpui-kit = { version = "=0.12.0", default-features = false, features = [
+  "gpui-fast",
+  "component",
+  "assets",
+] }
+# WebGPU / wgpu 30 for the native HDR viewport surface and renderer.
 wgpu-v2 = { package = "wgpu", version = "=30.0.1" }
 windows-sys = "0.61.2"
 windows = { version = "0.62.2", default-features = false }
@@ -217,16 +145,9 @@ todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
 
-# Local double-click synthesis for tauri-plugin-wdio-webdriver 1.4.0.
-# The published crate emits click on pointer-up and never dblclick. See
-# third_party/tauri-plugin-wdio-webdriver/PATCH.md.
 [patch.crates-io]
-tauri-plugin-wdio-webdriver = { path = "third_party/tauri-plugin-wdio-webdriver" }
-# D5: GPUI's Metal renderer also honours its layer's presentsWithTransaction (third_party/gpui-pre-apple/PATCH.md).
-gpui-pre-apple = { path = "third_party/gpui-pre-apple" }
-# gpui-pre-macos 0.3.12 calls `Option::map_or_default`, which the pinned Rust 1.96 does not have
-# (third_party/gpui-pre-macos/PATCH.md).
-gpui-pre-macos = { path = "third_party/gpui-pre-macos" }
+# D5: GPUI Fast's Metal renderer also honours its layer's presentsWithTransaction (third_party/gpui-fast-apple/PATCH.md).
+gpui-fast-apple = { path = "third_party/gpui-fast-apple" }
 
 # v2 release candidates (point 4 of the macOS refocus, measured before one becomes the product build). `release`
 # stays as it is: the frozen V1 builds with it.

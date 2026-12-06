@@ -126,8 +126,11 @@ impl GalleryMotion {
                 })
             })
             .collect();
-        motion.duration =
-            Some(SPRING_SECONDS + f32::from(rings.iter().copied().max().unwrap_or(0)) * RING_DELAY_SECONDS);
+        motion.duration = Some(f32::mul_add(
+            f32::from(rings.iter().copied().max().unwrap_or(0)),
+            RING_DELAY_SECONDS,
+            SPRING_SECONDS,
+        ));
         motion.rings = Some(rings);
         motion
     }

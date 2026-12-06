@@ -391,8 +391,22 @@ mod tests {
         let decoded = decode_jpeg2000_preview(&j2k, 128, 512 * 384)?;
         assert_eq!((decoded.width, decoded.height), (128, 96));
         assert_eq!(decoded.rgba.len(), 128 * 96 * 4);
-        assert!(decoded.rgba.chunks_exact(4).all(|pixel| pixel[3] == u8::MAX));
-        assert!(decoded.rgba.chunks_exact(4).any(|pixel| pixel[0] != pixel[1]));
+        assert!(
+            decoded
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == u8::MAX)
+        );
+        assert!(
+            decoded
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] != pixel[1])
+        );
         Ok(())
     }
 
@@ -428,7 +442,7 @@ mod tests {
         assert_eq!(decoded.metadata.bit_depth, 16);
         assert_eq!(decoded.colour, Jpeg2000Colour::Srgb);
         // The generator's ramp, recovered exactly from the lossless codestream.
-        for (index, pixel) in decoded.samples.chunks_exact(3).enumerate() {
+        for (index, pixel) in decoded.samples.as_chunks::<3>().0.iter().enumerate() {
             let (x, y) = (u32::try_from(index % 64)?, u32::try_from(index / 64)?);
             let expected = [20_000 + x * 5 + y * 1_000, 40_000 - x * 3, 1_000 * y + x];
             for (sample, code) in pixel.iter().zip(expected) {
@@ -442,7 +456,9 @@ mod tests {
         // 8 bits would merge the red ramp's 5-code steps; 16 bits keep all 64 levels of the first row.
         let reds: std::collections::BTreeSet<u32> = decoded
             .samples
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .take(64)
             .map(|p| p[0].to_bits())
             .collect();

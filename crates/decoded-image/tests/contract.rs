@@ -436,7 +436,7 @@ fn the_cpu_reference_resamples_the_map_and_applies_it_in_the_application_primari
     )?;
     let image = working_image(4, 1, [0.25, 0.25, 0.25], map)?;
     let gained = image.with_gain_map_applied(2.0).ok_or("no gain map")?;
-    let reds: Vec<f32> = gained.chunks_exact(4).map(|p| p[0].to_f32()).collect();
+    let reds: Vec<f32> = gained.as_chunks::<4>().0.iter().map(|p| p[0].to_f32()).collect();
     let expected = [0.0, 0.25, 0.75, 1.0].map(|e: f32| 0.25 * (2.0 * e).exp2());
     for (red, expected) in reds.iter().zip(expected) {
         assert!((red - expected).abs() < 1e-3, "{reds:?}");

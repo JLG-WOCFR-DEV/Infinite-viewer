@@ -1119,12 +1119,14 @@ fn is_heif_signature(prefix: &[u8]) -> bool {
         || prefix
             .get(16..)
             .unwrap_or_default()
-            .chunks_exact(4)
-            .any(is_hevc_heif_brand)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|brand| is_hevc_heif_brand(brand))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn is_hevc_heif_brand(brand: &[u8]) -> bool {
+const fn is_hevc_heif_brand(brand: &[u8]) -> bool {
     matches!(
         brand,
         b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs"
@@ -1212,7 +1214,7 @@ fn apple_dimension(properties: &imageio::ImageProperties, key: &str) -> Result<u
 
 #[cfg(target_os = "macos")]
 fn unpremultiplied_rgba_from_bgra(mut bgra: Vec<u8>) -> Vec<u8> {
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         let alpha = pixel[3];
         let red = unpremultiply_channel(pixel[2], alpha);
         let green = unpremultiply_channel(pixel[1], alpha);

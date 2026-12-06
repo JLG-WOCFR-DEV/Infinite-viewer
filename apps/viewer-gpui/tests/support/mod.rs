@@ -128,22 +128,29 @@ pub fn fixture_catalog(directory: &Path, marker: &str) -> PathBuf {
 /// The real decode worker, built beside this test's executable. `cargo v2-test` builds it with `--all-features`, so
 /// with its fault points (`decode-worker` feature `fault-injection`).
 pub fn worker() -> PathBuf {
-    let worker = std::env::current_exe()
-        .ok()
-        .and_then(|test| Some(test.parent()?.parent()?.to_path_buf()))
-        .map(|directory| {
-            directory.join(format!(
-                "infinite-viewer-decode-worker{}",
-                std::env::consts::EXE_SUFFIX
-            ))
-        });
-    match worker {
-        Some(worker) if worker.is_file() => worker,
-        _ => panic!(
+    let bin_name = format!("infinite-viewer-decode-worker{}", std::env::consts::EXE_SUFFIX);
+    let from_exe = std::env::current_exe().ok().and_then(|test| {
+        test.ancestors()
+            .skip(1)
+            .map(|dir| dir.join(&bin_name))
+            .find(|candidate| candidate.is_file())
+    });
+    let from_target = from_exe.or_else(|| {
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"),
+            PathBuf::from,
+        );
+        ["debug", "release", "release-v2-thin"]
+            .into_iter()
+            .map(|profile| target_dir.join(profile).join(&bin_name))
+            .find(|candidate| candidate.is_file())
+    });
+    from_target.unwrap_or_else(|| {
+        panic!(
             "the decode worker is not built beside the tests: run `cargo v2-test`, or build \
              `infinite-viewer-decode-worker` with `--features fault-injection` first"
-        ),
-    }
+        )
+    })
 }
 
 /// An image service on the real worker, every launch with `arguments`.

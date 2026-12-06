@@ -125,7 +125,7 @@ impl PreparedImage {
     )]
     pub fn dominant_swatch(mut self) -> Self {
         let mut bins = [(0_u32, [0.0_f32; 4]); 512];
-        for p in bytemuck::cast_slice::<u8, f16>(self.bytes()).chunks_exact(4) {
+        for p in bytemuck::cast_slice::<u8, f16>(self.bytes()).as_chunks::<4>().0 {
             let mut key = 0;
             for c in &p[..3] {
                 let v = c.to_f32().max(0.0);
@@ -258,13 +258,13 @@ pub fn prepare(
 
 /// Whether every pixel's alpha is exactly 1: the straight-alpha samples are then the premultiplied ones.
 fn is_opaque(pixels: &[f16]) -> bool {
-    pixels.chunks_exact(4).all(|rgba| rgba[3] == f16::ONE)
+    pixels.as_chunks::<4>().0.iter().all(|rgba| rgba[3] == f16::ONE)
 }
 
 /// Straight-alpha RGBA f16 with alpha multiplied in, in place, so that filtering and mipmaps never lend a
 /// transparent pixel's colour to its neighbours. An alpha of 1 or more is 1; one that is not finite is 0.
 fn premultiplied(mut pixels: Vec<f16>) -> Vec<f16> {
-    for rgba in pixels.chunks_exact_mut(4) {
+    for rgba in pixels.as_chunks_mut::<4>().0 {
         let alpha = rgba[3].to_f32();
         if alpha >= 1.0 {
             rgba[3] = f16::ONE;

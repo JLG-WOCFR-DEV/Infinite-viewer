@@ -739,7 +739,7 @@ impl<'a> AdmissionGuard<'a> {
     fn try_enter(inner: &'a FileTypeDetectionRunnerInner) -> Option<Self> {
         inner
             .admitted
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current < inner.maximum_admitted).then_some(current + 1)
             })
             .ok()?;

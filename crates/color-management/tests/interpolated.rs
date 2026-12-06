@@ -86,7 +86,7 @@ fn the_ends_are_the_curve_itself_and_the_outside_is_left_to_the_caller() {
 }
 
 /// What a value may lose against the one before it: the rounding of one f32 operation.
-const TOLERATED: f32 = 1.0 - 2.0 * f32::EPSILON;
+const TOLERATED: f32 = 2.0f32.mul_add(-f32::EPSILON, 1.0);
 
 /// A larger signal never reads as a smaller light by more than the rounding of one f32 operation.
 #[test]
@@ -134,7 +134,9 @@ fn as_f16(values: &[f32]) -> Vec<f16> {
 fn with_the_curve_itself(colour: SignalColor, signals: &[f32]) -> Vec<f32> {
     let matrix = colour.matrix().map(|row| row.map(|weight| weight as f32));
     signals
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|pixel| {
             let linear = [0, 1, 2].map(|c| {
                 colour

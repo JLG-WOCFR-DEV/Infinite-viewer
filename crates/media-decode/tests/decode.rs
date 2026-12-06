@@ -366,7 +366,9 @@ fn jpeg2000_overshoot_stays_in_the_nominal_range() -> TestResult {
     )?;
     let peak = image
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| &pixel[..3])
         .fold(0.0_f32, |peak, value| peak.max(value.to_f32()));
     assert!(peak <= 1.0, "peak {peak}");
@@ -515,7 +517,7 @@ fn raw_files_decode_their_largest_embedded_jpeg_like_v1() -> TestResult {
     )?;
     assert_eq!((image.width(), image.height()), (v1.width, v1.height));
     // The same 8-bit samples as the V1 preview, widened to the working space.
-    for (index, rgba) in v1.rgba.chunks_exact(4).enumerate() {
+    for (index, rgba) in v1.rgba.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (u32::try_from(index)? % v1.width, u32::try_from(index)? / v1.width);
         assert!(
             close3(
@@ -730,7 +732,9 @@ fn integer_jpeg_xl_is_clamped_to_its_nominal_range() -> TestResult {
     assert_eq!(image.source().bits_per_sample(), 16);
     let (low, high) = image
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| p[..3].iter().map(|v| v.to_f32()))
         .fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v), high.max(v)));
     // Unclamped, -0.129 is about -0.015 in linear light; clamped, only the primaries matrix rounds below 0.
@@ -1017,7 +1021,12 @@ fn gain_maps_apply_like_image_io() -> TestResult {
         let ours = image.with_gain_map_applied(alternate).ok_or(name)?;
         let reference = atlas_platform_image_codec::decode_apple_float_hdr(&bytes, u64::MAX)?;
         let (mut relative, mut count, mut peak, mut reference_peak) = (0.0_f64, 0_u32, 0.0_f32, 0.0_f32);
-        for (a, b) in ours.chunks_exact(4).zip(reference.rgba_f16.chunks_exact(4)) {
+        for (a, b) in ours
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.rgba_f16.as_chunks::<4>().0.iter())
+        {
             for c in 0..3 {
                 let (a, b) = (a[c].to_f32(), f16::from_bits(b[c]).to_f32());
                 relative += f64::from((a - b).abs() / b.abs().max(0.05));

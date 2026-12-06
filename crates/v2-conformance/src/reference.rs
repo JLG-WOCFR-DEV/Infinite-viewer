@@ -81,7 +81,12 @@ pub fn decode(fixture: &Fixture) -> Result<WorkingImage, FixtureError> {
 
 fn triples(values: impl Iterator<Item = f64>) -> Vec<Rgb> {
     let values: Vec<f64> = values.collect();
-    values.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+    values
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| [c[0], c[1], c[2]])
+        .collect()
 }
 
 fn parse_icc(bytes: &[u8]) -> Result<usize, FixtureError> {
@@ -119,7 +124,9 @@ fn read_png(bytes: &[u8]) -> Result<SourceRead, FixtureError> {
         png::BitDepth::Eight => triples(buffer.iter().map(|&v| f64::from(v) / f64::from(u8::MAX))),
         png::BitDepth::Sixteen => triples(
             buffer
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| f64::from(u16::from_be_bytes([b[0], b[1]])) / f64::from(u16::MAX)),
         ),
         other => return Err(FixtureError::Unsupported(format!("PNG bit depth {other:?}"))),

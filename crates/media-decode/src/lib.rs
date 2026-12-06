@@ -216,7 +216,14 @@ fn is_hevc_heif(bytes: &[u8]) -> bool {
     let size = usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
         .unwrap_or(0)
         .min(bytes.len());
-    hevc(&bytes[8..12]) || bytes.get(16..size).unwrap_or_default().chunks_exact(4).any(hevc)
+    hevc(&bytes[8..12])
+        || bytes
+            .get(16..size)
+            .unwrap_or_default()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|brand| hevc(brand))
 }
 
 /// Decodes `bytes` into the working space.

@@ -491,7 +491,9 @@ pub fn read_staging(
             .ok_or(ReadbackError::RowOutOfRange(row))?;
         rgba.extend(
             bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| half::f16::from_le_bytes([pair[0], pair[1]])),
         );
     }

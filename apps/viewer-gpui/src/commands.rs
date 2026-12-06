@@ -155,8 +155,7 @@ pub fn shortcut_text(command: &Command, mac: bool) -> String {
         .shortcut_id
         .and_then(keymap::shortcut)
         .and_then(|shortcut| shortcut.platform_keys(mac).first())
-        .map(|key| keymap::display_keys(key, mac))
-        .unwrap_or_default()
+        .map_or_default(|key| keymap::display_keys(key, mac))
 }
 
 /// The palette entries, in [`COMMANDS`] order.

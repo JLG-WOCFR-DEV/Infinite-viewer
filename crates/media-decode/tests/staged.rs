@@ -41,7 +41,7 @@ fn converting_in_place_gives_the_image_of_the_one_step_decode() -> TestResult {
             .and_then(|extension| extension.to_str());
         let Ok(expected) = decode_working_named(&bytes, extension, Limits::default()) else {
             assert!(
-                decode_staged(bytes.clone(), extension, Limits::default())
+                decode_staged(bytes, extension, Limits::default())
                     .and_then(media_decode::Staged::finish)
                     .is_err(),
                 "{name}: the staged decode must fail where the one-step decode does"
@@ -517,6 +517,6 @@ fn an_interlaced_png_is_staged_whole() -> TestResult {
     let mut pixels = vec![f16::ZERO; staged.pixel_samples()?];
     let converted = staged.convert_into(&mut pixels)?;
     assert_eq!((converted.width, converted.height), (width, height));
-    assert!(pixels == expected.pixels());
+    assert_eq!(pixels, expected.pixels());
     Ok(())
 }

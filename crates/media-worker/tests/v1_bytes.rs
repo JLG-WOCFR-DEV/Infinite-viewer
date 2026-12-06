@@ -187,5 +187,5 @@ fn a_difference_is_named_by_its_fixture_and_its_path() {
             "gone.jp2 full: recorded, but the fixture is gone",
         ]
     );
-    assert!(differences(recorded, recorded).is_empty());
+    assert_eq!(differences(recorded, recorded), [] as [std::string::String; 0]);
 }

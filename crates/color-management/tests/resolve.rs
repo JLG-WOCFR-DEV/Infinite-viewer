@@ -411,7 +411,7 @@ fn prepared_lookup_tables_match_the_single_pixel_path() -> TestResult {
         .conversion()
         .prepare(color_management::SampleKind::U16)
         .convert_row(color_management::Row::U16(&codes), 3, &mut out)?;
-    for (pixel, rgb) in codes.chunks_exact(3).zip(out.chunks_exact(3)) {
+    for (pixel, rgb) in codes.as_chunks::<3>().0.iter().zip(out.as_chunks::<3>().0.iter()) {
         let single = resolved
             .conversion()
             .to_working([pixel[0], pixel[1], pixel[2]].map(|c| f64::from(c) / 65_535.0))?;

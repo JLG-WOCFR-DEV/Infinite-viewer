@@ -253,7 +253,10 @@ impl Camera {
             .min(available_height / height)
             .clamp(limits[0].exp2(), limits[1].exp2());
 
-        self.world_center = DVec2::new((rect.min_x + rect.max_x) * 0.5, (rect.min_y + rect.max_y) * 0.5);
+        self.world_center = DVec2::new(
+            f64::midpoint(rect.min_x, rect.max_x),
+            f64::midpoint(rect.min_y, rect.max_y),
+        );
         self.log2_zoom = zoom.log2();
     }
 }
@@ -741,7 +744,7 @@ mod tests {
         let fifth = compare_layout_rect(4, 5, 1.0);
         let fourth_center = fourth[2].mul_add(0.5, fourth[0]);
         let fifth_center = fifth[2].mul_add(0.5, fifth[0]);
-        let pair_center = (fourth_center + fifth_center) * 0.5;
+        let pair_center = f32::midpoint(fourth_center, fifth_center);
         assert!(pair_center.abs() < 1.0e-5);
     }
 

@@ -453,7 +453,9 @@ mod tests {
         assert!(
             decoded
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[0] > 240 && pixel[1] < 16)
         );
         assert_eq!(
@@ -497,7 +499,9 @@ mod tests {
         assert!(
             first_paint
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[2] > 200 && pixel[0] < 40 && pixel[1] < 40)
         );
 
@@ -506,7 +510,9 @@ mod tests {
         assert!(
             screen
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[1] > 200 && pixel[0] < 40 && pixel[2] < 40)
         );
 
@@ -515,7 +521,9 @@ mod tests {
         assert!(
             extracted
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[2] > 200 && pixel[0] < 40 && pixel[1] < 40)
         );
         Ok(())

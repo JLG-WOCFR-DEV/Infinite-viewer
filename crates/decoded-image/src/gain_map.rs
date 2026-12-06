@@ -318,7 +318,7 @@ impl GainMap {
         for (row, line) in out.chunks_exact_mut(row_width * 4).enumerate() {
             #[allow(clippy::cast_precision_loss, reason = "row indices are far below 2^52")]
             let v = (row as f64 + 0.5) * y_scale;
-            for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+            for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 #[allow(clippy::cast_precision_loss, reason = "column indices are far below 2^52")]
                 let u = (column as f64 + 0.5) * x_scale;
                 let base = [pixel[0], pixel[1], pixel[2]].map(|value| f64::from(value.to_f32()));

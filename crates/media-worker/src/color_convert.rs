@@ -79,7 +79,12 @@ pub fn convert_rgb_profile(
             JpegProfileDisposition::KeptDecoded("ICC transform failed"),
         );
     }
-    for (pixel, sample) in rgba.chunks_exact_mut(4).zip(converted.chunks_exact(4)) {
+    for (pixel, sample) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(converted.as_chunks::<4>().0.iter())
+    {
         pixel[0] = sample[0];
         pixel[1] = sample[1];
         pixel[2] = sample[2];

@@ -39,8 +39,8 @@ impl CompareDetail {
             .scale
             .clamp(COMPARE_DETAIL_MIN_SCALE, COMPARE_DETAIL_MAX_SCALE);
         let size = 1.0 / scale;
-        let origin_x = (self.center[0] - size * 0.5).clamp(0.0, 1.0 - size);
-        let origin_y = (self.center[1] - size * 0.5).clamp(0.0, 1.0 - size);
+        let origin_x = size.mul_add(-0.5, self.center[0]).clamp(0.0, 1.0 - size);
+        let origin_y = size.mul_add(-0.5, self.center[1]).clamp(0.0, 1.0 - size);
         [origin_x, origin_y, size, size]
     }
 }

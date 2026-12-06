@@ -135,9 +135,9 @@ fn half_floats_kept_as_stored_give_the_image_of_the_widened_ones() -> TestResult
     assert!(keeps_half(&bytes)?);
     let (kept_width, kept_height, kept) = rgb_half(&bytes)?;
     // The half floats are the file's own, bit for bit, the NaN included.
-    for (at, pixel) in kept.chunks_exact(3).enumerate() {
+    for (at, pixel) in kept.as_chunks::<3>().0.iter().enumerate() {
         let expected = [0, 1, 2].map(|channel| HALVES[(at + channel * 5) % HALVES.len()]);
-        assert_eq!(pixel, expected, "pixel {at}");
+        assert_eq!(*pixel, expected, "pixel {at}");
     }
     let (wide_width, wide_height, samples, half) = rgba(&bytes)?;
     assert!(half);

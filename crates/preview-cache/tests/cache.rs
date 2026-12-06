@@ -230,7 +230,7 @@ fn an_entry_larger_than_the_budget_is_not_written() -> TestResult {
         cache.put(&key, &image(600, 300, 1)?)?,
         Stored::TooLarge(_)
     ));
-    assert!(entry_files(directory.path())?.is_empty());
+    assert_eq!(entry_files(directory.path())?, [] as [std::path::PathBuf; 0]);
     Ok(())
 }
 

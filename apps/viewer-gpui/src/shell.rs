@@ -1446,10 +1446,7 @@ impl Shell {
             viewport_surface::layer_events(),
             self.host.frames().len(),
             last_sync,
-            self.notes
-                .last()
-                .map(|note| format!(" · {note}"))
-                .unwrap_or_default(),
+            self.notes.last().map_or_default(|note| format!(" · {note}")),
         )
     }
 
@@ -1461,8 +1458,7 @@ impl Shell {
         let hint = |id: &str| {
             keymap::shortcut(id)
                 .and_then(|shortcut| shortcut.platform_keys(mac).first())
-                .map(|key| keymap::display_keys(key, mac))
-                .unwrap_or_default()
+                .map_or_default(|key| keymap::display_keys(key, mac))
         };
         div()
             .id("toolbar")
@@ -1530,14 +1526,18 @@ impl Shell {
                     .style(ButtonStyle::Quiet)
                     .compact()
                     .shortcut_hint(hint("palette"))
-                    .on_click(cx.listener(|this, _, window, cx| this.on_open_palette(&OpenPalette, window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_open_palette(&OpenPalette, window, cx)),
+                    ),
             )
             .child(
                 toggle_button("toolbar-theme", "Thème sombre", dark)
                     .style(ButtonStyle::Quiet)
                     .compact()
                     .shortcut_hint(hint("theme"))
-                    .on_click(cx.listener(|this, _, window, cx| this.on_toggle_theme(&ToggleTheme, window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_toggle_theme(&ToggleTheme, window, cx)),
+                    ),
             )
             // Containers are queryable by tests once registered: their IDs are test contracts.
             .test_support()

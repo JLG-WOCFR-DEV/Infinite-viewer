@@ -388,7 +388,7 @@ mod tests {
             &mut visible,
         );
         let first_capacity = visible.capacity();
-        assert!(!visible.is_empty());
+        assert_ne!(visible, [] as [usize; 0]);
         assert!(visible.len() < nodes.len());
 
         spatial.query_into(

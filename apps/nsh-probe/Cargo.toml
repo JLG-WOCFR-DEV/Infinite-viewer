@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "infinite-viewer-nsh-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+nsh-core = "=0.7.2"
+nsh-platform-macos = { version = "=0.7.2", default-features = false }
+serde_json = "1"
+viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../../crates/viewport-surface", features = ["autotest"] }
+
+[profile.release-v2-thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

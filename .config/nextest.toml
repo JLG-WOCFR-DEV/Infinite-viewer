@@ -21,9 +21,5 @@ store-success-output = false
 store-failure-output = true
 
 [[profile.default.overrides]]
-filter = 'package(infinite-viewer-desktop)'
-slow-timeout = { period = "60s", terminate-after = 2 }
-
-[[profile.default.overrides]]
-filter = 'package(infinite-viewer-renderer-wgpu) | package(infinite-viewer-media-worker) | (package(infinite-viewer-desktop) & test(library_watcher)) | (package(infinite-viewer-viewport-engine) & test(ten_thousand_item_drop_stays_local))'
+filter = 'package(infinite-viewer-media-worker) | (package(infinite-viewer-viewport-engine) & test(ten_thousand_item_drop_stays_local))'
 test-group = 'local-native-sensitive'

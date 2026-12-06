@@ -32,8 +32,10 @@ fn image(width: u32, height: u32, pixel: [f32; 4], peak: f32) -> Result<Arc<Deco
 
 fn samples(bytes: &[u8]) -> Vec<f32> {
     bytes
-        .chunks_exact(2)
-        .map(|pair| f16::from_le_bytes([pair[0], pair[1]]).to_f32())
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f16::from_le_bytes(*pair).to_f32())
         .collect()
 }
 
@@ -89,8 +91,10 @@ fn an_opaque_image_is_read_where_it_is_and_a_translucent_one_is_copied() -> Test
     assert!(reduced.is_reduced() && reduced.borrows_the_image());
     assert!(
         samples(reduced.bytes())
-            .chunks_exact(4)
-            .all(|pixel| pixel == [0.5, 2.0, 0.25, 1.0])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel.map(f32::to_bits) == [0.5_f32, 2.0, 0.25, 1.0].map(f32::to_bits))
     );
     // One translucent pixel is enough for a copy, in which every pixel is premultiplied.
     let mut pixels = opaque.pixels().to_vec();

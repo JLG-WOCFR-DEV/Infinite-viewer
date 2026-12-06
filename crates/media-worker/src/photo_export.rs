@@ -109,7 +109,8 @@ fn sample_linear(rgba: &[u8], width: u32, height: u32, uv: [f32; 2]) -> [f32; 4]
             + px.clamp(0.0, (width - 1) as f32) as usize)
             * 4;
         for channel in 0..3 {
-            sample[channel] += srgb_channel_to_linear(f32::from(rgba[index + channel]) / 255.0) * weight;
+            sample[channel] = srgb_channel_to_linear(f32::from(rgba[index + channel]) / 255.0)
+                .mul_add(weight, sample[channel]);
         }
         sample[3] = (f32::from(rgba[index + 3]) / 255.0).mul_add(weight, sample[3]);
     }

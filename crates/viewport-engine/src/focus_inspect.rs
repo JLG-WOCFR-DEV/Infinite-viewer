@@ -199,7 +199,10 @@ pub fn zoom_camera_to_actual_size_at(
         f64::from(camera.viewport_px.x) * 0.5,
         f64::from(camera.viewport_px.y) * 0.5,
     ) / camera.zoom();
-    let rect_center = glam::DVec2::new((rect.min_x + rect.max_x) * 0.5, (rect.min_y + rect.max_y) * 0.5);
+    let rect_center = glam::DVec2::new(
+        f64::midpoint(rect.min_x, rect.max_x),
+        f64::midpoint(rect.min_y, rect.max_y),
+    );
     let slack = glam::DVec2::new(
         rect.width().mul_add(0.5, -half_view.x),
         rect.height().mul_add(0.5, -half_view.y),
@@ -274,7 +277,10 @@ pub fn keep_view_camera(previous: WorldRect, next: WorldRect, camera: Camera) ->
     let nx = ((camera.world_center.x - previous.min_x) / previous_width).clamp(0.0, 1.0);
     let ny = ((camera.world_center.y - previous.min_y) / previous_height).clamp(0.0, 1.0);
     Camera {
-        world_center: glam::DVec2::new(next.min_x + nx * next.width(), next.min_y + ny * next.height()),
+        world_center: glam::DVec2::new(
+            nx.mul_add(next.width(), next.min_x),
+            ny.mul_add(next.height(), next.min_y),
+        ),
         log2_zoom: camera.log2_zoom,
         viewport_px: camera.viewport_px,
         dpi_scale: camera.dpi_scale,

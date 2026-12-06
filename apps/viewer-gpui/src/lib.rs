@@ -3,6 +3,8 @@
 //! a rotating diagnostic log and typed errors. Lot A1: the image service, which starts the decode worker on the
 //! first request.
 
+#![recursion_limit = "256"]
+
 #[cfg(feature = "autotest")]
 pub mod autotest;
 mod canvas_index;

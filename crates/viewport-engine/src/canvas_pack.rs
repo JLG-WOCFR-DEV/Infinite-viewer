@@ -258,7 +258,7 @@ fn overlapping_components(items: &[CanvasPackedItem], gap: f64) -> Vec<Vec<usize
     components
 }
 
-fn find_index(parent: &mut [usize], mut index: usize) -> usize {
+const fn find_index(parent: &mut [usize], mut index: usize) -> usize {
     while parent[index] != index {
         parent[index] = parent[parent[index]];
         index = parent[index];
@@ -266,7 +266,7 @@ fn find_index(parent: &mut [usize], mut index: usize) -> usize {
     index
 }
 
-fn union_index(parent: &mut [usize], left: usize, right: usize) {
+const fn union_index(parent: &mut [usize], left: usize, right: usize) {
     let left_root = find_index(parent, left);
     let right_root = find_index(parent, right);
     if left_root == right_root {
@@ -378,7 +378,7 @@ fn separate_once<S: BuildHasher>(
             dir_x = axis_x;
             dir_y = axis_y;
         }
-        let half = (overlap + OVERLAP_EPSILON) * 0.5;
+        let half = f64::midpoint(overlap, OVERLAP_EPSILON);
         add_translation(&mut translations, left, -dir_x * half, -dir_y * half);
         add_translation(&mut translations, right, dir_x * half, dir_y * half);
     }

@@ -518,7 +518,9 @@ fn convert(
     let layout = picture.pixel_layout();
     if layout == dav1d::PixelLayout::I400 {
         for (y, out_row) in rows.zip(out.chunks_exact_mut(out_width * 3)) {
-            for (x, pixel) in (first_column..).zip(out_row.chunks_exact_mut(3).take(columns.len())) {
+            for (x, pixel) in
+                (first_column..).zip(out_row.as_chunks_mut::<3>().0.iter_mut().take(columns.len()))
+            {
                 pixel.fill(to_u16(
                     (sample(&luma, luma_stride, x, y) - luma_offset) / luma_range,
                 ));
@@ -562,7 +564,7 @@ fn convert(
     for ((y, row), out_row) in rows.zip(&row_taps).zip(out.chunks_exact_mut(out_width * 3)) {
         for ((x, column), pixel) in (first_column..)
             .zip(&column_taps)
-            .zip(out_row.chunks_exact_mut(3))
+            .zip(out_row.as_chunks_mut::<3>().0.iter_mut())
         {
             let l = (sample(&luma, luma_stride, x, y) - luma_offset) / luma_range;
             let rgb = match weights {
@@ -591,7 +593,7 @@ fn convert(
 /// Appends alpha to RGB16, dividing colour by alpha first when the file stores it premultiplied (`prem`).
 fn interleave_alpha(rgb: &[u16], alpha: &[u16], premultiplied: bool) -> Vec<u16> {
     let mut out = Vec::with_capacity(alpha.len() * 4);
-    for (colour, &a) in rgb.chunks_exact(3).zip(alpha) {
+    for (colour, &a) in rgb.as_chunks::<3>().0.iter().zip(alpha) {
         if premultiplied && a > 0 {
             out.extend(colour.iter().map(|&c| {
                 u16::try_from((u32::from(c) * 65_535 + u32::from(a) / 2) / u32::from(a)).unwrap_or(u16::MAX)

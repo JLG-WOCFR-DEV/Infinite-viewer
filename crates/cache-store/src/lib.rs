@@ -591,7 +591,7 @@ pub fn photo_histogram_from_rgba(preview: &RgbaPreview) -> Option<RgbaHistogram>
         let start = row.checked_mul(stride)?;
         let end = start.checked_add(row_bytes)?;
         let pixels = preview.pixels.get(start..end)?;
-        for pixel in pixels.chunks_exact(4) {
+        for pixel in pixels.as_chunks::<4>().0 {
             let red = pixel[0];
             let green = pixel[1];
             let blue = pixel[2];

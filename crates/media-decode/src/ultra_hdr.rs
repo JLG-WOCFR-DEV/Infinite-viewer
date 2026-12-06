@@ -124,9 +124,7 @@ fn apple_maker_tags(jpeg: &[u8]) -> Option<(f64, f64)> {
 /// The gain map of a JPEG, when it has one that can be read. `base` holds the primaries of the base rendition.
 pub fn gain_map(bytes: &[u8], base: Primaries, limits: Limits) -> Option<GainMap> {
     let map = bytes.get(second_image(bytes)?)?;
-    let xmp = segment(map, APP1, XMP_NAMESPACE)
-        .map(String::from_utf8_lossy)
-        .unwrap_or_default();
+    let xmp = segment(map, APP1, XMP_NAMESPACE).map_or_default(String::from_utf8_lossy);
     let apple = is_apple_gain_map(&xmp).then(|| {
         apple_xmp_headroom(&xmp).or_else(|| {
             let (tag33, tag48) = apple_maker_tags(bytes)?;

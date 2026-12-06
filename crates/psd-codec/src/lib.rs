@@ -658,7 +658,7 @@ fn sample_to_u16(row: &[u8], x: u32, depth: u16) -> Result<u16, PsdCodecError> {
 
 /// [`convert_cmyk_to_rgb`] at 16 bits: Photoshop stores inverted ink, 65535 meaning none.
 fn convert_cmyk_to_rgb16(rgba: &mut [u16]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let black = u32::from(pixel[3]);
         for channel in &mut pixel[..3] {
             let value = (u32::from(*channel) + black).saturating_sub(u32::from(u16::MAX));
@@ -669,7 +669,7 @@ fn convert_cmyk_to_rgb16(rgba: &mut [u16]) {
 }
 
 fn convert_cmyk_to_rgb(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let cyan = u16::from(pixel[0]);
         let magenta = u16::from(pixel[1]);
         let yellow = u16::from(pixel[2]);

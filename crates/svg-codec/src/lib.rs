@@ -266,11 +266,20 @@ mod tests {
         );
         assert_eq!((decoded.width, decoded.height), (10, 5));
         assert_eq!(decoded.rgba.len(), 10 * 5 * 4);
-        assert!(decoded.rgba.chunks_exact(4).all(|pixel| pixel[0] == 255));
         assert!(
             decoded
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[0] == 255)
+        );
+        assert!(
+            decoded
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 128)
         );
         Ok(())
@@ -281,7 +290,14 @@ mod tests {
         let decoded = render_svg_preview(RECTANGLE, 80, 1_000)?;
         assert_eq!((decoded.width, decoded.height), (80, 40));
         assert_eq!(decoded.rgba.len(), 80 * 40 * 4);
-        assert!(decoded.rgba.chunks_exact(4).all(|pixel| pixel[0] == 255));
+        assert!(
+            decoded
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[0] == 255)
+        );
         Ok(())
     }
 
@@ -360,7 +376,9 @@ mod tests {
         assert!(
             decoded
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[0] == 255 && pixel[3] == 128)
         );
         Ok(())

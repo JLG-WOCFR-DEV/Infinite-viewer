@@ -64,7 +64,12 @@ fn integer_codes_match_the_reference() -> TestResult {
         let prepared = conversion.prepare(SampleKind::U8);
         let mut out = vec![0.0; u8_codes.len()];
         prepared.convert_row(Row::U8(&u8_codes), 3, &mut out)?;
-        for (codes, rgb) in u8_codes.chunks_exact(3).zip(out.chunks_exact(3)) {
+        for (codes, rgb) in u8_codes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(out.as_chunks::<3>().0.iter())
+        {
             let signal = [codes[0], codes[1], codes[2]].map(|c| f64::from(c) / 255.0);
             assert_close(
                 rgb,
@@ -82,7 +87,12 @@ fn integer_codes_match_the_reference() -> TestResult {
         let prepared = conversion.prepare(SampleKind::U16);
         let mut out = vec![0.0; u16_codes.len()];
         prepared.convert_row(Row::U16(&u16_codes), 3, &mut out)?;
-        for (codes, rgb) in u16_codes.chunks_exact(3).zip(out.chunks_exact(3)) {
+        for (codes, rgb) in u16_codes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(out.as_chunks::<3>().0.iter())
+        {
             let signal = [codes[0], codes[1], codes[2]].map(|c| f64::from(c) / 65_535.0);
             assert_close(
                 rgb,
@@ -101,14 +111,24 @@ fn float_samples_match_the_reference_beyond_white() -> TestResult {
         let prepared = conversion.prepare(SampleKind::Float);
         let mut out = vec![0.0; values.len()];
         prepared.convert_row(Row::F32(&values), 3, &mut out)?;
-        for (signal, rgb) in values.chunks_exact(3).zip(out.chunks_exact(3)) {
+        for (signal, rgb) in values
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(out.as_chunks::<3>().0.iter())
+        {
             let reference = conversion.to_working([signal[0], signal[1], signal[2]].map(f64::from))?;
             assert_close(rgb, reference, &format!("{name} f32 {signal:?}"));
         }
         let halves: Vec<u16> = values.iter().map(|&v| f16::from_f32(v).to_bits()).collect();
         let mut from_half = vec![0.0; values.len()];
         prepared.convert_row(Row::F16(&halves), 3, &mut from_half)?;
-        for (bits, rgb) in halves.chunks_exact(3).zip(from_half.chunks_exact(3)) {
+        for (bits, rgb) in halves
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(from_half.as_chunks::<3>().0.iter())
+        {
             let signal = [bits[0], bits[1], bits[2]].map(|b| f64::from(f16::from_bits(b).to_f32()));
             assert_close(
                 rgb,

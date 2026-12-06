@@ -137,7 +137,7 @@ impl Separable<'_> {
             }
             // Integer samples whose curves are not all tables: an identity curve reads the normalised value.
             (Row::U8(_) | Row::U16(_), _) => {
-                for (pixel, rgb) in out.chunks_exact_mut(3).enumerate() {
+                for (pixel, rgb) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let linear = std::array::from_fn(|c| {
                         let index = pixel * channels + at[c];
                         curves[c].eval(row.value(index), row.code(index))
@@ -157,7 +157,10 @@ impl Separable<'_> {
         out: &mut [f32],
         linear: impl Fn(&[T]) -> [f32; 3],
     ) {
-        for (pixel, rgb) in samples.chunks_exact(channels).zip(out.chunks_exact_mut(3)) {
+        for (pixel, rgb) in samples
+            .chunks_exact(channels)
+            .zip(out.as_chunks_mut::<3>().0.iter_mut())
+        {
             self.to_working(linear(pixel), rgb);
         }
     }
@@ -289,7 +292,7 @@ impl Prepared<'_> {
                 Ok(())
             }
             Kind::PerPixel(conversion) => {
-                for (pixel, rgb) in out.chunks_exact_mut(3).enumerate() {
+                for (pixel, rgb) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let signal = std::array::from_fn(|c| f64::from(row.value(colour_index(pixel, c))));
                     let working = conversion.to_working(signal)?;
                     #[allow(
@@ -301,7 +304,7 @@ impl Prepared<'_> {
                 Ok(())
             }
             Kind::Lut(lut) => {
-                for (pixel, rgb) in out.chunks_exact_mut(3).enumerate() {
+                for (pixel, rgb) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     for (c, value) in rgb.iter_mut().enumerate() {
                         *value = row.value(colour_index(pixel, c));
                     }

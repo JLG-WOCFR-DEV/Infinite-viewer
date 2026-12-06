@@ -116,13 +116,12 @@ fn colors(theme: &Value) -> Vec<(String, String)> {
     theme
         .get("colors")
         .and_then(Value::as_object)
-        .map(|colors| {
+        .map_or_default(|colors| {
             colors
                 .iter()
                 .filter_map(|(key, value)| value.as_str().map(|hex| (key.clone(), hex.to_owned())))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn color(theme: &Value, key: &str) -> Rgba {

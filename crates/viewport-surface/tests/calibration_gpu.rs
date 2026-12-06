@@ -68,5 +68,5 @@ fn analysis_rejects_snapshots_too_small_to_measure() {
     };
     let report = analyse(&tiny, "tiny");
     assert!(report.source.contains("too small"));
-    assert!(report.step_patch_values.is_empty());
+    assert_eq!(report.step_patch_values, [] as [f32; 0]);
 }

@@ -2,6 +2,8 @@
 //! charts of phase 2 at criterion 3's thresholds, the BT.2390 curve of `color-core`, and the gain map reference of
 //! `decoded-image`. Each test passes vacuously only when the machine has no GPU adapter at all, and says so.
 
+#![recursion_limit = "256"]
+
 use std::error::Error;
 use std::sync::Arc;
 

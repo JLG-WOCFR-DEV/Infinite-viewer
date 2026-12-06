@@ -32,7 +32,7 @@ impl GridOptions {
         Self {
             width,
             target_height: finite_or(self.target_height, 164.0).clamp(32.0, 1_024.0),
-            gap: finite_or(self.gap, 16.0).clamp(1.0, width * 0.25 + 1.0),
+            gap: finite_or(self.gap, 16.0).clamp(1.0, width.mul_add(0.25, 1.0)),
             padding: finite_or(self.padding, 24.0).clamp(0.0, width * 0.25),
         }
     }
@@ -467,7 +467,7 @@ mod tests {
                 padding: -99.0,
             },
         );
-        assert!(grid.rows.is_empty());
+        assert_eq!(grid.rows, []);
         near(grid.content_height(), 0.0);
         assert_eq!(grid.visible_range(0.0, 1_000.0), 0..0);
         assert!(grid.navigate(None, GridDirection::Next, None, 500.0).is_none());

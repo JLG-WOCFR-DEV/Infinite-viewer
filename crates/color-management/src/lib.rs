@@ -173,7 +173,7 @@ impl WorkingConversion {
         if let Self::Lut(lut) = self {
             return lut.convert(pixels);
         }
-        for pixel in pixels.chunks_exact_mut(3) {
+        for pixel in pixels.as_chunks_mut::<3>().0 {
             let working = self.to_working([pixel[0], pixel[1], pixel[2]].map(f64::from))?;
             for (sample, value) in pixel.iter_mut().zip(working) {
                 #[allow(

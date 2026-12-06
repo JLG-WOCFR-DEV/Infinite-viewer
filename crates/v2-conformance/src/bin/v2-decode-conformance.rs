@@ -156,10 +156,7 @@ fn hashes(roots: &[String]) -> Result<()> {
     }
     let mut stdout = std::io::stdout().lock();
     for path in files_under(roots)? {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
+        let name = path.file_name().map_or_default(|name| name.to_string_lossy());
         let extension = path.extension().and_then(|extension| extension.to_str());
         match media_decode::decode_working_named(&fs::read(&path)?, extension, Limits::default()) {
             Ok(image) => {
@@ -510,7 +507,13 @@ fn v1_decode(path: &Path) -> std::result::Result<Rgba8, String> {
         .rgba
         .chunks(stride)
         .take(descriptor.height as usize)
-        .flat_map(|row| row[..width * 4].chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]))
+        .flat_map(|row| {
+            row[..width * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| [p[0], p[1], p[2], p[3]])
+        })
         .collect::<Vec<_>>();
     if pixels.len() != width * descriptor.height as usize {
         return Err("decoded buffer is shorter than its descriptor".to_owned());
@@ -605,8 +608,7 @@ fn fixture_reports() -> Result<(Vec<Value>, Passes)> {
 fn manifest_files(manifest: &Value) -> Vec<&Value> {
     manifest["files"]
         .as_array()
-        .map(|files| files.iter().collect())
-        .unwrap_or_default()
+        .map_or_default(|files| files.iter().collect())
 }
 
 /// Entries that are images: text notices and JSON expectations are skipped.
@@ -825,14 +827,13 @@ fn read_pfm(bytes: &[u8]) -> Option<NominalSamples> {
     let (width, height): (usize, usize) = (tokens[1].parse().ok()?, tokens[2].parse().ok()?);
     let little_endian = tokens[3].parse::<f64>().ok()? < 0.0;
     let mut samples = vec![0.0; width * height * channels];
-    let values = bytes.get(data..)?.chunks_exact(4);
+    let values = bytes.get(data..)?.as_chunks::<4>().0;
     if values.len() < samples.len() {
         return None;
     }
     // Rows run from the bottom.
     let rows = samples.chunks_exact_mut(width * channels).rev();
-    let mut values = values.map(|chunk| {
-        let chunk = <[u8; 4]>::try_from(chunk).unwrap_or_default();
+    let mut values = values.iter().map(|&chunk| {
         f64::from(if little_endian {
             f32::from_le_bytes(chunk)
         } else {
@@ -864,7 +865,7 @@ fn read_pgx(bytes: &[u8]) -> Option<NominalSamples> {
     let depth: u32 = tokens[2].strip_prefix('+').unwrap_or(tokens[2]).parse().ok()?;
     let (width, height): (usize, usize) = (tokens[3].parse().ok()?, tokens[4].parse().ok()?);
     let full_scale = f64::from((1_u32 << depth) - 1);
-    let codes = bytes.get(data..)?.chunks_exact(2).map(|chunk| {
+    let codes = bytes.get(data..)?.as_chunks::<2>().0.iter().map(|chunk| {
         let chunk = [chunk[0], chunk[1]];
         f64::from(if little_endian {
             u16::from_le_bytes(chunk)
@@ -958,7 +959,12 @@ fn compare_pixels(pixels: &[f16], reference: &[f16]) -> Value {
     let (mut relative, mut delta, mut samples) = (0.0_f64, 0.0_f64, 0.0_f64);
     let (mut luminance, mut peak, mut reference_peak) = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut non_finite = 0_u64;
-    for (a, b) in pixels.chunks_exact(4).zip(reference.chunks_exact(4)) {
+    for (a, b) in pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(reference.as_chunks::<4>().0.iter())
+    {
         let rgb = |pixel: &[f16]| -> Rgb { [0, 1, 2].map(|c| f64::from(pixel[c].to_f32())) };
         let (p, q) = (rgb(a), rgb(b));
         if p.iter().chain(&q).any(|value| !value.is_finite()) {

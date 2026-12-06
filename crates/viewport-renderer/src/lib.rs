@@ -14,6 +14,8 @@
 //!
 //! This crate does not depend on GPUI.
 
+#![recursion_limit = "256"]
+
 mod image_pass;
 mod prepare;
 

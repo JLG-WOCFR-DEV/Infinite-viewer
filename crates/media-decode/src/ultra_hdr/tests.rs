@@ -42,7 +42,7 @@ fn the_index_locates_the_second_image_in_both_byte_orders() {
     for little in [true, false] {
         let jpeg = multi_picture(little, 70, 4, &[0; 8]);
         // Six bytes of header before the TIFF data: offset 70 is byte 80 of the file.
-        let mut file = jpeg.clone();
+        let mut file = jpeg;
         file.resize(80, 0);
         file.extend([0xff, 0xd8, 0xff, 0xd9]);
         assert_eq!(second_image(&file), Some(80..84), "little: {little}");

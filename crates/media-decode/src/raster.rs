@@ -507,8 +507,10 @@ fn convert_band(
             &mut rgb,
         )?;
         for (x, (pixel, colour)) in output_row
-            .chunks_exact_mut(CHANNELS_OUT)
-            .zip(rgb.chunks_exact(3))
+            .as_chunks_mut::<CHANNELS_OUT>()
+            .0
+            .iter_mut()
+            .zip(rgb.as_chunks::<3>().0.iter())
             .enumerate()
         {
             for (channel, &value) in pixel.iter_mut().zip(colour) {

@@ -642,7 +642,9 @@ fn decode_utf16le(bytes: &[u8]) -> Result<Vec<u16>, NativePathKeyError> {
         return Err(NativePathKeyError::MalformedWindowsUtf16);
     }
     Ok(bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect())
 }
