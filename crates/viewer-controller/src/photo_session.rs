@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use native_path_key::NativePathKey;
 pub use viewer_session::NavigateCommand;
 use viewer_session::{
-    DirectFolderListing, EnumerateError, EnumerationCancellation, SessionItem, SourceCapabilityId,
-    SourceRef, ViewerSession, enumerate_direct_folder, enumerate_direct_siblings,
+    DirectFolderListing, EnumerateError, EnumerationCancellation, SessionItem, SourceCapabilityId, SourceRef,
+    ViewerSession, enumerate_direct_folder, enumerate_direct_siblings,
 };
 
 /// Where the shown photo stands among its folder's photos, counted from 1.

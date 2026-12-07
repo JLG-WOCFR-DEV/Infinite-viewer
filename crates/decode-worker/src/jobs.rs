@@ -18,17 +18,19 @@ pub struct Job {
     pub lease: Lease,
     pub path: PathBuf,
     pub max_pixels: u64,
+    pub max_edge: Option<u32>,
     stop: Arc<AtomicBool>,
 }
 
 impl Job {
     #[must_use]
-    pub fn new(id: u64, lease: Lease, path: PathBuf, max_pixels: u64) -> Self {
+    pub fn new(id: u64, lease: Lease, path: PathBuf, max_pixels: u64, max_edge: Option<u32>) -> Self {
         Self {
             id,
             lease,
             path,
             max_pixels,
+            max_edge,
             stop: Arc::default(),
         }
     }

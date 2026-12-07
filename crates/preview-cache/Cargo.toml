@@ -14,7 +14,7 @@ name = "preview_cache"
 [dependencies]
 blake3.workspace = true
 cache-store = { package = "infinite-viewer-cache-store", path = "../cache-store" }
-flate2.workspace = true
+zstd.workspace = true
 infinite-viewer-decoded-image = { path = "../decoded-image" }
 infinite-viewer-media-transport = { path = "../media-transport" }
 serde_json.workspace = true

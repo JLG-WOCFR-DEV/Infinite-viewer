@@ -14,7 +14,7 @@ fn job(id: u64) -> Job {
         slot: 0,
         generation: id,
     };
-    Job::new(id, lease, PathBuf::from("a.avif"), 1)
+    Job::new(id, lease, PathBuf::from("a.avif"), 1, None)
 }
 
 #[test]

@@ -18,6 +18,10 @@ pub(super) enum Stage {
     Output,
 }
 
+/// Upper bound on pooled per-tile uniform buffers + bind groups kept across frames to avoid
+/// reallocating GPU buffers as tiles scroll in and out of the viewport.
+const MAX_POOLED_SLOTS: usize = 256;
+
 struct Slot {
     last: Option<Uniforms>,
     source: wgpu::TextureView,
@@ -158,7 +162,9 @@ impl ImagePass {
                 pass.draw(0..3, 0..1);
                 count += 1;
             }
-            scene.slots.truncate(count);
+            if scene.slots.len() > MAX_POOLED_SLOTS.max(count) {
+                scene.slots.truncate(MAX_POOLED_SLOTS.max(count));
+            }
         }
         let mut pass = pass(encoder, view, wgpu::Color::BLACK);
         pass.set_pipeline(&output);

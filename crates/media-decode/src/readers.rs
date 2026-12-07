@@ -316,6 +316,44 @@ pub fn heif(bytes: &[u8], limits: Limits) -> Result<(Raster, Source), DecodeErro
     ))
 }
 
+/// Fast thumbnail via `ImageIO` (`CGImageSourceCreateThumbnailAtIndex`) into half-float extended linear Rec.2020.
+/// Already EXIF-oriented (`Orientation::NoTransforms`).
+#[cfg(target_os = "macos")]
+pub fn apple_thumbnail(
+    bytes: &[u8],
+    codec: &'static str,
+    max_edge: u32,
+    limits: Limits,
+) -> Result<(Raster, Source), DecodeError> {
+    let decoded =
+        atlas_platform_image_codec::decode_apple_float_thumbnail(bytes, max_edge, limits.max_pixels)
+            .map_err(|e| DecodeError::Platform(e.to_string()))?;
+    let raster = Raster::new(decoded.width, decoded.height, 4, Samples::F16(decoded.rgba_f16))?;
+    let signal = decoded
+        .icc_profile
+        .as_deref()
+        .and_then(|profile| decoded_image::IccSummary::new(profile, false).ok())
+        .map_or(
+            decoded_image::ColorSignal::Assumed(decoded_image::AssumedColor::SrgbDefault),
+            decoded_image::ColorSignal::Icc,
+        );
+    let resolved = color_management::already_in_working_space(signal);
+    let bits = decoded
+        .source_bits
+        .filter(|bits| (1..=16).contains(bits))
+        .unwrap_or(8);
+    let encoding = SourceEncoding::new(codec, bits, false, resolved.signal(), None)?;
+    Ok((
+        raster,
+        Source {
+            encoding,
+            resolved,
+            orientation: Orientation::NoTransforms,
+            gain_map: None,
+        },
+    ))
+}
+
 /// The `image` crate's allocation limit, 512 MiB by default, for the largest source `limits` allows: its four channels
 /// of 32-bit floats, as a float TIFF decodes. It refused a 100 MP float TIFF otherwise.
 fn allocation_limits(limits: Limits) -> image::Limits {

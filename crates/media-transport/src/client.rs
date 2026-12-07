@@ -380,11 +380,34 @@ impl DecodeClient {
         path: &Path,
         cancellation: &Cancellation,
     ) -> Result<DecodedImage, TransportError> {
+        self.decode_with_options(path, None, cancellation)
+    }
+
+    /// Decodes a thumbnail of `path` (longest edge at most `max_edge` px) in the worker.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode_unless`].
+    pub fn decode_thumbnail_unless(
+        &self,
+        path: &Path,
+        max_edge: u32,
+        cancellation: &Cancellation,
+    ) -> Result<DecodedImage, TransportError> {
+        self.decode_with_options(path, Some(max_edge.max(1)), cancellation)
+    }
+
+    fn decode_with_options(
+        &self,
+        path: &Path,
+        max_edge: Option<u32>,
+        cancellation: &Cancellation,
+    ) -> Result<DecodedImage, TransportError> {
         if cancellation.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
         let (index, lease, job, outcome) = self.shared.acquire(self.options.slot_timeout)?;
-        let result = self.run(lease, job, path, &outcome, cancellation);
+        let result = self.run(lease, job, path, max_edge, &outcome, cancellation);
         cancellation.target().take();
         self.shared.release(index, lease.generation);
         result
@@ -395,6 +418,7 @@ impl DecodeClient {
         lease: Lease,
         job: u64,
         path: &Path,
+        max_edge: Option<u32>,
         outcome: &mpsc::Receiver<Outcome>,
         cancellation: &Cancellation,
     ) -> Result<DecodedImage, TransportError> {
@@ -404,6 +428,7 @@ impl DecodeClient {
             lease,
             path: path.to_owned(),
             max_pixels: self.options.max_pixels,
+            max_edge,
         })?;
         // The worker knows the job from here on: giving it up now tells the worker, which answers for it.
         *cancellation.target() = Some(Target {

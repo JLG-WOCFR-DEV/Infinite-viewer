@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use media_decode::{DecodeError, Limits, decode_staged, probe};
+use media_decode::{DecodeError, Limits, decode_staged, decode_thumbnail_staged, probe};
 use media_transport::{
     Command, Event, ImageDescription, PROTOCOL_VERSION, Publication, RegionName, RegionWriter, Stage,
     remove_session,
@@ -108,7 +108,8 @@ fn read_commands(jobs: &Jobs, output: &Mutex<std::io::Stdout>, budget: &Budget) 
                 lease,
                 path,
                 max_pixels,
-            }) => jobs.push(Job::new(job, lease, path, max_pixels)),
+                max_edge,
+            }) => jobs.push(Job::new(job, lease, path, max_pixels, max_edge)),
             Ok(Command::Cancel { job }) => match jobs.cancel(job) {
                 Cancelled::BeforeItStarted(job) => {
                     let event = Event::Cancelled {
@@ -187,8 +188,12 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, Failure> {
         max_pixels: job.max_pixels,
     };
     // A header that cannot be read costs the whole budget: the decode then runs alone, and most likely fails fast.
-    let cost = probe(&bytes, extension, limits)
+    let probe_cost = probe(&bytes, extension, limits)
         .map_or_else(|_| budget.limit(), |probe| probe.estimated_peak_bytes());
+    let cost = job.max_edge.map_or(probe_cost, |edge| {
+        let thumb_bytes = u64::from(edge).saturating_mul(u64::from(edge)).saturating_mul(16);
+        probe_cost.min(thumb_bytes.max(1024 * 1024))
+    });
     let (permit, bytes) = if let Some(permit) = budget.try_admit(cost) {
         (permit, bytes)
     } else {
@@ -205,7 +210,11 @@ fn decode(session: u64, job: &Job, budget: &Budget) -> Result<u64, Failure> {
     still_wanted(job)?;
     // The staged image takes the file: it frees it once the codec has run, or reads it band by band as it
     // converts, when the codec can.
-    let staged = decode_staged(bytes, extension, limits).map_err(|error| Failure::of(&error))?;
+    let staged = match job.max_edge {
+        Some(max_edge) => decode_thumbnail_staged(&bytes, extension, max_edge, limits),
+        None => decode_staged(bytes, extension, limits),
+    }
+    .map_err(|error| Failure::of(&error))?;
     let name = RegionName::new(session, job.lease.slot);
     let publication = Publication {
         name: &name,

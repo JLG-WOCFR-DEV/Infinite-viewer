@@ -25,6 +25,9 @@ pub enum Command {
         lease: Lease,
         path: PathBuf,
         max_pixels: u64,
+        /// Optional thumbnail longest-edge cap; when set, the worker uses the fast thumbnail path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_edge: Option<u32>,
     },
     /// The host no longer wants `job`. The worker answers [`Event::Cancelled`] when it gave the job up, or the
     /// job's own answer when it was too late; a job it does not know is ignored.

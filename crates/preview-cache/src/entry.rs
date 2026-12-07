@@ -9,17 +9,14 @@
 //! in the same channel, then split into high and low bytes: neighbouring f16 values share their high bytes, which is
 //! what Deflate can use, while the low bytes of a photo are mostly noise.
 
-use std::io::{Read, Write};
-
 use decoded_image::{DecodedImage, SampleBuffer, f16};
-use flate2::Compression;
-use flate2::read::ZlibDecoder;
-use flate2::write::ZlibEncoder;
 use media_transport::ImageDescription;
 
 use crate::CacheError;
 
-const MAGIC: &[u8; 8] = b"IVPVW001";
+const MAGIC: &[u8; 8] = b"IVPVW002";
+/// Level 1 Zstd: multi-GB/s decompression and ~2x faster compression than Deflate fast.
+const ZSTD_LEVEL: i32 = 1;
 const HEADER_BYTES: usize = 56;
 const DIGEST_AT: usize = 24;
 /// Rows of a band.
@@ -77,10 +74,10 @@ fn compress_band(band: &[f16], row: usize, channels: usize) -> Result<Vec<u8>, s
             low.push(second);
         }
     }
-    let mut encoder = ZlibEncoder::new(Vec::with_capacity(band.len()), Compression::fast());
-    encoder.write_all(&high)?;
-    encoder.write_all(&low)?;
-    encoder.finish()
+    let mut planes = Vec::with_capacity(band.len() * 2);
+    planes.extend_from_slice(&high);
+    planes.extend_from_slice(&low);
+    zstd::bulk::compress(&planes, ZSTD_LEVEL)
 }
 
 /// Undoes [`compress`] for `count` samples.
@@ -118,8 +115,14 @@ fn decompress(bands: &[&[u8]], count: usize, row: usize, channels: usize) -> Res
 }
 
 fn decompress_band(band: &[u8], out: &mut [f16], row: usize, channels: usize) -> Result<(), std::io::Error> {
-    let mut planes = vec![0_u8; out.len() * 2];
-    ZlibDecoder::new(band).read_exact(&mut planes)?;
+    let expected = out.len() * 2;
+    let planes = zstd::bulk::decompress(band, expected)?;
+    if planes.len() != expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "decompressed band size mismatch",
+        ));
+    }
     let (high, low) = planes.split_at(out.len());
     for (line, start) in out.chunks_mut(row).zip((0..).step_by(row)) {
         for index in 0..line.len() {

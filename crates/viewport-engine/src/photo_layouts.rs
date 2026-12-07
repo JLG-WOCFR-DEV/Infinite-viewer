@@ -19,6 +19,7 @@ pub struct PhotoLayouts {
     extent: Option<WorldRect>,
     window: std::collections::BTreeMap<usize, WorldRect>,
     overview: bool,
+    virtual_grid: bool,
     mode: LayoutMode,
     items: Vec<LayoutPhoto>,
     active: usize,
@@ -37,6 +38,7 @@ impl Default for PhotoLayouts {
             extent: None,
             window: std::collections::BTreeMap::new(),
             overview: false,
+            virtual_grid: false,
             mode: LayoutMode::Focus,
             items: Vec::new(),
             active: 0,
@@ -51,6 +53,17 @@ impl Default for PhotoLayouts {
 }
 
 impl PhotoLayouts {
+    /// Enables continuous virtualized scrolling in `LayoutMode::Grid` (renders only tiles intersecting the
+    /// viewport + one-row overscan instead of 24-photo pages).
+    pub const fn set_virtual_grid(&mut self, enabled: bool) {
+        self.virtual_grid = enabled;
+    }
+
+    #[must_use]
+    pub const fn virtual_grid(&self) -> bool {
+        self.virtual_grid
+    }
+
     #[must_use]
     pub const fn mode(&self) -> LayoutMode {
         self.mode
@@ -222,8 +235,72 @@ impl PhotoLayouts {
         self.motion = None;
     }
 
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "grid cell indices and viewport dimensions are positive and bounded"
+    )]
+    fn virtual_grid_poses(&self) -> Vec<GalleryPose> {
+        let [w, h] = self.size.map(f64::from);
+        let count = self.items.len();
+        if count == 0 || w < 2.0 || h < 2.0 {
+            return Vec::new();
+        }
+        let target_cell = 220.0_f64;
+        let columns = ((w / target_cell).floor() as usize).clamp(2, 8).min(count);
+        let cell_w = w / columns as f64;
+        let cell_h = cell_w * 0.82;
+        let pad = (cell_w.min(cell_h) * 0.05).clamp(2.0, 12.0);
+        let inner_w = (-2.0_f64).mul_add(pad, cell_w).max(1.0);
+        let inner_h = (-2.0_f64).mul_add(pad, cell_h).max(1.0);
+        let cam = self.cameras.get(&LayoutMode::Grid);
+        let overscan = cell_h;
+        let mut poses = Vec::new();
+        for (i, item) in self.items.iter().enumerate() {
+            let col = i % columns;
+            let row = i / columns;
+            let aspect = item.aspect.clamp(0.001, 1000.0);
+            let iw = inner_w.min(inner_h * aspect);
+            let ih = iw / aspect;
+            let base = WorldRect::from_center_size(
+                [(col as f64 + 0.5) * cell_w, (row as f64 + 0.5) * cell_h],
+                [iw, ih],
+            );
+            let rect = cam.map_or(base, |cam| {
+                let center = base.center();
+                let z = cam.zoom();
+                WorldRect::from_center_size(
+                    [
+                        (w.mul_add(-0.5, center[0]) - cam.world_center.x).mul_add(z, w * 0.5),
+                        (h.mul_add(-0.5, center[1]) - cam.world_center.y).mul_add(z, h * 0.5),
+                    ],
+                    [base.width() * z, base.height() * z],
+                )
+            });
+            if rect.max_y < -overscan
+                || rect.min_y > h + overscan
+                || rect.max_x < -overscan
+                || rect.min_x > w + overscan
+            {
+                continue;
+            }
+            poses.push(GalleryPose {
+                key: item.index as u128,
+                rect,
+                opacity: 1.0,
+                active: item.index == self.active,
+            });
+        }
+        poses.sort_by_key(|pose| pose.active);
+        poses
+    }
+
     #[allow(clippy::cast_precision_loss, reason = "a page contains at most 24 photos")]
     fn destination(&self) -> Vec<GalleryPose> {
+        if self.virtual_grid && self.mode == LayoutMode::Grid {
+            return self.virtual_grid_poses();
+        }
         let [w, h] = self.size.map(f64::from);
         let page = self.active / LAYOUT_PAGE_SIZE;
         let mut items: Vec<_> = self

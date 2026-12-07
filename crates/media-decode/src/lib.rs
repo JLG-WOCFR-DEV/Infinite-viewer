@@ -272,6 +272,147 @@ pub fn decode_staged(bytes: Vec<u8>, extension: Option<&str>, limits: Limits) ->
     }
 }
 
+/// Stages a fast thumbnail whose longest edge is at most `max_edge` pixels.
+///
+/// On macOS, uses `ImageIO`'s `CGImageSourceCreateThumbnailAtIndex` for supported formats (HEIF, JPEG, PNG,
+/// TIFF, WebP, GIF, BMP, ICO, RAW) to leverage embedded EXIF thumbnails and hardware subsampling without
+/// decoding the full image. Falls back to full decode + linear-light box downscaling for other formats.
+///
+/// # Errors
+///
+/// Same as [`decode_staged`].
+pub fn decode_thumbnail_staged(
+    bytes: &[u8],
+    extension: Option<&str>,
+    max_edge: u32,
+    limits: Limits,
+) -> Result<Staged, DecodeError> {
+    let max_edge = max_edge.max(1);
+    let format = detect_named(bytes, extension)?;
+    #[cfg(target_os = "macos")]
+    if let Some(codec) = apple_thumbnail_codec(format)
+        && let Ok((raster, source)) = readers::apple_thumbnail(bytes, codec, max_edge, limits)
+    {
+        return Ok(Staged::new(raster, source));
+    }
+    let image = decode_working_named(bytes, extension, limits)?;
+    let (w, h) = (image.width(), image.height());
+    let longest = w.max(h);
+    if longest <= max_edge {
+        return staged_from_decoded(&image);
+    }
+    let (tw, th) = thumbnail_dimensions(w, h, max_edge);
+    let downscaled = downscale_rgba_f16(image.pixels(), w, h, tw, th);
+    let raster = raster::Raster::new(tw, th, 4, Samples::F16(downscaled))?;
+    let resolved = color_management::already_in_working_space(*image.source().signal());
+    let source = raster::Source {
+        encoding: image.source().clone(),
+        resolved,
+        orientation: image::metadata::Orientation::NoTransforms,
+        gain_map: None,
+    };
+    Ok(Staged::new(raster, source))
+}
+
+#[cfg(target_os = "macos")]
+const fn apple_thumbnail_codec(format: Format) -> Option<&'static str> {
+    match format {
+        Format::Heif => Some("heif"),
+        Format::Png => Some("png"),
+        Format::Raw(_) => Some("raw"),
+        Format::Image(ImageFormat::Jpeg) => Some("jpeg"),
+        Format::Image(ImageFormat::Tiff) => Some("tiff"),
+        Format::Image(ImageFormat::WebP) => Some("webp"),
+        Format::Image(ImageFormat::Gif) => Some("gif"),
+        Format::Image(ImageFormat::Bmp) => Some("bmp"),
+        Format::Image(ImageFormat::Ico) => Some("ico"),
+        _ => None,
+    }
+}
+
+fn staged_from_decoded(image: &DecodedImage) -> Result<Staged, DecodeError> {
+    let bits: Vec<u16> = image.pixels().iter().map(|v| v.to_bits()).collect();
+    let raster = raster::Raster::new(image.width(), image.height(), 4, Samples::F16(bits))?;
+    let resolved = color_management::already_in_working_space(*image.source().signal());
+    let source = raster::Source {
+        encoding: image.source().clone(),
+        resolved,
+        orientation: image::metadata::Orientation::NoTransforms,
+        gain_map: None,
+    };
+    Ok(Staged::new(raster, source))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "positive aspect-scaled dimensions bounded by max_edge"
+)]
+fn thumbnail_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let longest = width.max(height).max(1);
+    let scale = f64::from(max_edge) / f64::from(longest);
+    let tw = ((f64::from(width) * scale).round() as u32).clamp(1, max_edge);
+    let th = ((f64::from(height) * scale).round() as u32).clamp(1, max_edge);
+    (tw, th)
+}
+
+/// Linear-light area-box downscaler for straight-alpha RGBA f16 working-space images.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "bounded pixel coordinates and positive box weights"
+)]
+fn downscale_rgba_f16(
+    src: &[decoded_image::f16],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u16> {
+    let mut out = vec![0_u16; dst_w as usize * dst_h as usize * 4];
+    let ratio_x = f64::from(src_w) / f64::from(dst_w);
+    let ratio_y = f64::from(src_h) / f64::from(dst_h);
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    for dy in 0..dst_h as usize {
+        let y0 = ((dy as f64 * ratio_y).floor() as usize).min(sh - 1);
+        let y1 = (((dy + 1) as f64 * ratio_y).ceil() as usize).clamp(y0 + 1, sh);
+        for dx in 0..dst_w as usize {
+            let x0 = ((dx as f64 * ratio_x).floor() as usize).min(sw - 1);
+            let x1 = (((dx + 1) as f64 * ratio_x).ceil() as usize).clamp(x0 + 1, sw);
+            let mut sum = [0.0_f32; 4];
+            let mut count = 0.0_f32;
+            for sy in y0..y1 {
+                let row = sy * sw;
+                for sx in x0..x1 {
+                    let base = (row + sx) * 4;
+                    let a = src[base + 3].to_f32();
+                    sum[0] = src[base].to_f32().mul_add(a, sum[0]);
+                    sum[1] = src[base + 1].to_f32().mul_add(a, sum[1]);
+                    sum[2] = src[base + 2].to_f32().mul_add(a, sum[2]);
+                    sum[3] += a;
+                    count += 1.0;
+                }
+            }
+            let inv = if count > 0.0 { 1.0 / count } else { 0.0 };
+            let alpha = sum[3] * inv;
+            let dst = (dy * dst_w as usize + dx) * 4;
+            if alpha > 1e-6 {
+                let inv_a = 1.0 / sum[3];
+                out[dst] = decoded_image::f16::from_f32(sum[0] * inv_a).to_bits();
+                out[dst + 1] = decoded_image::f16::from_f32(sum[1] * inv_a).to_bits();
+                out[dst + 2] = decoded_image::f16::from_f32(sum[2] * inv_a).to_bits();
+                out[dst + 3] = decoded_image::f16::from_f32(alpha).to_bits();
+            } else {
+                out[dst..dst + 4].fill(0);
+            }
+        }
+    }
+    out
+}
+
 /// Runs the codec on all of `bytes` and stops before the colour conversion.
 fn decode_whole(bytes: &[u8], extension: Option<&str>, limits: Limits) -> Result<Staged, DecodeError> {
     let (raster, source) = match detect_named(bytes, extension)? {

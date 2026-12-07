@@ -55,6 +55,8 @@ const NEIGHBOURS: usize = 2;
 /// Cap for the in-memory `(path, max_edge) -> (FileStamp, PreviewKey)` index so repeated cache lookups
 /// avoid re-hashing unchanged files while keeping memory bounded.
 const MAX_KEY_INDEX_ENTRIES: usize = 16_384;
+/// Longest edge for gallery / grid / canvas thumbnails decoded through the worker's fast thumbnail path.
+pub const GALLERY_THUMBNAIL_MAX_EDGE: u32 = 512;
 
 /// Gives the worker's options for each launch, numbered from 0. Production always answers the same; tests start
 /// the first worker with a fault and its relaunch without.
@@ -471,13 +473,32 @@ impl ImageService {
         {
             return Ok(Arc::clone(&neighbour.image));
         }
-        if let Some((cache, max_edge)) = self.previews()
-            && let Some((key, _)) = self.identify_cached(path, max_edge)
-            && let Ok(Some(image)) = cache.get(&key)
-        {
-            return Ok(Arc::new(image));
+        let previews = self.previews();
+        if let Some((cache, max_edge)) = &previews {
+            // Check existing full-size preview first, then dedicated thumbnail entry.
+            if let Some((key, _)) = self.identify_cached(path, *max_edge)
+                && let Ok(Some(image)) = cache.get(&key)
+            {
+                return Ok(Arc::new(image));
+            }
+            if GALLERY_THUMBNAIL_MAX_EDGE != *max_edge
+                && let Some((thumb_key, _)) = self.identify_cached(path, GALLERY_THUMBNAIL_MAX_EDGE)
+                && let Ok(Some(image)) = cache.get(&thumb_key)
+            {
+                return Ok(Arc::new(image));
+            }
         }
-        self.decode_in_worker(path, cancel).map(Arc::new)
+        let decoded = self.decode_in_worker_with_edge(path, Some(GALLERY_THUMBNAIL_MAX_EDGE), cancel)?;
+        let image = Arc::new(decoded);
+        if let Some((cache, _)) = previews
+            && let Some((thumb_key, stamp)) = self.identify_cached(path, GALLERY_THUMBNAIL_MAX_EDGE)
+            && FileStamp::of(path) == Some(stamp)
+            && !cache.contains(&thumb_key)
+            && let Err(error) = cache.put(&thumb_key, &image)
+        {
+            tracing::warn!(target: "images", %error, "the gallery thumbnail cannot be stored");
+        }
+        Ok(image)
     }
 
     /// Asks the worker for `path`, starting it if needed. **Blocks**, until `cancellation` gives the decode up:
@@ -487,6 +508,15 @@ impl ImageService {
         path: &Path,
         cancellation: &Cancellation,
     ) -> Result<DecodedImage, ViewerError> {
+        self.decode_in_worker_with_edge(path, None, cancellation)
+    }
+
+    fn decode_in_worker_with_edge(
+        &self,
+        path: &Path,
+        max_edge: Option<u32>,
+        cancellation: &Cancellation,
+    ) -> Result<DecodedImage, ViewerError> {
         let mut client = self.client()?;
         // A decode that was given up may still hold the worker: it gets a moment to stop, then the worker is
         // replaced, so that this decode does not wait behind a codec nobody wants the result of.
@@ -494,11 +524,17 @@ impl ImageService {
             client = self.client()?;
         }
         self.inner.decodes.fetch_add(1, Ordering::AcqRel);
-        let mut decoded = client.decode_unless(path, cancellation);
+        let run = |client: &DecodeClient| {
+            max_edge.map_or_else(
+                || client.decode_unless(path, cancellation),
+                |edge| client.decode_thumbnail_unless(path, edge, cancellation),
+            )
+        };
+        let mut decoded = run(&client);
         if matches!(decoded, Err(TransportError::WorkerStopped)) {
             // Another request replaced the worker between the two steps: the file is not at fault, so once more.
             client = self.client()?;
-            decoded = client.decode_unless(path, cancellation);
+            decoded = run(&client);
         }
         decoded.map_err(|error| {
             let error = ViewerError::from_decode(error, client.is_alive());

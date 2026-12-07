@@ -21,7 +21,7 @@ use thiserror::Error;
 
 /// Bump when decoding or colour conversion changes the samples of any file, or when the entry format changes. Entries
 /// of other versions are removed when the cache opens.
-pub const PIPELINE_VERSION: u32 = 2;
+pub const PIPELINE_VERSION: u32 = 3;
 /// Decision D13.
 pub const DEFAULT_MAX_EDGE: u32 = 2048;
 /// Decision D13: 2 GiB.

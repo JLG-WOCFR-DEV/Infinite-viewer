@@ -68,6 +68,7 @@ unsafe extern "C" {
     fn CFDataGetLength(data: CFTypeRef) -> CFIndex;
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFNumberCreate(allocator: CFTypeRef, number_type: CFIndex, value_ptr: *const c_void) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, number_type: CFIndex, value: *mut c_void) -> u8;
     fn CFStringCreateWithBytes(
         allocator: CFTypeRef,
@@ -86,6 +87,7 @@ unsafe extern "C" {
     ) -> CFTypeRef;
     fn CFRelease(object: CFTypeRef);
     static kCFAllocatorNull: CFTypeRef;
+    static kCFBooleanTrue: CFTypeRef;
     static kCFTypeDictionaryKeyCallBacks: u8;
     static kCFTypeDictionaryValueCallBacks: u8;
 }
@@ -97,6 +99,7 @@ unsafe extern "C" {
     fn CGImageSourceGetPrimaryImageIndex(source: CFTypeRef) -> usize;
     fn CGImageSourceCopyPropertiesAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCreateImageAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
+    fn CGImageSourceCreateThumbnailAtIndex(source: CFTypeRef, index: usize, options: CFTypeRef) -> CFTypeRef;
     fn CGImageSourceCopyAuxiliaryDataInfoAtIndex(
         source: CFTypeRef,
         index: usize,
@@ -120,6 +123,9 @@ unsafe extern "C" {
     static kCGImageAuxiliaryDataInfoColorSpace: CFTypeRef;
     static kCGImageSourceDecodeRequest: CFTypeRef;
     static kCGImageSourceDecodeToHDR: CFTypeRef;
+    static kCGImageSourceCreateThumbnailFromImageIfAbsent: CFTypeRef;
+    static kCGImageSourceCreateThumbnailWithTransform: CFTypeRef;
+    static kCGImageSourceThumbnailMaxPixelSize: CFTypeRef;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -251,6 +257,92 @@ pub fn decode_apple_float(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleF
 /// As [`decode_apple_float`].
 pub fn decode_apple_float_hdr(bytes: &[u8], max_pixels: u64) -> Result<DecodedAppleFloat, AppleFloatError> {
     decode_float(bytes, max_pixels, true)
+}
+
+/// Decodes a fast thumbnail (at most `max_edge` px on the longest side, already EXIF-oriented) through
+/// `CGImageSourceCreateThumbnailAtIndex` into half-float extended linear Rec.2020.
+///
+/// Uses embedded EXIF thumbnails or hardware DCT subsampling when `ImageIO` supports it, avoiding a full-resolution
+/// decode for gallery tiles.
+///
+/// # Errors
+///
+/// Returns an [`AppleFloatError`] when `ImageIO` cannot read the source or produce a thumbnail.
+pub fn decode_apple_float_thumbnail(
+    bytes: &[u8],
+    max_edge: u32,
+    max_pixels: u64,
+) -> Result<DecodedAppleFloat, AppleFloatError> {
+    let max_edge = max_edge.max(1);
+    let length = CFIndex::try_from(bytes.len()).map_err(|_| AppleFloatError::InvalidSource)?;
+    // SAFETY: the CFData borrows `bytes` (kCFAllocatorNull never frees them) and is released before returning.
+    let data = Owned::new(unsafe {
+        CFDataCreateWithBytesNoCopy(std::ptr::null(), bytes.as_ptr(), length, kCFAllocatorNull)
+    })
+    .ok_or(AppleFloatError::InvalidSource)?;
+    // SAFETY: `data` is a valid CFData; a NULL options dictionary is allowed.
+    let source = Owned::new(unsafe { CGImageSourceCreateWithData(data.0, std::ptr::null()) })
+        .ok_or(AppleFloatError::InvalidSource)?;
+    // SAFETY: `source` is a valid CGImageSource.
+    if unsafe { CGImageSourceGetCount(source.0) } == 0 {
+        return Err(AppleFloatError::NoImage);
+    }
+    // SAFETY: as above.
+    let index = unsafe { CGImageSourceGetPrimaryImageIndex(source.0) };
+    let (_, _, source_bits) = properties(&source, index);
+    let max_size_i64 = i64::from(max_edge);
+    // SAFETY: `max_size_i64` lives across `CFNumberCreate`; the resulting CFNumber is released by `Owned`.
+    let max_size_num = Owned::new(unsafe {
+        CFNumberCreate(
+            std::ptr::null(),
+            CF_NUMBER_SINT64,
+            (&raw const max_size_i64).cast(),
+        )
+    })
+    .ok_or(AppleFloatError::BitmapUnavailable)?;
+    // SAFETY: static CF keys/booleans and `max_size_num` are valid CF objects; `CFDictionaryCreate` retains them.
+    let options = Owned::new(unsafe {
+        let keys = [
+            kCGImageSourceCreateThumbnailFromImageIfAbsent,
+            kCGImageSourceCreateThumbnailWithTransform,
+            kCGImageSourceThumbnailMaxPixelSize,
+        ];
+        let values = [kCFBooleanTrue, kCFBooleanTrue, max_size_num.0];
+        CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            3,
+            (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
+            (&raw const kCFTypeDictionaryValueCallBacks).cast(),
+        )
+    })
+    .ok_or(AppleFloatError::BitmapUnavailable)?;
+    // SAFETY: `source` and `options` are valid CF objects; `index` is the primary image index.
+    let image = Owned::new(unsafe { CGImageSourceCreateThumbnailAtIndex(source.0, index, options.0) })
+        .ok_or(AppleFloatError::NoImage)?;
+    // SAFETY: `image` is a valid CGImage; getters do not transfer ownership.
+    let (width, height, bits, space) = unsafe {
+        (
+            CGImageGetWidth(image.0),
+            CGImageGetHeight(image.0),
+            CGImageGetBitsPerComponent(image.0),
+            CGImageGetColorSpace(image.0),
+        )
+    };
+    check_pixels(width, height, max_pixels)?;
+    let (icc_profile, itur_2100_transfer) = colour_space(space);
+    let rgba_f16 = draw(&image, width, height)?;
+    Ok(DecodedAppleFloat {
+        width: u32::try_from(width).map_err(|_| AppleFloatError::InvalidDimensions)?,
+        height: u32::try_from(height).map_err(|_| AppleFloatError::InvalidDimensions)?,
+        rgba_f16,
+        // `kCGImageSourceCreateThumbnailWithTransform` already applied EXIF orientation.
+        orientation_exif: 1,
+        source_bits: source_bits.or_else(|| u8::try_from(bits).ok()),
+        icc_profile,
+        itur_2100_transfer,
+    })
 }
 
 fn decode_float(
