@@ -142,6 +142,19 @@ fn to_display(colour: vec3<f32>) -> vec3<f32> {
     return colour * (mapped / largest);
 }
 
+// Brings negative out-of-gamut components back into gamut by desaturating towards luminance,
+// matching `atlas_color_core::eetf::soft_clip`, then clips to [0, 1].
+fn soft_clip(colour: vec3<f32>, luma_weights: vec3<f32>) -> vec3<f32> {
+    let y = clamp(dot(colour, luma_weights), 0.0, 1.0);
+    let m = min(colour.r, min(colour.g, colour.b));
+    var c = colour;
+    if m < 0.0 && y > m {
+        let t = y / (y - m);
+        c = vec3<f32>(y) + (colour - vec3<f32>(y)) * t;
+    }
+    return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn encode(colour: vec3<f32>) -> vec3<f32> {
     switch u.mode {
         case 0u: {
@@ -154,8 +167,14 @@ fn encode(colour: vec3<f32>) -> vec3<f32> {
             let nits = max(colour, vec3<f32>(0.0)) * REFERENCE_WHITE_NITS;
             return vec3<f32>(pq_inverse_eotf(nits.r), pq_inverse_eotf(nits.g), pq_inverse_eotf(nits.b));
         }
+        case 5u: {
+            // Display P3 D65 luminance weights.
+            let c = soft_clip(colour, vec3<f32>(0.22897456, 0.69173852, 0.07928691));
+            return vec3<f32>(srgb_oetf(c.r), srgb_oetf(c.g), srgb_oetf(c.b));
+        }
         default: {
-            let c = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+            // sRGB / Rec.709 D65 luminance weights.
+            let c = soft_clip(colour, vec3<f32>(0.21263901, 0.71516868, 0.07219232));
             return vec3<f32>(srgb_oetf(c.r), srgb_oetf(c.g), srgb_oetf(c.b));
         }
     }
@@ -175,8 +194,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lift = min(max(u.rect.y, 0.0), min(scale, side / 48.0) * u.surface.w * hover);
     let local = in.pos.xy - u.rect.xy + vec2<f32>(0.0, lift);
     let uv = local / max(u.rect.zw, vec2<f32>(0.0001));
+    // Above 200% zoom, snap to texel centres for crisp pixel inspection; below, keep smooth trilinear filtering.
+    let tex_size = vec2<f32>(textureDimensions(image, 0));
+    let magnified = u.rect.z > tex_size.x * 2.0 && u.rect.w > tex_size.y * 2.0;
+    let sample_uv = select(uv, (floor(uv * tex_size) + vec2<f32>(0.5)) / max(tex_size, vec2<f32>(1.0)), magnified);
     // The clamp-to-edge sampler bounds the texels; derivatives must come from the affine UVs.
-    let texel = textureSample(image, image_sampler, uv);
+    let texel = textureSample(image, image_sampler, sample_uv);
     var colour = u.background.rgb;
     var coverage = select(0.0, 1.0, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
     var ring = 0.0;

@@ -449,7 +449,11 @@ impl ImageService {
     }
 
     /// Reads gallery pixels without publishing a new foreground request. Runs on the thumbnail worker.
-    pub(crate) fn gallery_image(
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ViewerError`] if decoding the file through the worker fails or is cancelled.
+    pub fn gallery_image(
         &self,
         path: &Path,
         cancel: &Cancellation,

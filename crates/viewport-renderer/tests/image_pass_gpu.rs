@@ -7,7 +7,7 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use atlas_color_core::eetf::Bt2390Eetf;
+use atlas_color_core::eetf::{Bt2390Eetf, soft_clip};
 use atlas_color_core::matrix::{Rgb, mul_vec};
 use atlas_color_core::primaries::{Primaries, conversion};
 use atlas_color_core::transfer::{REFERENCE_WHITE_NITS, pq_inverse_eotf, srgb_oetf};
@@ -217,10 +217,14 @@ fn a_saturated_highlight_keeps_its_hue_and_fits_the_display() -> TestResult {
 
     let sdr = rgb_at(&render(&gpu, &source, wgpu::SurfaceColorSpace::Srgb, 1.0)?, 1, 1);
     assert!(sdr.iter().all(|channel| (0.0..=1.0).contains(channel)), "{sdr:?}");
-    assert!(
-        close(sdr[1], 1.0, 0.0, 2e-3),
-        "the green channel reaches the display's white: {sdr:?}"
-    );
+    let expected_sdr =
+        soft_clip(Primaries::Srgb, mul_vec(&to_srgb, [0.2 / 6.0, 1.0, 0.4 / 6.0])).map(srgb_oetf);
+    for channel in 0..3 {
+        assert!(
+            close(sdr[channel], expected_sdr[channel], 0.01, 2e-3),
+            "SDR soft_clip channel {channel}: {sdr:?} against {expected_sdr:?}"
+        );
+    }
     Ok(())
 }
 
@@ -662,5 +666,110 @@ fn scene_blends_hdr_before_encoding_the_drawable() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// Out-of-gamut Rec.2020 colours on an SDR surface desaturate towards luminance (`color-core::eetf::soft_clip`)
+/// instead of hard-clipping negative channels to zero.
+#[test]
+fn sdr_soft_clip_matches_color_core_for_out_of_gamut_rec2020_colors() -> TestResult {
+    let Some(gpu) = device() else {
+        return Ok(());
+    };
+    let (device, queue) = &gpu;
+    // Pure Rec.2020 primary green has negative red and blue in linear sRGB.
+    let rec2020_green = [0.0_f32, 0.5, 0.0];
+    let source = SourceEncoding::new(
+        "wide-gamut",
+        16,
+        false,
+        ColorSignal::Assumed(AssumedColor::SrgbDefault),
+        None,
+    )?;
+    let pixels: Vec<f16> = (0..16)
+        .flat_map(|_| [rec2020_green[0], rec2020_green[1], rec2020_green[2], 1.0].map(f16::from_f32))
+        .collect();
+    let img = Arc::new(DecodedImage::new(
+        4,
+        4,
+        pixels,
+        source,
+        DecodedImage::working_description(1.0)?,
+        None,
+    )?);
+    let prepared = prepare(&img, 1.0, NO_LIMIT)?;
+    let mut pass = ImagePass::new(device, queue);
+    pass.set_image(device, queue, &prepared);
+    let snapshot = pass.render_offscreen(device, queue, (4, 4), wgpu::SurfaceColorSpace::Srgb, 1.0)?;
+    let actual = rgb_at(&snapshot, 2, 2);
+
+    let in_srgb = mul_vec(
+        &conversion(Primaries::Rec2020, Primaries::Srgb),
+        rec2020_green.map(f64::from),
+    );
+    let expected = soft_clip(Primaries::Srgb, in_srgb).map(srgb_oetf);
+    // Hard clipping would clamp negative blue to 0; soft_clip desaturates towards luminance instead.
+    assert!(
+        actual[2] > 0.3,
+        "soft_clip must desaturate towards luminance instead of hard-clipping negative blue to 0: {actual:?}"
+    );
+    for channel in 0..3 {
+        assert!(
+            close(actual[channel], expected[channel], 0.01, 2e-3),
+            "channel {channel}: {actual:?} against {expected:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Above 200% zoom, `fs_main` switches to nearest-texel sampling for crisp pixel inspection.
+#[test]
+fn magnified_view_above_two_hundred_percent_renders_crisp_texels() -> TestResult {
+    let Some(gpu) = device() else {
+        return Ok(());
+    };
+    let (device, queue) = &gpu;
+    let source = SourceEncoding::new(
+        "checker",
+        16,
+        false,
+        ColorSignal::Assumed(AssumedColor::SrgbDefault),
+        None,
+    )?;
+    let pixels: Vec<f16> = [
+        [0.0_f32, 0.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    .into_iter()
+    .flatten()
+    .map(f16::from_f32)
+    .collect();
+    let img = Arc::new(DecodedImage::new(
+        2,
+        2,
+        pixels,
+        source,
+        DecodedImage::working_description(1.0)?,
+        None,
+    )?);
+    let prepared = prepare(&img, 1.0, NO_LIMIT)?;
+    let mut pass = ImagePass::new(device, queue);
+    pass.set_image(device, queue, &prepared);
+    // 400% zoom: 2x2 image placed across 8x8 physical pixels.
+    pass.set_placement(Some([0.0, 0.0, 8.0, 8.0]));
+    let snapshot = pass.render_offscreen(device, queue, (8, 8), LINEAR, 1.0)?;
+    // Pixel (3, 1) is right next to the centre boundary: bilinear would bleed > 0.2, nearest stays 0.0.
+    let left_of_seam = rgb_at(&snapshot, 3, 1)[0];
+    let right_of_seam = rgb_at(&snapshot, 4, 1)[0];
+    assert!(
+        left_of_seam < 0.01,
+        "expected crisp black texel, got {left_of_seam}"
+    );
+    assert!(
+        (right_of_seam - 1.0).abs() < 0.01,
+        "expected crisp white texel, got {right_of_seam}"
+    );
     Ok(())
 }

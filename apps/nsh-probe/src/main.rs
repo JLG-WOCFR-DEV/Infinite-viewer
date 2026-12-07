@@ -1,4 +1,4 @@
-//! Phase 2 probe: Native Shell 0.7.2 (Rust-only, no JS) hosting the real WebGPU HDR `viewport-surface`.
+//! Phase 2 probe: Native Shell 0.8.1 (Rust-only, no JS) hosting the real WebGPU HDR `viewport-surface`.
 
 use std::cell::RefCell;
 use std::process::ExitCode;
@@ -148,7 +148,7 @@ fn main() -> ExitCode {
     platform::set_components(register_components);
     let mut options = platform::AppOptions::default();
     options.app_id = "com.infiniteviewer.nsh-probe".to_owned();
-    options.title = "Infinite Viewer · NSH 0.7.2 + WebGPU HDR".to_owned();
+    options.title = "Infinite Viewer · NSH 0.8.1 + WebGPU HDR".to_owned();
     options.size = (1200, 780);
     platform::run_app(platform::AppSource::Rust(platform::Root::of::<Gallery>()), options)
 }

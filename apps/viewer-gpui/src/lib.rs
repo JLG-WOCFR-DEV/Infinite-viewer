@@ -7,19 +7,15 @@
 
 #[cfg(feature = "autotest")]
 pub mod autotest;
-mod canvas_index;
-mod canvas_store;
-pub mod catalog;
 pub mod commands;
-pub mod error;
-pub mod identity;
-pub mod image_service;
 pub mod keymap;
 pub mod logging;
 pub mod menus;
-pub mod photo_session;
 pub mod shell;
 pub mod viewport_host;
+pub use viewer_controller::{
+    canvas_index, canvas_store, catalog, error, identity, image_service, photo_session,
+};
 
 use ui_kit::App;
 use ui_kit::theme::Mode;

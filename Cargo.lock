@@ -3997,6 +3997,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinite-viewer-controller"
+version = "0.0.1"
+dependencies = [
+ "infinite-viewer-catalog-store",
+ "infinite-viewer-decoded-image",
+ "infinite-viewer-media-transport",
+ "infinite-viewer-native-path-key",
+ "infinite-viewer-preview-cache",
+ "infinite-viewer-viewer-session",
+ "infinite-viewer-viewport-engine",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "infinite-viewer-decode-worker"
 version = "0.0.1"
 dependencies = [
@@ -4035,6 +4055,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "infinite-viewer-catalog-store",
+ "infinite-viewer-controller",
  "infinite-viewer-decoded-image",
  "infinite-viewer-media-transport",
  "infinite-viewer-native-path-key",

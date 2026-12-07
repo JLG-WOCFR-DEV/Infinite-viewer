@@ -11,6 +11,11 @@ pub struct Index {
 }
 
 impl Index {
+    /// Builds an in-memory spatial index for the first `total` entries of `photos`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`rusqlite::Error`] if initializing the SQLite R-Tree fails.
     pub fn build(photos: &PhotoSession, total: usize) -> rusqlite::Result<Self> {
         let paths = (0..total).filter_map(|i| Some((photos.path_at(i)?, i))).collect();
         Ok(Self {
@@ -20,6 +25,11 @@ impl Index {
             total,
         })
     }
+    /// Applies persisted Canvas placements from `state` into the spatial index.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`rusqlite::Error`] if updating the SQLite R-Tree fails.
     pub fn sync(&mut self, state: &Snapshot) -> rusqlite::Result<()> {
         if self.revision != Some(state.revision) {
             let rects = state

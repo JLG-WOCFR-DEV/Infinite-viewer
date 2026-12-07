@@ -52,11 +52,17 @@ enum Photos {
 }
 
 impl PhotoSession {
-    pub(crate) fn len(&self) -> usize {
+    #[must_use]
+    pub fn len(&self) -> usize {
         match &self.photos {
             Photos::Folder(folder) => folder.items().len(),
             Photos::List { paths, .. } => paths.len(),
         }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
     /// A session on `path` alone: its folder is not known yet. `None` when `path` is not absolute or cannot be
     /// keyed; the file can still be decoded, it only has no neighbours.

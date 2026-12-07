@@ -22,6 +22,7 @@ pub enum Error {
     Disconnected,
 }
 
+#[must_use]
 pub fn board_key(path: &Path, source: Option<uuid::Uuid>) -> Option<Vec<u8>> {
     let mut key = NativePathKey::from_absolute_path(path).ok()?.as_blob().to_vec();
     if let Some(id) = source {
@@ -67,11 +68,17 @@ pub struct Store {
 }
 
 impl Store {
-    pub(crate) const fn new(data: Option<PathBuf>) -> Self {
+    #[must_use]
+    pub const fn new(data: Option<PathBuf>) -> Self {
         Self { data, worker: None }
     }
 
-    pub(crate) fn submit(
+    /// Submits a persistent Canvas operation to the background SQLite worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] if the worker thread cannot be spawned or has closed its channel.
+    pub fn submit(
         &mut self,
         board: Vec<u8>,
         revision: i64,

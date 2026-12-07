@@ -1,0 +1,33 @@
+[package]
+name = "infinite-viewer-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Framework-agnostic Infinite Viewer application controller: identity, catalog, photo session, image service, and Canvas persistence (shared by GPUI Fast and NSH)."
+
+[lib]
+name = "viewer_controller"
+
+[lints]
+workspace = true
+
+[dependencies]
+catalog-store = { package = "infinite-viewer-catalog-store", path = "../catalog-store" }
+decoded-image = { package = "infinite-viewer-decoded-image", path = "../decoded-image" }
+media-transport = { package = "infinite-viewer-media-transport", path = "../media-transport" }
+native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
+preview-cache = { package = "infinite-viewer-preview-cache", path = "../preview-cache" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+viewer-session = { package = "infinite-viewer-viewer-session", path = "../viewer-session" }
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine", features = ["spatial-canvas"] }
+
+[dev-dependencies]
+tempfile.workspace = true
