@@ -7,10 +7,14 @@ edition = "2024"
 publish = false
 
 [dependencies]
+media-transport = { package = "infinite-viewer-media-transport", path = "../../crates/media-transport" }
 nsh-core = "=0.8.1"
 nsh-platform-macos = { version = "=0.8.1", default-features = false }
 serde_json = "1"
-viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../../crates/viewport-surface", features = ["autotest"] }
+viewer-controller = { package = "infinite-viewer-controller", path = "../../crates/viewer-controller" }
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../../crates/viewport-engine" }
+viewport-renderer = { package = "infinite-viewer-viewport-renderer", path = "../../crates/viewport-renderer" }
+viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../../crates/viewport-surface" }
 
 [profile.release-v2-thin]
 inherits = "release"
