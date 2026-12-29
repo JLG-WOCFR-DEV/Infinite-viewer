@@ -4,6 +4,7 @@ exclude = [
   "third_party/gpui-fast-apple",
 ]
 members = [
+  "apps/similarity-lab",
   "apps/viewer-gpui",
   "crates/avif-codec",
   "crates/cache-store",

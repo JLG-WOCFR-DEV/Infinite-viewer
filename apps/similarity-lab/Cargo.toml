@@ -1,0 +1,55 @@
+[package]
+name = "infinite-viewer-similarity-lab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Offline similarity bench (roadmap v2, jalon S, spike S0): classical references against Vision."
+
+[lib]
+name = "similarity_lab"
+
+[[bin]]
+name = "similarity-lab"
+path = "src/main.rs"
+
+[dependencies]
+half.workspace = true
+image.workspace = true
+infinite-viewer-media-decode = { path = "../../crates/media-decode" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-core-foundation = { version = "0.3.2", features = [ "CFCGTypes" ] }
+objc2-core-graphics = { version = "0.3.2", features = [
+  "CGBitmapContext",
+  "CGColorSpace",
+  "CGContext",
+  "CGImage",
+] }
+objc2-foundation = { version = "0.3.2", features = [ "NSArray", "NSData", "NSDictionary", "NSError", "NSString" ] }
+
+# The workspace forbids unsafe code; `feature_print` needs it to call Vision, so this crate denies it instead.
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"

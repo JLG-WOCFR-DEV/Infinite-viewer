@@ -186,6 +186,8 @@ Ces programmes restent documentés, mais sortent du chemin critique :
 - **Renommage assisté** : terminer l’historique et les diagnostics, puis ajouter OCR/Magika et suggestions locales ;
 - **IA optionnelle** : classification, recherche sémantique et propositions de noms, jamais appliquées sans aperçu et
   confirmation ; backend distant uniquement après consentement explicite ;
+- **Similarité visuelle locale** : Vision (macOS) pour les variantes proches, heure et couleurs pour les séries, d’après
+  le banc S0 ; V-JEPA est abandonné. Voir le jalon S de la [roadmap v2](plans/2026-10-27-v2-roadmap.md) ;
 - **Capture native** : helper séparé ScreenCaptureKit/WGC, capture écran/fenêtre/région, clipboard et annotation ;
 - **Flux unifié** : inbox de captures, export et livraison distante derrière des adaptateurs bornés ;
 - **Canvas avancé** : stacks, groupes, duplication, rotation de nœud et composition, après preuve du socle spatial.
