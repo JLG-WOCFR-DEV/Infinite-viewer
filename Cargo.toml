@@ -1,3 +1,6 @@
+# `rustflags` in a profile, for the v2 profiles below. The toolchain is a pinned nightly.
+cargo-features = [ "profile-rustflags" ]
+
 [workspace]
 resolver = "2"
 exclude = [
@@ -153,14 +156,16 @@ unwrap_used = "deny"
 # D5: GPUI Fast's Metal renderer also honours its layer's presentsWithTransaction (third_party/gpui-fast-apple/PATCH.md).
 gpui-fast-apple = { path = "third_party/gpui-fast-apple" }
 
-# v2 release candidates (point 4 of the macOS refocus, measured before one becomes the product build). `release`
-# stays as it is: the frozen V1 builds with it.
+# v2 builds. `release-v2-fat` is the product build that the size budget measures; `release-v2-thin` builds faster and
+# is 2 MB heavier. `release` stays as it is: the frozen V1 builds with it.
 [profile.release-v2-thin]
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+# Unwind tables that are exact at calls only, all a panic needs. The default ones are exact at every instruction, for
+# profilers; Apple's compact format cannot hold them, and each function then also costs a DWARF entry.
+rustflags = [ "-Zuse-sync-unwind=yes" ]
 
 [profile.release-v2-fat]
-inherits = "release"
+inherits = "release-v2-thin"
 lto = "fat"
-codegen-units = 1

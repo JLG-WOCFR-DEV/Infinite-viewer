@@ -8,7 +8,7 @@
 Builds in-memory sources with `v2-decode-conformance bench-sources` and encodes the rest locally with sips, ffmpeg
 (libaom), cjxl and opj_compress: no photo is involved. Each file is timed in `decode_working`, then decoded once by the
 real worker, a child process of `/usr/bin/time -l`, for its peak memory. The worker and the app are then built with the
-product profile, `release-v2-thin`, and weighed stripped; a link map attributes the worker's bytes to crates and
+product profile, `release-v2-fat`, and weighed stripped; a link map attributes the worker's bytes to crates and
 libraries. Inputs stay under `target/v2-decode-bench/`; `artifacts/v2/bench/measures-<label>.json` names no path.
 
 `--peaks` decodes each file once in the worker and reports its peaks only (lot B2). It adds three files that declare a
@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts" / "v2" / "bench"
 INPUTS = ROOT / "target" / "v2-decode-bench"
 BINARY = ROOT / "target" / "release" / "v2-decode-conformance"
-PROFILE = "release-v2-thin"
+PROFILE = "release-v2-fat"
 WORKER = ROOT / "target" / PROFILE / "infinite-viewer-decode-worker"
 APP = ROOT / "target" / PROFILE / "infinite-viewer-gpui"
 # Decision D14: each binary has its budget; v2-gates.py gates them, this report only states them.

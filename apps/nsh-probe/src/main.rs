@@ -98,7 +98,7 @@ fn resolve_worker_binary() -> PathBuf {
         return found;
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for profile in ["release-v2-thin", "release", "debug"] {
+    for profile in ["release-v2-fat", "release-v2-thin", "release", "debug"] {
         let candidate = root.join("target").join(profile).join(&bin_name);
         if candidate.is_file() {
             return candidate;

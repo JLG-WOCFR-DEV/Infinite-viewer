@@ -324,11 +324,11 @@ const v2Packages = Object.freeze([
  * gate macOS; Windows and Linux publish them.
  */
 /**
- * The Cargo profile of the v2 product build that the benchmark measures (point 4 of the macOS refocus): thin LTO
- * and one codegen unit cut the stripped binary by 12 % for about four minutes per build. `release-v2-fat` saves
- * 9 % more and is kept for packaging; `release` stays as the frozen V1 builds it.
+ * The Cargo profile of the v2 product build that the benchmark measures: fat LTO, one codegen unit and unwind tables
+ * exact at calls only. Thin LTO now leaves the stripped app over its 25 MB budget: 26.4 MB, against 24.2 MB here.
+ * `release` stays as the frozen V1 builds it.
  */
-export const V2_PRODUCT_PROFILE = 'release-v2-thin';
+export const V2_PRODUCT_PROFILE = 'release-v2-fat';
 
 /** `SKIPPED` of `scripts/v2-gates.py`: what its corpus gate exits with when the corpus is not on the machine. */
 export const CORPUS_SKIPPED_EXIT_CODE = 77;
@@ -556,7 +556,7 @@ export function v2Steps(platform, benchmarkEnvironment) {
     }),
     ...imageAutotest,
     ...accessibilitySnapshot,
-    cargoStep('v2-build-release', 'v2 product build (thin LTO)', [
+    cargoStep('v2-build-release', 'v2 product build (fat LTO)', [
       'build',
       '--locked',
       '--profile',

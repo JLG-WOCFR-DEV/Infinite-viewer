@@ -1138,6 +1138,26 @@ repos.
    taille.
 5. **Preuves :** `artifacts/v2/phase1-point4/` (non versionné) : builds, recompilations et six rapports de
    benchmark.
+6. **Révision du 29 décembre 2026.** `release-v2-fat` devient le build produit mesuré. Le budget reste à 25 Mo.
+
+   Au commit `029292d`, l'app strippée pesait 27 315 864 o avec `release-v2-thin`, soit 9,3 % au-dessus du budget. La
+   cause probable, non vérifiée, est le passage à GPUI Kit 0.12 et GPUI Fast (`62ed9ac`). Tailles strippées :
+
+   | Configuration                                 | App          | Marge sous 25 Mo | Worker      |
+   | --------------------------------------------- | ------------ | ---------------- | ----------- |
+   | thin                                          | 27 315 864 o | −9,3 %           | 8 648 040 o |
+   | thin, tables de déroulement réduites          | 26 407 920 o | −5,6 %           | 8 367 568 o |
+   | fat                                           | 25 031 360 o | −0,1 %           | 7 922 624 o |
+   | **fat, tables de déroulement réduites**       | 24 238 880 o | 3,0 %            | 7 708 048 o |
+   | fat, tables réduites, UI en `opt-level = "s"` | 22 291 792 o | 10,8 %           | 7 708 048 o |
+
+   - **Tables de déroulement.** `-Zuse-sync-unwind=yes` les rend exactes aux seuls appels de fonction, ce qui suffit
+     aux panics. Un profileur qui interrompt le code au milieu d'une fonction peut y perdre une pile. L'option demande
+     `profile-rustflags`, donc la chaîne nightly déjà épinglée.
+   - **Coût.** Le build complet a pris 16 min sur une machine chargée, et l'édition de liens jusqu'à 5,8 Go. C'est ce
+     coût qui avait réservé fat LTO au packaging ; `release-v2-thin` reste disponible pour itérer.
+   - **Réserve.** `opt-level = "s"` sur les dépendances d'interface gagne 1,9 Mo de plus. Il n'est pas retenu tant que
+     son effet sur la vitesse d'affichage n'est pas mesuré, session déverrouillée.
 
 ## 5. Ordre et parallélisme
 

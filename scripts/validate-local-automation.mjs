@@ -399,9 +399,9 @@ for (const platform of ['darwin', 'linux', 'win32']) {
   const productProfile =
     step('v2-build-release').args?.[step('v2-build-release').args.indexOf('--profile') + 1];
   assert(
-    productProfile === 'release-v2-thin' &&
+    productProfile === 'release-v2-fat' &&
       step('v2-measure').env?.INFINITE_VIEWER_V2_PROFILE === productProfile,
-    `the benchmark must measure the release-v2-thin product build it just made (${platform})`,
+    `the benchmark must measure the release-v2-fat product build it just made (${platform})`,
   );
   assert(
     step('v2-build-release').args?.includes('infinite-viewer-decode-worker'),

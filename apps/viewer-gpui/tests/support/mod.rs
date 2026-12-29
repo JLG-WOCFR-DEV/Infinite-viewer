@@ -140,7 +140,7 @@ pub fn worker() -> PathBuf {
             || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"),
             PathBuf::from,
         );
-        ["debug", "release", "release-v2-thin"]
+        ["debug", "release", "release-v2-thin", "release-v2-fat"]
             .into_iter()
             .map(|profile| target_dir.join(profile).join(&bin_name))
             .find(|candidate| candidate.is_file())
