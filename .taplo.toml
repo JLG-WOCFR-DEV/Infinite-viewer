@@ -1,5 +1,5 @@
 include = [ "**/*.toml" ]
-exclude = [ "target/**", "node_modules/**", "artifacts/**", "third_party/**" ]
+exclude = [ ".cache/**", ".claude/**", "target/**", "node_modules/**", "artifacts/**", "third_party/**" ]
 
 [formatting]
 align_entries = false
