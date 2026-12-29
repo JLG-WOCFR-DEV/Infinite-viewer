@@ -109,4 +109,4 @@ wayland-protocols = { version = "0.32.13", features = [ "client", "staging" ] }
 
 [[example]]
 name = "appkit_surface"
-crate-type = ["staticlib"]
+crate-type = [ "staticlib" ]

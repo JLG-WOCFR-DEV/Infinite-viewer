@@ -5,8 +5,8 @@ exclude = [
   "node_modules/**",
   "artifacts/**",
   ".cache/**",
-  "third_party/gpui-pre-apple/**", # Vendored crate: its generated manifest stays as published.
-  "third_party/gpui-pre-macos/**", # Vendored crate: its generated manifest stays as published.
+  ".claude/**",                     # Worktrees of other sessions: each one checks its own files.
+  "third_party/gpui-fast-apple/**", # Vendored crate: its generated manifest stays as published.
 ]
 
 [formatting]

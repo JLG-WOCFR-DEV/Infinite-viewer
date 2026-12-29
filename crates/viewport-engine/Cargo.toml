@@ -14,7 +14,7 @@ name = "atlas_viewport_engine"
 workspace = true
 
 [features]
-spatial-canvas = ["dep:rusqlite"]
+spatial-canvas = [ "dep:rusqlite" ]
 
 [dependencies]
 rusqlite = { workspace = true, optional = true }
@@ -35,4 +35,4 @@ harness = false
 [[bench]]
 name = "canvas_index"
 harness = false
-required-features = ["spatial-canvas"]
+required-features = [ "spatial-canvas" ]

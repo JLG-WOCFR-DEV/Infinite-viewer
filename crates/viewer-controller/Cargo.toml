@@ -27,7 +27,9 @@ thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 viewer-session = { package = "infinite-viewer-viewer-session", path = "../viewer-session" }
-viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine", features = ["spatial-canvas"] }
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine", features = [
+  "spatial-canvas",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true
