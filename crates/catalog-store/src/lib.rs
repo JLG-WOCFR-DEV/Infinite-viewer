@@ -23,6 +23,7 @@ mod board_visible_extent;
 mod browse;
 mod cache;
 mod canvas;
+mod capture_dates;
 mod catalog_lease;
 mod collections;
 mod file_type;

@@ -2191,6 +2191,7 @@ fn synthetic_scan_report(asset_count: usize, scan_number: u128) -> Result<ScanRe
                 media_type: "image/jpeg".to_owned(),
                 width: 6_000,
                 height: 4_000,
+                captured_at_ms: None,
                 byte_size: 2_000_000,
                 modified_at_ms: 1,
                 modified_at_seconds: 0,

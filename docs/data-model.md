@@ -60,6 +60,20 @@ A path is a location, not the durable identity of an asset. Atlas progressively 
 - metadata signature;
 - BLAKE3 content hash when required.
 
+## Capture date
+
+`assets.captured_at` is when the photo was taken, in Unix milliseconds. The scanner reads it from the EXIF
+`DateTimeOriginal`, with its fraction of a second when there is one.
+
+- It is the camera's own clock reading, written as if it were UTC. Format it as UTC to show the hour the camera showed.
+  A recorded time zone is ignored, because most cameras record none: applying it only where it exists would put a phone
+  and a camera used side by side hours apart.
+- `NULL` means the file does not say. The date of the file or of its last edit is never used instead.
+- A rescan fills or corrects the date of photos already catalogued. A file that no longer carries a date keeps the one
+  already known.
+- Read from JPEG, PNG, WebP, JPEG XL, TIFF and camera RAW files, and from HEIF on macOS. Not read yet from AVIF,
+  JPEG 2000 or Photoshop files, nor from HEIF on Windows and Linux.
+
 ## Geometry order
 
 ```text

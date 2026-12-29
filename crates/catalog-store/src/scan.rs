@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    CatalogError, CatalogStore, storage::native_root_storage_key, storage::sqlite_integer,
+    CatalogError, CatalogStore, capture_dates, storage::native_root_storage_key, storage::sqlite_integer,
     storage::sqlite_usize,
 };
 
@@ -579,6 +579,7 @@ fn begin_scan_in_transaction(
             sqlite_usize(progress.issue_count, "scan issue count")?,
         ],
     )?;
+    capture_dates::begin_in_transaction(transaction)?;
     Ok(ScanClaim {
         root_id,
         recovered_scan_id,
@@ -655,6 +656,7 @@ fn apply_scan_batch_in_transaction(
         }
     }
 
+    capture_dates::stage_in_transaction(transaction, batch.progress.scan_id, &batch.assets)?;
     transaction.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS pending_scan_observations (
            relative_path_key BLOB PRIMARY KEY NOT NULL,
@@ -964,6 +966,12 @@ fn complete_scan_in_transaction(
         &observations,
         &plan,
         completion.reconciliation_safe,
+        completion.completed_at_ms,
+    )?;
+    capture_dates::publish_in_transaction(
+        transaction,
+        progress.root_id,
+        progress.scan_id,
         completion.completed_at_ms,
     )?;
     transaction.execute(
@@ -1827,16 +1835,18 @@ fn upsert_scanned_asset_in_transaction(
         "INSERT INTO assets (
            id, content_hash, media_type, width, height, captured_at,
            rating, favorite, label, missing, geometry_revision, created_at, updated_at
-         ) VALUES (?1, NULL, ?2, ?3, ?4, NULL, 0, 0, NULL, 0, 0, ?5, ?6)
+         ) VALUES (?1, NULL, ?2, ?3, ?4, ?7, 0, 0, NULL, 0, 0, ?5, ?6)
          ON CONFLICT(id) DO UPDATE SET
            media_type = excluded.media_type,
            width = excluded.width,
            height = excluded.height,
+           captured_at = COALESCE(excluded.captured_at, assets.captured_at),
            missing = 0,
            updated_at = excluded.updated_at
          WHERE assets.media_type IS NOT excluded.media_type
             OR assets.width IS NOT excluded.width
             OR assets.height IS NOT excluded.height
+            OR assets.captured_at IS NOT COALESCE(excluded.captured_at, assets.captured_at)
             OR assets.missing != 0",
         params![
             scanned.asset_id,
@@ -1845,6 +1855,7 @@ fn upsert_scanned_asset_in_transaction(
             i64::from(scanned.height),
             started_at_ms,
             updated_at_ms,
+            scanned.captured_at_ms,
         ],
     )?;
     transaction.execute(

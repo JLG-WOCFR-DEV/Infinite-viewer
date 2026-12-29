@@ -28,6 +28,7 @@ const MAX_SCAN_BATCH_SIZE: usize = 4_096;
 const MAX_PENDING_ENUMERATION_ISSUES: usize = 256;
 const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
+mod capture_date;
 mod scan_admission;
 mod watch;
 mod watch_lifecycle;
@@ -103,6 +104,9 @@ pub struct ScannedAsset {
     pub media_type: String,
     pub width: u32,
     pub height: u32,
+    /// When the photo was taken, from its EXIF block: the camera's own clock reading, written as if it were UTC,
+    /// in Unix milliseconds. `None` when the file does not say, never a guess from the file's own dates.
+    pub captured_at_ms: Option<i64>,
     pub byte_size: u64,
     pub modified_at_ms: i64,
     /// Exact whole seconds captured from the same metadata observation as `modified_at_ms`.
@@ -823,7 +827,12 @@ fn scan_file(
     let file_id = &observation.file_id;
     let file_id_key = &observation.observed.file_id_key;
 
-    let (media_type, width, height) = inspect_image(path)?;
+    let InspectedImage {
+        media_type,
+        width,
+        height,
+        captured_at_ms,
+    } = inspect_image(path)?;
 
     // Keep the v6 compatibility identity until V21F owns reconciliation. In particular, do not
     // derive asset IDs from `file_id_key`: a file ID can be reused after deletion and hard links
@@ -854,6 +863,7 @@ fn scan_file(
         media_type,
         width,
         height,
+        captured_at_ms,
         byte_size: metadata.len(),
         modified_at_ms,
         modified_at_seconds: observation.observed.modified_at_seconds,
@@ -961,7 +971,26 @@ fn register_jpeg_xl_decoder() {
     });
 }
 
-fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
+/// What the scan reads from one image file, without decoding its pixels.
+struct InspectedImage {
+    media_type: String,
+    width: u32,
+    height: u32,
+    captured_at_ms: Option<i64>,
+}
+
+impl InspectedImage {
+    fn undated(media_type: &str, width: u32, height: u32) -> Self {
+        Self {
+            media_type: media_type.to_owned(),
+            width,
+            height,
+            captured_at_ms: None,
+        }
+    }
+}
+
+fn inspect_image(path: &Path) -> Result<InspectedImage, String> {
     if let Some(format) = raw_format(path) {
         let byte_len = fs::metadata(path).map_err(|error| error.to_string())?.len();
         if byte_len > MAX_RAW_SOURCE_BYTES as u64 {
@@ -973,7 +1002,10 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
         let orientation =
             Orientation::from_exif(metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
         let (width, height) = oriented_dimensions(metadata.width, metadata.height, orientation);
-        return Ok((format.media_type().to_owned(), width, height));
+        return Ok(InspectedImage {
+            captured_at_ms: capture_date::from_raw(&bytes),
+            ..InspectedImage::undated(format.media_type(), width, height)
+        });
     }
 
     if is_jpeg2000_extension(path) {
@@ -984,8 +1016,8 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
         let bytes = fs::read(path).map_err(|error| error.to_string())?;
         let metadata = atlas_jpeg2000_codec::inspect_jpeg2000(&bytes, MAX_SOURCE_PIXELS)
             .map_err(|error| error.to_string())?;
-        return Ok((
-            metadata.format.media_type().to_owned(),
+        return Ok(InspectedImage::undated(
+            metadata.format.media_type(),
             metadata.width,
             metadata.height,
         ));
@@ -999,8 +1031,8 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
         let bytes = fs::read(path).map_err(|error| error.to_string())?;
         let metadata =
             atlas_psd_codec::inspect_psd(&bytes, MAX_SOURCE_PIXELS).map_err(|error| error.to_string())?;
-        return Ok((
-            "image/vnd.adobe.photoshop".to_owned(),
+        return Ok(InspectedImage::undated(
+            "image/vnd.adobe.photoshop",
             metadata.width,
             metadata.height,
         ));
@@ -1014,7 +1046,11 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
             atlas_svg_codec::inspect_svg(&bytes, MAX_SOURCE_PIXELS)
         }
         .map_err(|error| error.to_string())?;
-        return Ok(("image/svg+xml".to_owned(), metadata.width, metadata.height));
+        return Ok(InspectedImage::undated(
+            "image/svg+xml",
+            metadata.width,
+            metadata.height,
+        ));
     }
 
     register_jpeg_xl_decoder();
@@ -1027,7 +1063,11 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
         let bytes = fs::read(path).map_err(|error| error.to_string())?;
         let metadata =
             atlas_avif_codec::inspect_avif(&bytes, MAX_SOURCE_PIXELS).map_err(|error| error.to_string())?;
-        return Ok(("image/avif".to_owned(), metadata.width, metadata.height));
+        return Ok(InspectedImage::undated(
+            "image/avif",
+            metadata.width,
+            metadata.height,
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -1046,11 +1086,28 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
         None if has_extension(path, "jxl") => "image/jxl",
         None => return Err("image format could not be identified".to_owned()),
     };
+    let is_tiff = matches!(reader.format(), Some(ImageFormat::Tiff));
     let mut decoder = reader.into_decoder().map_err(|error| error.to_string())?;
+    // Read before the orientation, which the JPEG decoder then takes from the same pass over the header.
+    let captured_at_ms = if is_tiff {
+        // The TIFF decoder does not expose EXIF, but the file itself is the structure EXIF uses.
+        File::open(path)
+            .ok()
+            .and_then(|file| capture_date::from_tiff(BufReader::new(file)))
+    } else {
+        decoder
+            .exif_metadata()
+            .ok()
+            .flatten()
+            .and_then(|block| capture_date::from_exif(&block))
+    };
     let (source_width, source_height) = decoder.dimensions();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (width, height) = oriented_dimensions(source_width, source_height, orientation);
-    Ok((media_type.to_owned(), width, height))
+    Ok(InspectedImage {
+        captured_at_ms,
+        ..InspectedImage::undated(media_type, width, height)
+    })
 }
 
 fn has_extension(path: &Path, expected: &str) -> bool {
@@ -1100,7 +1157,7 @@ fn heif_media_type(path: &Path) -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-fn inspect_apple_heif(path: &Path) -> Result<(String, u32, u32), String> {
+fn inspect_apple_heif(path: &Path) -> Result<InspectedImage, String> {
     let source = imageio::ImageSource::from_path(path).map_err(|error| error.to_string())?;
     if source.frame_count() == 0 {
         return Err("HEIF source contains no images".to_owned());
@@ -1115,7 +1172,18 @@ fn inspect_apple_heif(path: &Path) -> Result<(String, u32, u32), String> {
         .and_then(Orientation::from_exif)
         .unwrap_or(Orientation::NoTransforms);
     let (width, height) = oriented_dimensions(width, height, orientation);
-    Ok((heif_media_type(path).to_owned(), width, height))
+    Ok(InspectedImage {
+        captured_at_ms: apple_capture_date(&properties),
+        ..InspectedImage::undated(heif_media_type(path), width, height)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn apple_capture_date(properties: &imageio::ImageProperties) -> Option<i64> {
+    let exif = properties.dictionary("{Exif}").ok()??;
+    let date = exif.string("DateTimeOriginal").ok()??;
+    let fraction = exif.string("SubsecTimeOriginal").ok().flatten();
+    capture_date::from_text(date.as_bytes(), fraction.as_deref().map(str::as_bytes))
 }
 
 #[cfg(target_os = "macos")]
@@ -1129,13 +1197,13 @@ fn apple_image_dimension(properties: &imageio::ImageProperties, key: &str) -> Re
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn inspect_platform_heif(path: &Path) -> Result<(String, u32, u32), String> {
+fn inspect_platform_heif(path: &Path) -> Result<InspectedImage, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     let metadata = atlas_platform_image_codec::inspect_heif(&bytes, MAX_SOURCE_PIXELS)
         .map_err(|error| error.to_string())?;
     let orientation = Orientation::from_exif(metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
     let (width, height) = oriented_dimensions(metadata.width, metadata.height, orientation);
-    Ok((heif_media_type(path).to_owned(), width, height))
+    Ok(InspectedImage::undated(heif_media_type(path), width, height))
 }
 
 const fn supported_media_type(format: ImageFormat) -> Option<&'static str> {
@@ -1232,7 +1300,7 @@ mod tests {
         native_timestamp, scan_batch_target, scan_root, timestamp_to_milliseconds,
     };
 
-    const JPEG_XL_FIXTURE: &[u8] = &[
+    pub const JPEG_XL_FIXTURE: &[u8] = &[
         0xff, 0x0a, 0x30, 0x54, 0x10, 0x09, 0x08, 0x06, 0x01, 0x00, 0x78, 0x00, 0x4b, 0x38, 0x41, 0x3c, 0xb6,
         0x3a, 0x51, 0xfe, 0x00, 0x47, 0x1e, 0xa0, 0x85, 0xb8, 0x27, 0x1a, 0x48, 0x45, 0x84, 0x1b, 0x71, 0x4f,
         0xa8, 0x3e, 0x8e, 0x30, 0x03, 0x92, 0x84, 0x01,
