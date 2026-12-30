@@ -162,10 +162,29 @@ impl DynamicAtlasAllocator {
         self.free_slots.push(allocation);
     }
 
+    pub fn reset_page(&mut self, page: u32) {
+        let Some(cursor) = self.pages.get_mut(page as usize) else {
+            return;
+        };
+        *cursor = PageCursor::new();
+        self.free_slots.retain(|slot| slot.page != page);
+    }
+
     pub fn reset(&mut self) {
         self.pages.clear();
         self.pages.push(PageCursor::new());
         self.free_slots.clear();
+    }
+
+    #[must_use]
+    pub const fn max_entry_size(&self) -> [u32; 2] {
+        let aligned_width = (self.page_size[0] / self.alignment) * self.alignment;
+        let aligned_height = (self.page_size[1] / self.alignment) * self.alignment;
+        let double_padding = self.padding.saturating_mul(2);
+        [
+            aligned_width.saturating_sub(double_padding),
+            aligned_height.saturating_sub(double_padding),
+        ]
     }
 
     #[must_use]
@@ -264,6 +283,39 @@ mod tests {
         assert_eq!(reused.width, 40);
         assert_eq!(reused.height, 32);
         assert_eq!(atlas.page_count(), page_count);
+        Ok(())
+    }
+
+    #[test]
+    fn max_entry_size_accounts_for_padding_and_alignment() {
+        let mut atlas = DynamicAtlasAllocator::with_alignment([2_048, 2_048], 8, 8, 1);
+        let max_size = atlas.max_entry_size();
+        assert_eq!(max_size, [2_032, 2_032]);
+        assert!(atlas.allocate([2_033, 64]).is_none());
+        assert!(atlas.allocate(max_size).is_some());
+    }
+
+    #[test]
+    fn reset_page_reclaims_fragmented_space_for_larger_entries() -> Result<(), &'static str> {
+        let mut atlas = DynamicAtlasAllocator::with_alignment([256, 256], 8, 8, 1);
+        let mut small_slots = Vec::new();
+        while let Some(slot) = atlas.allocate([64, 64]) {
+            small_slots.push(slot);
+        }
+        assert!(!small_slots.is_empty());
+        assert!(atlas.allocate([160, 160]).is_none());
+
+        for slot in small_slots {
+            atlas.deallocate(slot);
+        }
+        // Individual 64x64 slots cannot hold a 160x160 preview until the page resets.
+        assert!(atlas.allocate([160, 160]).is_none());
+        atlas.reset_page(0);
+        let large = atlas
+            .allocate([160, 160])
+            .ok_or("page reset did not reclaim contiguous space")?;
+        assert_eq!(large.page, 0);
+        assert_eq!([large.width, large.height], [160, 160]);
         Ok(())
     }
 }

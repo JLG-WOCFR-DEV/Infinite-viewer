@@ -144,6 +144,7 @@ export type {
 export {
   BenchmarkSnapshotSchema,
   LayoutModeSchema,
+  QualityModeSchema,
   ViewportAccessibilityNodeSchema,
   ViewportAccessibilitySnapshotSchema,
   PreviewIngestResultSchema,
@@ -172,6 +173,7 @@ export {
 export type {
   BenchmarkSnapshot,
   LayoutMode,
+  QualityMode,
   ViewportAccessibilityNode,
   ViewportAccessibilitySnapshot,
   PreviewIngestResult,

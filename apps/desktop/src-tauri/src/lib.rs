@@ -617,8 +617,12 @@ async fn viewport_sync(
     payload: ViewportSyncPayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
-    if let Some(lost_host) = host_guard.as_mut().filter(|host| host.is_device_lost()) {
-        lost_host.recover_device().await?;
+    if let Some(host) = host_guard.as_mut() {
+        if host.quality_mode() != payload.quality_mode {
+            host.set_quality_mode(payload.quality_mode).await?;
+        } else if host.is_device_lost() {
+            host.recover_device().await?;
+        }
     }
     if host_guard.is_none() {
         let initial_window = window.clone();

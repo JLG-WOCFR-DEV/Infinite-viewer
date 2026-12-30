@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityTree};
 use atlas_app::{
-    NormalizedCropPayload, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
+    NormalizedCropPayload, QualityMode, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
     ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasPositionUpdate,
     ViewportCropUpdate, ViewportInputBatch, ViewportInputResult, ViewportPageWindow, ViewportPickPayload,
     ViewportPickResult, ViewportReplayResult, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
@@ -24,8 +24,8 @@ use atlas_app::{
 use atlas_geometry_core::{CropDrag, CropDragConstraints, NormalizedRect, hit_test_crop_handle};
 use glam::{DVec2, Vec2};
 use renderer_wgpu::{
-    CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SurfaceStyle, SyntheticRenderer, canvas_page_window,
-    grid_page_window,
+    CameraUniform, RendererConfig, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SurfaceStyle, SyntheticRenderer,
+    canvas_page_window, grid_page_window,
 };
 use tauri::WebviewWindow;
 use viewport_engine::{COMPARE_MAX_ITEMS, Camera, LayoutMode, ViewportController, ViewportInputEvent};
@@ -109,6 +109,7 @@ pub struct ViewportHost {
     queue: wgpu::Queue,
     renderer: SyntheticRenderer,
     controller: ViewportController,
+    quality_mode: QualityMode,
     adapter_name: String,
     backend_name: String,
     renderer_generation: u64,
@@ -306,9 +307,10 @@ impl ViewportHost {
             create_linux_overlay_surface(window, payload, input_sender).await?;
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let (instance, surface) = create_instance_and_surface(window)?;
+        let quality_mode = payload.quality_mode;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference: adapter_power_preference(quality_mode),
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
@@ -321,9 +323,9 @@ impl ViewportHost {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Infinite Viewer viewport device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: limits,
+                required_limits: limits.clone(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: device_memory_hints(quality_mode),
                 trace: wgpu::Trace::Off,
             })
             .await
@@ -359,7 +361,13 @@ impl ViewportHost {
         surface.configure(&device, &config);
 
         let controller = ViewportController::with_initial_zoom(-3.0);
-        let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
+        let renderer_config = renderer_config_for_adapter(
+            quality_mode,
+            adapter_info.device_type,
+            &limits,
+            payload.instance_count,
+        );
+        let renderer = SyntheticRenderer::with_config(&device, format, renderer_config);
 
         Ok(Self {
             instance,
@@ -369,6 +377,7 @@ impl ViewportHost {
             queue,
             renderer,
             controller,
+            quality_mode,
             adapter_name: adapter_info.name,
             backend_name: format!("{:?}", adapter_info.backend),
             renderer_generation,
@@ -397,11 +406,24 @@ impl ViewportHost {
         })
     }
 
+    #[must_use]
+    pub const fn quality_mode(&self) -> QualityMode {
+        self.quality_mode
+    }
+
+    pub async fn set_quality_mode(&mut self, quality_mode: QualityMode) -> Result<(), String> {
+        if self.quality_mode == quality_mode {
+            return Ok(());
+        }
+        self.quality_mode = quality_mode;
+        self.recover_device().await
+    }
+
     pub async fn recover_device(&mut self) -> Result<(), String> {
         let adapter = self
             .instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference: adapter_power_preference(self.quality_mode),
                 compatible_surface: Some(&self.surface),
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
@@ -414,9 +436,9 @@ impl ViewportHost {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Infinite Viewer replacement viewport device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: limits,
+                required_limits: limits.clone(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: device_memory_hints(self.quality_mode),
                 trace: wgpu::Trace::Off,
             })
             .await
@@ -439,7 +461,13 @@ impl ViewportHost {
         self.config.format = format;
         self.config.alpha_mode = preferred_alpha_mode(&capabilities.alpha_modes);
         self.surface.configure(&device, &self.config);
-        let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
+        let renderer_config = renderer_config_for_adapter(
+            self.quality_mode,
+            adapter_info.device_type,
+            &limits,
+            self.last_payload.instance_count,
+        );
+        let renderer = SyntheticRenderer::with_config(&device, format, renderer_config);
 
         self.renderer = renderer;
         self.queue = queue;
@@ -1518,6 +1546,40 @@ fn stable_color_seed(value: &str) -> u32 {
     })
 }
 
+const fn adapter_power_preference(quality_mode: QualityMode) -> wgpu::PowerPreference {
+    match quality_mode {
+        QualityMode::Standard => wgpu::PowerPreference::HighPerformance,
+        QualityMode::Eco => wgpu::PowerPreference::LowPower,
+    }
+}
+
+const fn device_memory_hints(quality_mode: QualityMode) -> wgpu::MemoryHints {
+    match quality_mode {
+        QualityMode::Standard => wgpu::MemoryHints::Performance,
+        QualityMode::Eco => wgpu::MemoryHints::MemoryUsage,
+    }
+}
+
+fn renderer_config_for_adapter(
+    quality_mode: QualityMode,
+    device_type: wgpu::DeviceType,
+    limits: &wgpu::Limits,
+    initial_instance_count: u32,
+) -> RendererConfig {
+    let constrained_adapter = device_type == wgpu::DeviceType::Cpu
+        || limits.max_buffer_size < 256 * 1_024 * 1_024
+        || limits.max_texture_array_layers < 8;
+    let mut config = match quality_mode {
+        QualityMode::Eco => RendererConfig::eco(SYNTHETIC_INSTANCE_COUNT),
+        QualityMode::Standard if constrained_adapter => RendererConfig::eco(SYNTHETIC_INSTANCE_COUNT),
+        QualityMode::Standard => RendererConfig::standard(SYNTHETIC_INSTANCE_COUNT),
+    };
+    config.atlas_max_pages = config.atlas_max_pages.min(limits.max_texture_array_layers.max(1));
+    let requested = initial_instance_count.clamp(1, config.max_instance_capacity);
+    config.initial_instance_capacity = requested.min(config.initial_instance_capacity);
+    config
+}
+
 fn preferred_alpha_mode(alpha_modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMode {
     [
         wgpu::CompositeAlphaMode::Opaque,
@@ -1602,12 +1664,14 @@ mod tests {
     use glam::{DVec2, Vec2};
     use viewport_engine::Camera;
 
-    use atlas_app::{ThemeMode, ViewportRect, ViewportSyncPayload};
+    use atlas_app::{QualityMode, ThemeMode, ViewportRect, ViewportSyncPayload};
+    use renderer_wgpu::{ECO_ATLAS_MAX_PAGES, RendererConfig, SYNTHETIC_INSTANCE_COUNT};
     use viewport_engine::LayoutMode;
 
     use super::{
-        CanvasDraggedAsset, CanvasInteraction, crop_interaction_metrics, crop_space_pointer,
-        oriented_source_aspect, revealed_camera_center, viewport_overlay_rect,
+        CanvasDraggedAsset, CanvasInteraction, adapter_power_preference, crop_interaction_metrics,
+        crop_space_pointer, device_memory_hints, oriented_source_aspect, renderer_config_for_adapter,
+        revealed_camera_center, viewport_overlay_rect,
     };
 
     fn assert_rect_close(actual: [f64; 4], expected: [f64; 4]) {
@@ -1716,10 +1780,64 @@ mod tests {
             theme: ThemeMode::Dark,
             instance_count: 3,
             reduced_motion: false,
+            quality_mode: QualityMode::Standard,
         });
         assert_eq!(rect.x, 360);
         assert_eq!(rect.y, 72);
         assert_eq!(rect.width, 1_440);
         assert_eq!(rect.height, 1_080);
+    }
+
+    #[test]
+    fn eco_mode_prefers_low_power_and_memory_usage_hints() {
+        assert_eq!(
+            adapter_power_preference(QualityMode::Standard),
+            wgpu::PowerPreference::HighPerformance
+        );
+        assert_eq!(
+            adapter_power_preference(QualityMode::Eco),
+            wgpu::PowerPreference::LowPower
+        );
+        assert!(matches!(
+            device_memory_hints(QualityMode::Standard),
+            wgpu::MemoryHints::Performance
+        ));
+        assert!(matches!(
+            device_memory_hints(QualityMode::Eco),
+            wgpu::MemoryHints::MemoryUsage
+        ));
+    }
+
+    #[test]
+    fn renderer_config_scales_down_for_eco_small_scenes_and_constrained_adapters() {
+        let default_limits = wgpu::Limits::default();
+        let small_standard = renderer_config_for_adapter(
+            QualityMode::Standard,
+            wgpu::DeviceType::DiscreteGpu,
+            &default_limits,
+            12,
+        );
+        assert_eq!(small_standard.initial_instance_capacity, 12);
+        assert_eq!(
+            small_standard.atlas_max_pages,
+            RendererConfig::standard(SYNTHETIC_INSTANCE_COUNT).atlas_max_pages
+        );
+
+        let eco = renderer_config_for_adapter(
+            QualityMode::Eco,
+            wgpu::DeviceType::DiscreteGpu,
+            &default_limits,
+            50_000,
+        );
+        assert_eq!(eco.atlas_max_pages, ECO_ATLAS_MAX_PAGES);
+        assert_eq!(
+            eco.initial_instance_capacity,
+            RendererConfig::eco(SYNTHETIC_INSTANCE_COUNT).initial_instance_capacity
+        );
+
+        let cpu_config =
+            renderer_config_for_adapter(QualityMode::Standard, wgpu::DeviceType::Cpu, &default_limits, 256);
+        assert_eq!(cpu_config.atlas_max_pages, ECO_ATLAS_MAX_PAGES);
+        assert_eq!(cpu_config.initial_instance_capacity, 256);
     }
 }

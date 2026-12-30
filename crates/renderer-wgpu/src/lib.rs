@@ -16,6 +16,7 @@ pub use upload_budget::{UploadBudget, UploadBudgetSnapshot};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -39,8 +40,14 @@ const ATLAS_PAGE_SIZE: [u32; 2] = [2_048, 2_048];
 /// Edge-repeated margin around each preview: one texel at the smallest mip.
 const ATLAS_PADDING: u32 = ATLAS_BLOCK_ALIGNMENT;
 const ATLAS_MAX_PAGES: u32 = 8;
+pub const ECO_ATLAS_MAX_PAGES: u32 = 3;
+pub const INITIAL_INSTANCE_CAPACITY: u32 = 1_024;
+pub const ECO_INITIAL_INSTANCE_CAPACITY: u32 = 512;
 const MAX_UPLOAD_BYTES_PER_FRAME: u64 = 8 * 1_024 * 1_024;
 const MAX_UPLOADS_PER_FRAME: u32 = 2;
+const ECO_MAX_UPLOAD_BYTES_PER_FRAME: u64 = 4 * 1_024 * 1_024;
+const ECO_MAX_UPLOADS_PER_FRAME: u32 = 1;
+const DIRTY_RANGE_MAX_GAP: usize = 16;
 pub const BROWSE_PREVIEW_LOD: u16 = 160;
 pub const FOCUS_PREVIEW_LOD: u16 = 640;
 /// Exponential rate (1/s) at which a newly arrived preview replaces its placeholder.
@@ -290,18 +297,403 @@ impl FrameLatencyWindow {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RendererConfig {
+    pub initial_instance_capacity: u32,
+    pub max_instance_capacity: u32,
+    pub atlas_max_pages: u32,
+    pub max_upload_bytes_per_frame: u64,
+    pub max_uploads_per_frame: u32,
+}
+
+impl RendererConfig {
+    #[must_use]
+    pub const fn standard(max_instance_capacity: u32) -> Self {
+        let max_capacity = if max_instance_capacity == 0 {
+            1
+        } else {
+            max_instance_capacity
+        };
+        let initial = if max_capacity < INITIAL_INSTANCE_CAPACITY {
+            max_capacity
+        } else {
+            INITIAL_INSTANCE_CAPACITY
+        };
+        Self {
+            initial_instance_capacity: initial,
+            max_instance_capacity: max_capacity,
+            atlas_max_pages: ATLAS_MAX_PAGES,
+            max_upload_bytes_per_frame: MAX_UPLOAD_BYTES_PER_FRAME,
+            max_uploads_per_frame: MAX_UPLOADS_PER_FRAME,
+        }
+    }
+
+    #[must_use]
+    pub const fn eco(max_instance_capacity: u32) -> Self {
+        let max_capacity = if max_instance_capacity == 0 {
+            1
+        } else {
+            max_instance_capacity
+        };
+        let initial = if max_capacity < ECO_INITIAL_INSTANCE_CAPACITY {
+            max_capacity
+        } else {
+            ECO_INITIAL_INSTANCE_CAPACITY
+        };
+        Self {
+            initial_instance_capacity: initial,
+            max_instance_capacity: max_capacity,
+            atlas_max_pages: ECO_ATLAS_MAX_PAGES,
+            max_upload_bytes_per_frame: ECO_MAX_UPLOAD_BYTES_PER_FRAME,
+            max_uploads_per_frame: ECO_MAX_UPLOADS_PER_FRAME,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReadyPreviewUpload {
+    allocation: AtlasAllocation,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    byte_len: u64,
+}
+
+#[derive(Debug, Default)]
+struct DrainFrameOutcome {
+    uploads: Vec<ReadyPreviewUpload>,
+    dirty_assets: Vec<u128>,
+}
+
+#[derive(Debug)]
+struct PreviewAtlasCache {
+    allocator: DynamicAtlasAllocator,
+    allocations: HashMap<PreviewKey, AtlasAllocation>,
+    last_used: HashMap<PreviewKey, u64>,
+    lru_clock: u64,
+    pending_uploads: VecDeque<PreviewUpload>,
+    upload_budget: UploadBudget,
+    visible_assets: HashSet<u128>,
+    overscan_assets: HashSet<u128>,
+    reveal_started: HashMap<u128, f32>,
+}
+
+impl PreviewAtlasCache {
+    fn new(
+        page_size: [u32; 2],
+        padding: u32,
+        alignment: u32,
+        max_pages: u32,
+        max_upload_bytes_per_frame: u64,
+        max_uploads_per_frame: u32,
+    ) -> Self {
+        Self {
+            allocator: DynamicAtlasAllocator::with_alignment(page_size, padding, alignment, max_pages),
+            allocations: HashMap::new(),
+            last_used: HashMap::new(),
+            lru_clock: 0,
+            pending_uploads: VecDeque::new(),
+            upload_budget: UploadBudget::new(max_upload_bytes_per_frame, max_uploads_per_frame),
+            visible_assets: HashSet::new(),
+            overscan_assets: HashSet::new(),
+            reveal_started: HashMap::new(),
+        }
+    }
+
+    const fn next_tick(&mut self) -> u64 {
+        self.lru_clock = self.lru_clock.saturating_add(1);
+        self.lru_clock
+    }
+
+    fn touch(&mut self, key: PreviewKey) {
+        let tick = self.next_tick();
+        self.last_used.insert(key, tick);
+    }
+
+    fn eviction_tier(&self, asset_key: u128, target_asset_key: u128) -> u8 {
+        if asset_key == target_asset_key {
+            3
+        } else if self.visible_assets.contains(&asset_key) {
+            2
+        } else {
+            u8::from(self.overscan_assets.contains(&asset_key))
+        }
+    }
+
+    fn update_visibility(&mut self, visible: &[u128], overscan: &[u128]) {
+        self.visible_assets.clear();
+        self.visible_assets.extend(visible.iter().copied());
+        self.overscan_assets.clear();
+        self.overscan_assets.extend(overscan.iter().copied());
+        let visible_keys = self
+            .allocations
+            .keys()
+            .copied()
+            .filter(|key| self.visible_assets.contains(&key.asset_key))
+            .collect::<Vec<_>>();
+        for key in visible_keys {
+            self.touch(key);
+        }
+    }
+
+    fn queue_preview(
+        &mut self,
+        asset_key: u128,
+        lod: u16,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), String> {
+        if lod == 0 {
+            return Err("preview LOD must be greater than zero".to_owned());
+        }
+        if width == 0 || height == 0 {
+            return Err("preview dimensions must be greater than zero".to_owned());
+        }
+        let max_entry = self.allocator.max_entry_size();
+        if width > max_entry[0] || height > max_entry[1] {
+            return Err(format!(
+                "preview {width}x{height} exceeds atlas entry limit {}x{}",
+                max_entry[0], max_entry[1]
+            ));
+        }
+        let expected_len = u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(4);
+        if u64::try_from(rgba.len()).unwrap_or(u64::MAX) != expected_len {
+            return Err(format!(
+                "preview byte length mismatch: expected {expected_len}, got {}",
+                rgba.len()
+            ));
+        }
+        let key = PreviewKey { asset_key, lod };
+        self.pending_uploads.retain(|pending| pending.key != key);
+        self.pending_uploads.push_back(PreviewUpload {
+            key,
+            width,
+            height,
+            rgba,
+        });
+        Ok(())
+    }
+
+    fn retain_scene(&mut self, active_keys: &HashSet<u128>, detail_keys: &HashSet<u128>) {
+        self.pending_uploads.retain(|upload| {
+            active_keys.contains(&upload.key.asset_key)
+                && (upload.key.lod <= BROWSE_PREVIEW_LOD || detail_keys.contains(&upload.key.asset_key))
+        });
+        let evicted = self
+            .allocations
+            .keys()
+            .copied()
+            .filter(|key| {
+                !active_keys.contains(&key.asset_key)
+                    || (key.lod > BROWSE_PREVIEW_LOD && !detail_keys.contains(&key.asset_key))
+            })
+            .collect::<Vec<_>>();
+        let mut ignored_dirty = Vec::new();
+        for key in evicted {
+            self.evict_key(key, &mut ignored_dirty);
+        }
+    }
+
+    fn evict_key(&mut self, key: PreviewKey, dirty_assets: &mut Vec<u128>) {
+        if let Some(allocation) = self.allocations.remove(&key) {
+            self.last_used.remove(&key);
+            self.allocator.deallocate(allocation);
+            if !self.allocations.values().any(|slot| slot.page == allocation.page) {
+                self.allocator.reset_page(allocation.page);
+            }
+            if !self
+                .allocations
+                .keys()
+                .any(|other| other.asset_key == key.asset_key)
+            {
+                self.reveal_started.remove(&key.asset_key);
+            }
+            dirty_assets.push(key.asset_key);
+        }
+    }
+
+    fn evict_coldest_page(&mut self, target_key: PreviewKey, dirty_assets: &mut Vec<u128>) -> bool {
+        let mut page_stats: HashMap<u32, (usize, usize, usize, u64)> = HashMap::new();
+        for (&key, &allocation) in &self.allocations {
+            let entry = page_stats.entry(allocation.page).or_insert((0, 0, 0, 0));
+            let tier = self.eviction_tier(key.asset_key, target_key.asset_key);
+            match tier {
+                3 => entry.0 = entry.0.saturating_add(1),
+                2 => entry.1 = entry.1.saturating_add(1),
+                1 => entry.2 = entry.2.saturating_add(1),
+                _ => {}
+            }
+            let used = self.last_used.get(&key).copied().unwrap_or(0);
+            entry.3 = entry.3.max(used);
+        }
+        let Some((coldest_page, _)) = page_stats.into_iter().min_by_key(|&(page, stats)| (stats, page))
+        else {
+            return false;
+        };
+        let keys_on_page = self
+            .allocations
+            .iter()
+            .filter_map(|(&key, &allocation)| (allocation.page == coldest_page).then_some(key))
+            .collect::<Vec<_>>();
+        for key in keys_on_page {
+            self.allocations.remove(&key);
+            self.last_used.remove(&key);
+            if !self
+                .allocations
+                .keys()
+                .any(|other| other.asset_key == key.asset_key)
+            {
+                self.reveal_started.remove(&key.asset_key);
+            }
+            dirty_assets.push(key.asset_key);
+        }
+        self.allocator.reset_page(coldest_page);
+        true
+    }
+
+    fn allocate_with_eviction(
+        &mut self,
+        size: [u32; 2],
+        target_key: PreviewKey,
+        dirty_assets: &mut Vec<u128>,
+    ) -> Option<AtlasAllocation> {
+        if let Some(allocation) = self.allocator.allocate(size) {
+            return Some(allocation);
+        }
+
+        // First try evicting the coldest single tile whose slot already fits.
+        let single_candidate = self
+            .allocations
+            .iter()
+            .filter(|(key, slot)| **key != target_key && slot.width >= size[0] && slot.height >= size[1])
+            .min_by_key(|(key, _)| {
+                (
+                    self.eviction_tier(key.asset_key, target_key.asset_key),
+                    self.last_used.get(*key).copied().unwrap_or(0),
+                    key.asset_key,
+                    key.lod,
+                )
+            })
+            .map(|(&key, _)| key);
+        if let Some(victim) = single_candidate {
+            self.evict_key(victim, dirty_assets);
+            if let Some(allocation) = self.allocator.allocate(size) {
+                return Some(allocation);
+            }
+        }
+
+        // When no single slot is large enough (for example promoting a browse tile to a larger Focus
+        // LOD), reclaim the coldest page so contiguous space is available.
+        if self.evict_coldest_page(target_key, dirty_assets) {
+            return self.allocator.allocate(size);
+        }
+        None
+    }
+
+    fn drain_frame(&mut self, now_seconds: f32) -> DrainFrameOutcome {
+        self.upload_budget.begin_frame();
+        let mut outcome = DrainFrameOutcome::default();
+        while let Some(front) = self.pending_uploads.front() {
+            let byte_len = u64::try_from(front.rgba.len()).unwrap_or(u64::MAX);
+            if !self.upload_budget.try_reserve(byte_len) {
+                break;
+            }
+            let Some(upload) = self.pending_uploads.pop_front() else {
+                break;
+            };
+            let allocation = match self.allocations.get(&upload.key).copied() {
+                Some(existing) if existing.width == upload.width && existing.height == upload.height => {
+                    self.touch(upload.key);
+                    existing
+                }
+                existing => {
+                    if existing.is_some() {
+                        self.evict_key(upload.key, &mut outcome.dirty_assets);
+                    }
+                    let Some(created) = self.allocate_with_eviction(
+                        [upload.width, upload.height],
+                        upload.key,
+                        &mut outcome.dirty_assets,
+                    ) else {
+                        continue;
+                    };
+                    if preview_starts_reveal(&self.allocations, upload.key.asset_key) {
+                        self.reveal_started.insert(upload.key.asset_key, now_seconds);
+                    }
+                    self.allocations.insert(upload.key, created);
+                    self.touch(upload.key);
+                    outcome.dirty_assets.push(upload.key.asset_key);
+                    created
+                }
+            };
+            outcome.uploads.push(ReadyPreviewUpload {
+                allocation,
+                width: upload.width,
+                height: upload.height,
+                rgba: upload.rgba,
+                byte_len,
+            });
+        }
+        outcome
+    }
+
+    fn is_revealing(&self, now_seconds: f32) -> bool {
+        self.reveal_started.values().any(|started| {
+            preview_reveal_progress(now_seconds - started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
+        })
+    }
+
+    fn prune_settled_reveals(&mut self, now_seconds: f32) {
+        self.reveal_started.retain(|_, started| {
+            preview_reveal_progress(now_seconds - *started, PREVIEW_REVEAL_RATE)
+                < 1.0 - PREVIEW_REVEAL_SETTLED
+        });
+    }
+
+    fn textured_asset_count(&self) -> u32 {
+        let unique_assets = self
+            .allocations
+            .keys()
+            .map(|key| key.asset_key)
+            .collect::<HashSet<_>>()
+            .len();
+        u32::try_from(unique_assets).unwrap_or(u32::MAX)
+    }
+
+    fn page_count(&self) -> u32 {
+        self.allocator.page_count()
+    }
+
+    const fn budget_snapshot(&self) -> UploadBudgetSnapshot {
+        self.upload_budget.snapshot()
+    }
+
+    const fn allocations(&self) -> &HashMap<PreviewKey, AtlasAllocation> {
+        &self.allocations
+    }
+
+    const fn reveal_started(&self) -> &HashMap<u128, f32> {
+        &self.reveal_started
+    }
+}
+
 pub struct SyntheticRenderer {
+    device: wgpu::Device,
     pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     atlas_texture: wgpu::Texture,
     atlas_bind_group: wgpu::BindGroup,
-    atlas_allocator: DynamicAtlasAllocator,
-    atlas_allocations: HashMap<PreviewKey, AtlasAllocation>,
-    pending_uploads: VecDeque<PreviewUpload>,
-    upload_budget: UploadBudget,
+    atlas_cache: PreviewAtlasCache,
     instance_buffer: wgpu::Buffer,
-    capacity: u32,
+    instances: Vec<RenderInstance>,
+    instance_asset_indices: Vec<usize>,
+    asset_index_by_key: HashMap<u128, usize>,
+    buffer_capacity: u32,
+    max_capacity: u32,
     layout_mode: LayoutMode,
     scene_assets: Vec<SceneAsset>,
     scene_nodes: Vec<SceneNode>,
@@ -312,7 +704,6 @@ pub struct SyntheticRenderer {
     frame_latency: FrameLatencyWindow,
     stats: RenderStats,
     clock_origin: Instant,
-    reveal_started: HashMap<u128, f32>,
     mip_generator: mipmaps::MipGenerator,
     pending_mip_regions: Vec<MipRegion>,
     hover: HoverState,
@@ -337,13 +728,24 @@ fn preview_starts_reveal(allocations: &HashMap<PreviewKey, AtlasAllocation>, ass
 
 impl SyntheticRenderer {
     #[must_use]
+    pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat, capacity: u32) -> Self {
+        Self::with_config(device, surface_format, RendererConfig::standard(capacity))
+    }
+
+    #[must_use]
     #[allow(
         clippy::too_many_lines,
         reason = "GPU resources are constructed together so their layouts and ownership remain visibly consistent"
     )]
-    pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat, capacity: u32) -> Self {
-        let capacity = capacity.max(1);
-        let instances = generate_instances(LayoutMode::Grid, capacity);
+    pub fn with_config(
+        device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
+        config: RendererConfig,
+    ) -> Self {
+        let max_capacity = config.max_instance_capacity.max(1);
+        let initial_capacity = config.initial_instance_capacity.clamp(1, max_capacity);
+        let atlas_max_pages = config.atlas_max_pages.max(1);
+        let instances = generate_instances(LayoutMode::Grid, initial_capacity);
         let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Atlas viewport instances"),
             contents: bytemuck::cast_slice(&instances),
@@ -397,7 +799,7 @@ impl SyntheticRenderer {
             size: wgpu::Extent3d {
                 width: ATLAS_PAGE_SIZE[0],
                 height: ATLAS_PAGE_SIZE[1],
-                depth_or_array_layers: ATLAS_MAX_PAGES,
+                depth_or_array_layers: atlas_max_pages,
             },
             mip_level_count: ATLAS_MIP_LEVELS,
             sample_count: 1,
@@ -408,12 +810,12 @@ impl SyntheticRenderer {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let mip_generator = mipmaps::MipGenerator::new(device, &atlas_texture, ATLAS_MAX_PAGES);
+        let mip_generator = mipmaps::MipGenerator::new(device, &atlas_texture, atlas_max_pages);
         let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("Atlas preview texture array view"),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             base_array_layer: 0,
-            array_layer_count: Some(ATLAS_MAX_PAGES),
+            array_layer_count: Some(atlas_max_pages),
             ..Default::default()
         });
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -496,24 +898,29 @@ impl SyntheticRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let initial_upload_bytes = instances.len() as u64 * mem::size_of::<RenderInstance>() as u64;
 
         Self {
+            device: device.clone(),
             pipeline,
             camera_buffer,
             camera_bind_group,
             atlas_texture,
             atlas_bind_group,
-            atlas_allocator: DynamicAtlasAllocator::with_alignment(
+            atlas_cache: PreviewAtlasCache::new(
                 ATLAS_PAGE_SIZE,
                 ATLAS_PADDING,
                 ATLAS_BLOCK_ALIGNMENT,
-                ATLAS_MAX_PAGES,
+                atlas_max_pages,
+                config.max_upload_bytes_per_frame,
+                config.max_uploads_per_frame,
             ),
-            atlas_allocations: HashMap::new(),
-            pending_uploads: VecDeque::new(),
-            upload_budget: UploadBudget::new(MAX_UPLOAD_BYTES_PER_FRAME, MAX_UPLOADS_PER_FRAME),
             instance_buffer,
-            capacity,
+            instances,
+            instance_asset_indices: Vec::new(),
+            asset_index_by_key: HashMap::new(),
+            buffer_capacity: initial_capacity,
+            max_capacity,
             layout_mode: LayoutMode::Grid,
             scene_assets: Vec::new(),
             scene_nodes: Vec::new(),
@@ -523,12 +930,11 @@ impl SyntheticRenderer {
             overscan_indices: Vec::with_capacity(1_024),
             frame_latency: FrameLatencyWindow::default(),
             stats: RenderStats {
-                instance_count: capacity,
-                upload_bytes: instances.len() as u64 * mem::size_of::<RenderInstance>() as u64,
+                instance_count: initial_capacity,
+                upload_bytes: initial_upload_bytes,
                 ..RenderStats::default()
             },
             clock_origin: Instant::now(),
-            reveal_started: HashMap::new(),
             mip_generator,
             pending_mip_regions: Vec::new(),
             hover: HoverState::default(),
@@ -557,14 +963,11 @@ impl SyntheticRenderer {
     #[must_use]
     pub fn is_revealing(&self) -> bool {
         let now = self.clock_seconds();
-        self.hover.is_animating(now)
-            || self.reveal_started.values().any(|started| {
-                preview_reveal_progress(now - started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
-            })
+        self.hover.is_animating(now) || self.atlas_cache.is_revealing(now)
     }
 
     pub fn set_layout(&mut self, queue: &wgpu::Queue, layout_mode: LayoutMode, instance_count: u32) {
-        let instance_count = instance_count.clamp(1, self.capacity);
+        let instance_count = instance_count.clamp(1, self.max_capacity);
         let layout_changed = self.layout_mode != layout_mode;
         if !layout_changed && (!self.scene_assets.is_empty() || self.stats.instance_count == instance_count) {
             return;
@@ -578,7 +981,7 @@ impl SyntheticRenderer {
     pub fn set_scene(&mut self, queue: &wgpu::Queue, assets: &[SceneAsset]) {
         let active_keys = assets
             .iter()
-            .take(self.capacity as usize)
+            .take(self.max_capacity as usize)
             .filter(|asset| asset.resident)
             .map(|asset| asset.asset_key)
             .collect::<HashSet<_>>();
@@ -597,28 +1000,16 @@ impl SyntheticRenderer {
                 .collect(),
             LayoutMode::Grid | LayoutMode::Canvas => HashSet::new(),
         };
-        self.pending_uploads.retain(|upload| {
-            active_keys.contains(&upload.key.asset_key)
-                && (upload.key.lod <= BROWSE_PREVIEW_LOD || detail_keys.contains(&upload.key.asset_key))
-        });
-        let evicted = self
-            .atlas_allocations
-            .keys()
-            .copied()
-            .filter(|key| {
-                !active_keys.contains(&key.asset_key)
-                    || (key.lod > BROWSE_PREVIEW_LOD && !detail_keys.contains(&key.asset_key))
-            })
-            .collect::<Vec<_>>();
-        for key in evicted {
-            if let Some(allocation) = self.atlas_allocations.remove(&key) {
-                self.atlas_allocator.deallocate(allocation);
-            }
-        }
+        self.atlas_cache.retain_scene(&active_keys, &detail_keys);
 
         self.scene_assets.clear();
         self.scene_assets
-            .extend(assets.iter().copied().take(self.capacity as usize));
+            .extend(assets.iter().copied().take(self.max_capacity as usize));
+        self.asset_index_by_key.clear();
+        self.asset_index_by_key.reserve(self.scene_assets.len());
+        for (index, asset) in self.scene_assets.iter().enumerate() {
+            self.asset_index_by_key.insert(asset.asset_key, index);
+        }
         self.rebuild_instances(queue, self.stats.instance_count.max(1));
         self.rebuild_spatial_index();
         self.update_textured_asset_count();
@@ -633,20 +1024,22 @@ impl SyntheticRenderer {
         reason = "only a bit-identical crop may skip the corresponding GPU instance-buffer update"
     )]
     pub fn update_asset_crop(&mut self, queue: &wgpu::Queue, asset_key: u128, crop_rect: [f32; 4]) -> bool {
-        let Some(asset) = self
-            .scene_assets
-            .iter_mut()
-            .find(|asset| asset.asset_key == asset_key && asset.crop_editing)
-        else {
+        let Some(&asset_index) = self.asset_index_by_key.get(&asset_key) else {
             return false;
         };
+        let Some(asset) = self.scene_assets.get_mut(asset_index) else {
+            return false;
+        };
+        if !asset.crop_editing {
+            return false;
+        }
 
         if asset.crop_rect == crop_rect {
             return true;
         }
 
         asset.crop_rect = crop_rect;
-        self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        self.update_instances_for_assets(queue, &[asset_key]);
         true
     }
 
@@ -665,15 +1058,14 @@ impl SyntheticRenderer {
         {
             return false;
         }
-        let Some(asset) = self
-            .scene_assets
-            .iter_mut()
-            .find(|asset| asset.asset_key == asset_key)
-        else {
+        let Some(&asset_index) = self.asset_index_by_key.get(&asset_key) else {
+            return false;
+        };
+        let Some(asset) = self.scene_assets.get_mut(asset_index) else {
             return false;
         };
         asset.canvas_rect = Some(canvas_rect);
-        self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        self.update_instances_for_assets(queue, &[asset_key]);
         self.rebuild_spatial_index();
         true
     }
@@ -683,8 +1075,8 @@ impl SyntheticRenderer {
     /// # Errors
     ///
     /// Returns `Ok(false)` when the asset left the resident scene before the upload reached the
-    /// renderer. Returns an error when the LOD or dimensions are zero, the preview exceeds an atlas
-    /// page, or the byte length does not match the declared dimensions.
+    /// renderer. Returns an error when the LOD or dimensions are zero, the preview exceeds the
+    /// padded atlas entry limit, or the byte length does not match the declared dimensions.
     pub fn queue_preview(
         &mut self,
         asset_key: u128,
@@ -696,79 +1088,25 @@ impl SyntheticRenderer {
         if !is_resident_preview_target(&self.scene_assets, asset_key) {
             return Ok(false);
         }
-        if lod == 0 {
-            return Err("preview LOD must be greater than zero".to_owned());
-        }
-        if width == 0 || height == 0 {
-            return Err("preview dimensions must be greater than zero".to_owned());
-        }
-        if width > ATLAS_PAGE_SIZE[0] || height > ATLAS_PAGE_SIZE[1] {
-            return Err(format!(
-                "preview {width}x{height} exceeds atlas page {}x{}",
-                ATLAS_PAGE_SIZE[0], ATLAS_PAGE_SIZE[1]
-            ));
-        }
-        let expected_len = u64::from(width)
-            .saturating_mul(u64::from(height))
-            .saturating_mul(4);
-        if u64::try_from(rgba.len()).unwrap_or(u64::MAX) != expected_len {
-            return Err(format!(
-                "preview byte length mismatch: expected {expected_len}, got {}",
-                rgba.len()
-            ));
-        }
-        let key = PreviewKey { asset_key, lod };
-        self.pending_uploads.retain(|pending| pending.key != key);
-        self.pending_uploads.push_back(PreviewUpload {
-            key,
-            width,
-            height,
-            rgba,
-        });
+        self.atlas_cache
+            .queue_preview(asset_key, lod, width, height, rgba)?;
         Ok(true)
     }
 
     pub fn process_preview_uploads(&mut self, queue: &wgpu::Queue) {
-        self.upload_budget.begin_frame();
-        let mut scene_changed = false;
-        while let Some(front) = self.pending_uploads.front() {
-            let byte_len = u64::try_from(front.rgba.len()).unwrap_or(u64::MAX);
-            if !self.upload_budget.try_reserve(byte_len) {
-                break;
-            }
-            let Some(upload) = self.pending_uploads.pop_front() else {
-                break;
-            };
-            let allocation = match self.atlas_allocations.get(&upload.key).copied() {
-                Some(existing) if existing.width == upload.width && existing.height == upload.height => {
-                    existing
-                }
-                existing => {
-                    if let Some(existing) = existing {
-                        self.atlas_allocations.remove(&upload.key);
-                        self.atlas_allocator.deallocate(existing);
-                        scene_changed = true;
-                    }
-                    let Some(created) = self.atlas_allocator.allocate([upload.width, upload.height]) else {
-                        continue;
-                    };
-                    if preview_starts_reveal(&self.atlas_allocations, upload.key.asset_key) {
-                        let now = self.clock_seconds();
-                        self.reveal_started.insert(upload.key.asset_key, now);
-                    }
-                    self.atlas_allocations.insert(upload.key, created);
-                    scene_changed = true;
-                    created
-                }
-            };
+        let now = self.clock_seconds();
+        let outcome = self.atlas_cache.drain_frame(now);
+        for upload in outcome.uploads {
             // Write the whole aligned block, padding filled with repeated edge
             // pixels, so every mip level of this preview is self-contained.
-            let block = allocation.padded_block(ATLAS_PADDING, ATLAS_BLOCK_ALIGNMENT);
+            let block = upload
+                .allocation
+                .padded_block(ATLAS_PADDING, ATLAS_BLOCK_ALIGNMENT);
             let pixels = edge_extended_block(
                 &upload.rgba,
                 [upload.width, upload.height],
                 [block[2], block[3]],
-                [allocation.x - block[0], allocation.y - block[1]],
+                [upload.allocation.x - block[0], upload.allocation.y - block[1]],
             );
             if pixels.is_empty() {
                 continue;
@@ -780,7 +1118,7 @@ impl SyntheticRenderer {
                     origin: wgpu::Origin3d {
                         x: block[0],
                         y: block[1],
-                        z: allocation.page,
+                        z: upload.allocation.page,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -797,18 +1135,18 @@ impl SyntheticRenderer {
                 },
             );
             self.pending_mip_regions.push(MipRegion {
-                page: allocation.page,
+                page: upload.allocation.page,
                 block,
             });
-            self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(byte_len);
+            self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(upload.byte_len);
         }
 
-        let budget = self.upload_budget.snapshot();
-        self.stats.atlas_pages = self.atlas_allocator.page_count();
+        let budget = self.atlas_cache.budget_snapshot();
+        self.stats.atlas_pages = self.atlas_cache.page_count();
         self.stats.deferred_uploads = budget.deferred_uploads;
-        if scene_changed {
+        if !outcome.dirty_assets.is_empty() {
             self.update_textured_asset_count();
-            self.rebuild_instances(queue, self.stats.instance_count.max(1));
+            self.update_instances_for_assets(queue, &outcome.dirty_assets);
         }
     }
 
@@ -832,9 +1170,7 @@ impl SyntheticRenderer {
             if self.reduced_motion { 0.0 } else { HOVER_LIFT_PX },
         ];
         // Forget reveals that have finished so the map stays small.
-        self.reveal_started.retain(|_, started| {
-            preview_reveal_progress(now - *started, PREVIEW_REVEAL_RATE) < 1.0 - PREVIEW_REVEAL_SETTLED
-        });
+        self.atlas_cache.prune_settled_reveals(now);
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
     }
 
@@ -912,23 +1248,27 @@ impl SyntheticRenderer {
             &mut self.visible_indices,
             &mut self.overscan_indices,
         );
+        let visible_asset_keys = self
+            .visible_indices
+            .iter()
+            .filter_map(|&node_index| {
+                let asset_index = *self.scene_node_asset_indices.get(node_index)?;
+                self.scene_assets.get(asset_index).map(|asset| asset.asset_key)
+            })
+            .collect::<Vec<_>>();
+        let overscan_asset_keys = self
+            .overscan_indices
+            .iter()
+            .filter_map(|&node_index| {
+                let asset_index = *self.scene_node_asset_indices.get(node_index)?;
+                self.scene_assets.get(asset_index).map(|asset| asset.asset_key)
+            })
+            .collect::<Vec<_>>();
+        self.atlas_cache
+            .update_visibility(&visible_asset_keys, &overscan_asset_keys);
         SceneVisibility {
-            visible_asset_keys: self
-                .visible_indices
-                .iter()
-                .filter_map(|&node_index| {
-                    let asset_index = *self.scene_node_asset_indices.get(node_index)?;
-                    self.scene_assets.get(asset_index).map(|asset| asset.asset_key)
-                })
-                .collect(),
-            overscan_asset_keys: self
-                .overscan_indices
-                .iter()
-                .filter_map(|&node_index| {
-                    let asset_index = *self.scene_node_asset_indices.get(node_index)?;
-                    self.scene_assets.get(asset_index).map(|asset| asset.asset_key)
-                })
-                .collect(),
+            visible_asset_keys,
+            overscan_asset_keys,
         }
     }
 
@@ -942,40 +1282,196 @@ impl SyntheticRenderer {
     }
 
     fn update_textured_asset_count(&mut self) {
-        let unique_assets = self
-            .atlas_allocations
-            .keys()
-            .map(|key| key.asset_key)
-            .collect::<HashSet<_>>()
-            .len();
-        self.stats.textured_assets = u32::try_from(unique_assets).unwrap_or(u32::MAX);
+        self.stats.textured_assets = self.atlas_cache.textured_asset_count();
+    }
+
+    fn ensure_instance_buffer_capacity(&mut self, required: u32) -> bool {
+        let required = required.clamp(1, self.max_capacity);
+        if required <= self.buffer_capacity {
+            return false;
+        }
+        let next_capacity = next_instance_buffer_capacity(self.buffer_capacity, required, self.max_capacity);
+        let byte_size = u64::from(next_capacity) * mem::size_of::<RenderInstance>() as u64;
+        self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Atlas viewport instances"),
+            size: byte_size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.buffer_capacity = next_capacity;
+        true
+    }
+
+    fn upload_instance_range(&mut self, queue: &wgpu::Queue, range: Range<usize>) {
+        if range.is_empty() || range.end > self.instances.len() {
+            return;
+        }
+        let stride = mem::size_of::<RenderInstance>() as u64;
+        let slice = &self.instances[range.clone()];
+        let offset = range.start as u64 * stride;
+        queue.write_buffer(&self.instance_buffer, offset, bytemuck::cast_slice(slice));
+        self.stats.upload_bytes = self
+            .stats
+            .upload_bytes
+            .saturating_add(slice.len() as u64 * stride);
+    }
+
+    fn upload_instance_ranges(&mut self, queue: &wgpu::Queue, ranges: &[Range<usize>]) {
+        for range in ranges {
+            self.upload_instance_range(queue, range.clone());
+        }
+    }
+
+    fn update_instances_for_assets(&mut self, queue: &wgpu::Queue, asset_keys: &[u128]) {
+        if self.scene_assets.is_empty() || asset_keys.is_empty() {
+            return;
+        }
+        let compare_count = if self.layout_mode == LayoutMode::Compare {
+            self.instances.len()
+        } else {
+            0
+        };
+        let mut dirty_indices = Vec::with_capacity(asset_keys.len());
+        for &asset_key in asset_keys {
+            let Some(&instance_index_u32) = self.instance_index_by_asset.get(&asset_key) else {
+                continue;
+            };
+            let instance_index = instance_index_u32 as usize;
+            let Some(&asset_index) = self.instance_asset_indices.get(instance_index) else {
+                continue;
+            };
+            let Some(asset) = self.scene_assets.get(asset_index) else {
+                continue;
+            };
+            let layout_index = if self.layout_mode == LayoutMode::Compare {
+                instance_index
+            } else {
+                asset.layout_index
+            };
+            let updated = build_scene_instance(
+                self.layout_mode,
+                asset,
+                layout_index,
+                compare_count,
+                self.atlas_cache.allocations(),
+                self.atlas_cache.reveal_started(),
+            );
+            if bytemuck::bytes_of(&self.instances[instance_index]) != bytemuck::bytes_of(&updated) {
+                self.instances[instance_index] = updated;
+                dirty_indices.push(instance_index);
+            }
+        }
+        if dirty_indices.is_empty() {
+            return;
+        }
+        let ranges = coalesce_dirty_ranges(&mut dirty_indices, DIRTY_RANGE_MAX_GAP);
+        self.upload_instance_ranges(queue, &ranges);
     }
 
     fn rebuild_instances(&mut self, queue: &wgpu::Queue, fallback_instance_count: u32) {
         self.instance_index_by_asset.clear();
-        let instances = if self.scene_assets.is_empty() {
-            generate_instances(self.layout_mode, fallback_instance_count.clamp(1, self.capacity))
+        self.instance_asset_indices.clear();
+        let next_instances = if self.scene_assets.is_empty() {
+            generate_instances(
+                self.layout_mode,
+                fallback_instance_count.clamp(1, self.max_capacity),
+            )
         } else {
-            let (instances, keys) = generate_scene_instances_with_keys(
+            let (instances, entries) = generate_scene_instances_with_entries(
                 self.layout_mode,
                 &self.scene_assets,
-                &self.atlas_allocations,
-                &self.reveal_started,
+                self.atlas_cache.allocations(),
+                self.atlas_cache.reveal_started(),
             );
-            self.instance_index_by_asset.extend(
-                keys.into_iter()
-                    .enumerate()
-                    .map(|(index, key)| (key, u32::try_from(index).unwrap_or(u32::MAX))),
-            );
+            self.instance_asset_indices.reserve(entries.len());
+            for (instance_index, (asset_key, asset_index)) in entries.into_iter().enumerate() {
+                self.instance_index_by_asset
+                    .insert(asset_key, u32::try_from(instance_index).unwrap_or(u32::MAX));
+                self.instance_asset_indices.push(asset_index);
+            }
             instances
         };
-        queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
-        self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
-        self.stats.upload_bytes = self
-            .stats
-            .upload_bytes
-            .saturating_add(instances.len() as u64 * mem::size_of::<RenderInstance>() as u64);
+
+        let required = u32::try_from(next_instances.len()).unwrap_or(self.max_capacity);
+        let reallocated = self.ensure_instance_buffer_capacity(required.max(1));
+        if !reallocated && next_instances.len() == self.instances.len() {
+            let ranges = diff_instance_ranges(&self.instances, &next_instances, DIRTY_RANGE_MAX_GAP);
+            self.instances = next_instances;
+            self.upload_instance_ranges(queue, &ranges);
+        } else {
+            self.instances = next_instances;
+            if !self.instances.is_empty() {
+                let len = self.instances.len();
+                self.upload_instance_range(queue, 0..len);
+            }
+        }
+        self.stats.instance_count = u32::try_from(self.instances.len()).unwrap_or(self.max_capacity);
     }
+}
+
+const fn next_instance_buffer_capacity(current: u32, required: u32, max_capacity: u32) -> u32 {
+    let max_capacity = if max_capacity == 0 { 1 } else { max_capacity };
+    let required = if required == 0 {
+        1
+    } else if required > max_capacity {
+        max_capacity
+    } else {
+        required
+    };
+    let mut capacity = if current == 0 { 1 } else { current };
+    while capacity < required {
+        let doubled = capacity.saturating_mul(2);
+        if doubled >= max_capacity || doubled <= capacity {
+            return max_capacity;
+        }
+        capacity = doubled;
+    }
+    if capacity > max_capacity {
+        max_capacity
+    } else {
+        capacity
+    }
+}
+
+fn coalesce_dirty_ranges(indices: &mut Vec<usize>, max_gap: usize) -> Vec<Range<usize>> {
+    if indices.is_empty() {
+        return Vec::new();
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for &index in indices.iter() {
+        if let Some(last) = ranges.last_mut()
+            && index <= last.end.saturating_add(max_gap)
+        {
+            last.end = index.saturating_add(1);
+            continue;
+        }
+        ranges.push(index..index.saturating_add(1));
+    }
+    ranges
+}
+
+fn diff_instance_ranges(
+    previous: &[RenderInstance],
+    next: &[RenderInstance],
+    max_gap: usize,
+) -> Vec<Range<usize>> {
+    debug_assert_eq!(previous.len(), next.len());
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for (index, (old_instance, new_instance)) in previous.iter().zip(next.iter()).enumerate() {
+        if bytemuck::bytes_of(old_instance) == bytemuck::bytes_of(new_instance) {
+            continue;
+        }
+        if let Some(last) = ranges.last_mut()
+            && index <= last.end.saturating_add(max_gap)
+        {
+            last.end = index.saturating_add(1);
+            continue;
+        }
+        ranges.push(index..index.saturating_add(1));
+    }
+    ranges
 }
 
 fn is_resident_preview_target(scene_assets: &[SceneAsset], asset_key: u128) -> bool {
@@ -1071,16 +1567,53 @@ fn generate_scene_instances(
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     reveal_started: &HashMap<u128, f32>,
 ) -> Vec<RenderInstance> {
-    generate_scene_instances_with_keys(layout_mode, assets, allocations, reveal_started).0
+    generate_scene_instances_with_entries(layout_mode, assets, allocations, reveal_started).0
 }
 
-/// Scene instances and, at the same index, the asset each one draws.
-fn generate_scene_instances_with_keys(
+fn build_scene_instance(
+    layout_mode: LayoutMode,
+    asset: &SceneAsset,
+    layout_index: usize,
+    compare_count: usize,
+    allocations: &HashMap<PreviewKey, AtlasAllocation>,
+    reveal_started: &HashMap<u128, f32>,
+) -> RenderInstance {
+    let oriented_aspect = oriented_aspect_ratio(asset.aspect_ratio, asset.quarter_turns);
+    let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count);
+    let allocation = allocation_for_asset(allocations, asset.asset_key, desired_preview_lod(layout_mode));
+    // A textured tile fades in from its neutral placeholder, never from
+    // the selection colour.
+    let color = if asset.selected && allocation.is_none() {
+        [0.91, 0.85, 0.47, 1.0]
+    } else {
+        seeded_color(asset.color_seed)
+    };
+    let mut instance = instance_from_parts(
+        rect,
+        color,
+        allocation,
+        asset.selected,
+        asset.active,
+        asset.quarter_turns,
+        asset.straighten_degrees,
+        oriented_aspect,
+        asset.crop_rect,
+        asset.crop_editing,
+    );
+    instance.geometry_info[2] = reveal_started
+        .get(&asset.asset_key)
+        .copied()
+        .unwrap_or(PREVIEW_ALREADY_REVEALED);
+    instance
+}
+
+/// Scene instances and, at the same index, the `(asset_key, asset_index)` each one draws.
+fn generate_scene_instances_with_entries(
     layout_mode: LayoutMode,
     assets: &[SceneAsset],
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     reveal_started: &HashMap<u128, f32>,
-) -> (Vec<RenderInstance>, Vec<u128>) {
+) -> (Vec<RenderInstance>, Vec<(u128, usize)>) {
     let compare_count = assets
         .iter()
         .filter(|asset| asset.selected)
@@ -1089,7 +1622,8 @@ fn generate_scene_instances_with_keys(
     let mut compare_index = 0;
     assets
         .iter()
-        .filter_map(|asset| {
+        .enumerate()
+        .filter_map(|(asset_index, asset)| {
             let layout_index = match layout_mode {
                 LayoutMode::Focus if !asset.active => return None,
                 LayoutMode::Compare if !asset.selected || compare_index >= COMPARE_MAX_ITEMS => return None,
@@ -1100,34 +1634,15 @@ fn generate_scene_instances_with_keys(
                 }
                 LayoutMode::Grid | LayoutMode::Canvas | LayoutMode::Focus => asset.layout_index,
             };
-            let oriented_aspect = oriented_aspect_ratio(asset.aspect_ratio, asset.quarter_turns);
-            let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count);
-            let allocation =
-                allocation_for_asset(allocations, asset.asset_key, desired_preview_lod(layout_mode));
-            // A textured tile fades in from its neutral placeholder, never from
-            // the selection colour.
-            let color = if asset.selected && allocation.is_none() {
-                [0.91, 0.85, 0.47, 1.0]
-            } else {
-                seeded_color(asset.color_seed)
-            };
-            let mut instance = instance_from_parts(
-                rect,
-                color,
-                allocation,
-                asset.selected,
-                asset.active,
-                asset.quarter_turns,
-                asset.straighten_degrees,
-                oriented_aspect,
-                asset.crop_rect,
-                asset.crop_editing,
+            let instance = build_scene_instance(
+                layout_mode,
+                asset,
+                layout_index,
+                compare_count,
+                allocations,
+                reveal_started,
             );
-            instance.geometry_info[2] = reveal_started
-                .get(&asset.asset_key)
-                .copied()
-                .unwrap_or(PREVIEW_ALREADY_REVEALED);
-            Some((instance, asset.asset_key))
+            Some((instance, (asset.asset_key, asset_index)))
         })
         .unzip()
 }
@@ -2107,5 +2622,212 @@ mod tests {
         assert!(!overscan.is_empty());
         assert!(visible.iter().all(|index| !overscan.contains(index)));
         assert!(visible.len() < visible.len() + overscan.len());
+    }
+
+    #[test]
+    fn oversized_preview_above_frame_budget_does_not_deadlock_pending_uploads() -> Result<(), String> {
+        let mut cache = super::PreviewAtlasCache::new(
+            super::ATLAS_PAGE_SIZE,
+            super::ATLAS_PADDING,
+            super::ATLAS_BLOCK_ALIGNMENT,
+            super::ATLAS_MAX_PAGES,
+            super::MAX_UPLOAD_BYTES_PER_FRAME,
+            super::MAX_UPLOADS_PER_FRAME,
+        );
+        // 1600x1600 RGBA8 is 10.24 MB, above the 8 MiB per-frame budget, while still fitting a padded atlas page.
+        let large_rgba = vec![200_u8; 1_600 * 1_600 * 4];
+        assert!(large_rgba.len() as u64 > super::MAX_UPLOAD_BYTES_PER_FRAME);
+        cache.queue_preview(1, super::FOCUS_PREVIEW_LOD, 1_600, 1_600, large_rgba)?;
+        cache.queue_preview(2, super::BROWSE_PREVIEW_LOD, 160, 120, vec![64_u8; 160 * 120 * 4])?;
+
+        let frame_one = cache.drain_frame(0.0);
+        assert_eq!(frame_one.uploads.len(), 1);
+        assert!(cache.allocations().contains_key(&PreviewKey {
+            asset_key: 1,
+            lod: super::FOCUS_PREVIEW_LOD,
+        }));
+        assert_eq!(cache.budget_snapshot().deferred_uploads, 1);
+
+        let frame_two = cache.drain_frame(0.016);
+        assert_eq!(frame_two.uploads.len(), 1);
+        assert!(cache.allocations().contains_key(&PreviewKey {
+            asset_key: 2,
+            lod: super::BROWSE_PREVIEW_LOD,
+        }));
+        assert!(cache.pending_uploads.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn queue_preview_rejects_dimensions_exceeding_padded_atlas_page() {
+        let mut cache = super::PreviewAtlasCache::new(
+            super::ATLAS_PAGE_SIZE,
+            super::ATLAS_PADDING,
+            super::ATLAS_BLOCK_ALIGNMENT,
+            1,
+            super::MAX_UPLOAD_BYTES_PER_FRAME,
+            super::MAX_UPLOADS_PER_FRAME,
+        );
+        let result = cache.queue_preview(
+            1,
+            super::FOCUS_PREVIEW_LOD,
+            super::ATLAS_PAGE_SIZE[0],
+            super::ATLAS_PAGE_SIZE[1],
+            vec![0_u8; (super::ATLAS_PAGE_SIZE[0] * super::ATLAS_PAGE_SIZE[1] * 4) as usize],
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn atlas_evicts_lru_offscreen_tile_before_visible_tiles_when_full() -> Result<(), String> {
+        // 512x512 page with 8px padding and 8px alignment holds 3x3 = 9 tiles of 150x150.
+        let mut cache = super::PreviewAtlasCache::new(
+            [512, 512],
+            super::ATLAS_PADDING,
+            super::ATLAS_BLOCK_ALIGNMENT,
+            1,
+            super::MAX_UPLOAD_BYTES_PER_FRAME,
+            16,
+        );
+        for asset_key in 1_u128..=9 {
+            cache.queue_preview(
+                asset_key,
+                super::BROWSE_PREVIEW_LOD,
+                150,
+                150,
+                vec![128_u8; 150 * 150 * 4],
+            )?;
+        }
+        let first_drain = cache.drain_frame(0.0);
+        assert_eq!(first_drain.uploads.len(), 9);
+        assert_eq!(cache.allocations().len(), 9);
+
+        // Mark asset 1 (oldest) as visible, and keep asset 2 offscreen so asset 2 is the coldest victim.
+        cache.update_visibility(&[1, 7, 8, 9], &[3, 4]);
+        cache.queue_preview(
+            10,
+            super::BROWSE_PREVIEW_LOD,
+            150,
+            150,
+            vec![255_u8; 150 * 150 * 4],
+        )?;
+
+        let second_drain = cache.drain_frame(0.016);
+        assert_eq!(second_drain.uploads.len(), 1);
+        assert!(cache.allocations().contains_key(&PreviewKey {
+            asset_key: 10,
+            lod: super::BROWSE_PREVIEW_LOD,
+        }));
+        assert!(
+            cache.allocations().contains_key(&PreviewKey {
+                asset_key: 1,
+                lod: super::BROWSE_PREVIEW_LOD,
+            }),
+            "visible asset 1 must not be evicted before offscreen assets"
+        );
+        assert!(
+            !cache.allocations().contains_key(&PreviewKey {
+                asset_key: 2,
+                lod: super::BROWSE_PREVIEW_LOD,
+            }),
+            "oldest offscreen asset 2 should be evicted"
+        );
+        assert!(second_drain.dirty_assets.contains(&2));
+        assert!(second_drain.dirty_assets.contains(&10));
+        Ok(())
+    }
+
+    #[test]
+    fn atlas_resets_coldest_offscreen_page_when_larger_lod_needs_contiguous_space() -> Result<(), String> {
+        // Two 512x512 pages: 9 tiles fill page 0, next 9 tiles fill page 1.
+        let mut cache = super::PreviewAtlasCache::new(
+            [512, 512],
+            super::ATLAS_PADDING,
+            super::ATLAS_BLOCK_ALIGNMENT,
+            2,
+            super::MAX_UPLOAD_BYTES_PER_FRAME,
+            32,
+        );
+        for asset_key in 1_u128..=18 {
+            cache.queue_preview(
+                asset_key,
+                super::BROWSE_PREVIEW_LOD,
+                150,
+                150,
+                vec![96_u8; 150 * 150 * 4],
+            )?;
+        }
+        let filled = cache.drain_frame(0.0);
+        assert_eq!(filled.uploads.len(), 18);
+        assert_eq!(cache.page_count(), 2);
+
+        // Keep page 1 assets (10..=18) visible so page 0 is selected for page reset.
+        let visible_page_one = (10_u128..=18).collect::<Vec<_>>();
+        cache.update_visibility(&visible_page_one, &[]);
+        cache.queue_preview(
+            10,
+            super::FOCUS_PREVIEW_LOD,
+            320,
+            320,
+            vec![210_u8; 320 * 320 * 4],
+        )?;
+
+        let promoted = cache.drain_frame(0.032);
+        assert_eq!(promoted.uploads.len(), 1);
+        let focus_slot = cache.allocations().get(&PreviewKey {
+            asset_key: 10,
+            lod: super::FOCUS_PREVIEW_LOD,
+        });
+        assert!(focus_slot.is_some());
+        if let Some(slot) = focus_slot {
+            assert_eq!(slot.page, 0);
+            assert_eq!([slot.width, slot.height], [320, 320]);
+        }
+        for key in 10_u128..=18 {
+            assert!(
+                cache.allocations().contains_key(&PreviewKey {
+                    asset_key: key,
+                    lod: super::BROWSE_PREVIEW_LOD,
+                }),
+                "visible page 1 tile {key} must survive page 0 reset"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn coalesce_and_diff_instance_ranges_isolate_dirty_slices() {
+        let mut dirty = vec![40_000, 5, 2, 10, 40_002, 5];
+        let ranges = super::coalesce_dirty_ranges(&mut dirty, 16);
+        assert_eq!(ranges, vec![2..11, 40_000..40_003]);
+
+        let before = generate_instances(LayoutMode::Grid, 128);
+        let mut after = before.clone();
+        after[3].uv_rect = [0.25, 0.25, 0.5, 0.5];
+        after[120].texture_info = [1, 1];
+        let diff = super::diff_instance_ranges(&before, &after, 16);
+        assert_eq!(diff, vec![3..4, 120..121]);
+    }
+
+    #[test]
+    fn instance_buffer_capacity_grows_dynamically_without_exceeding_limit() {
+        assert_eq!(super::next_instance_buffer_capacity(512, 300, 50_000), 512);
+        assert_eq!(super::next_instance_buffer_capacity(512, 513, 50_000), 1_024);
+        assert_eq!(super::next_instance_buffer_capacity(1_024, 3_000, 50_000), 4_096);
+        assert_eq!(
+            super::next_instance_buffer_capacity(1_024, 49_000, 50_000),
+            50_000
+        );
+    }
+
+    #[test]
+    fn eco_renderer_config_reduces_atlas_pages_and_initial_capacity() {
+        let standard = super::RendererConfig::standard(super::SYNTHETIC_INSTANCE_COUNT);
+        let eco = super::RendererConfig::eco(super::SYNTHETIC_INSTANCE_COUNT);
+        assert!(eco.atlas_max_pages < standard.atlas_max_pages);
+        assert!((2..=4).contains(&eco.atlas_max_pages));
+        assert!(eco.initial_instance_capacity < standard.initial_instance_capacity);
+        assert!(standard.initial_instance_capacity < super::SYNTHETIC_INSTANCE_COUNT);
+        assert!(eco.max_upload_bytes_per_frame < standard.max_upload_bytes_per_frame);
     }
 }

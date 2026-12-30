@@ -10,6 +10,9 @@ export type LayoutMode = typeof LayoutModeSchema.Type;
 export const ThemeModeSchema = Schema.Literals(['dark', 'light']);
 export type ThemeMode = typeof ThemeModeSchema.Type;
 
+export const QualityModeSchema = Schema.Literals(['standard', 'eco']);
+export type QualityMode = typeof QualityModeSchema.Type;
+
 export const VIEWPORT_EVENTS = {
   resume: 'viewport://resume',
 } as const;
@@ -31,6 +34,7 @@ export const ViewportSyncPayloadSchema = Schema.Struct({
   theme: ThemeModeSchema,
   instanceCount: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
   reducedMotion: Schema.optional(Schema.Boolean),
+  qualityMode: Schema.optional(QualityModeSchema),
 });
 export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
 

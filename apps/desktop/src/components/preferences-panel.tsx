@@ -709,6 +709,31 @@ export function PreferencesPanel({
                     </output>
                   </div>
                 </div>
+                <section {...stylex.props(styles.group)} aria-labelledby="quality-mode-heading">
+                  <h3 id="quality-mode-heading" {...stylex.props(styles.groupTitle)}>
+                    Profil mémoire et rendu
+                  </h3>
+                  <p {...stylex.props(styles.groupHint)}>
+                    Le mode Éco réduit l’empreinte VRAM de l’atlas, privilégie le GPU basse consommation et
+                    plafonne l’échelle d’affichage à 1,5x.
+                  </p>
+                  <div {...stylex.props(styles.segmented)}>
+                    <Segment
+                      active={preferences.qualityMode === 'standard'}
+                      testId="quality-mode-standard"
+                      onClick={() => onUpdate({ qualityMode: 'standard' })}
+                    >
+                      Standard
+                    </Segment>
+                    <Segment
+                      active={preferences.qualityMode === 'eco'}
+                      testId="quality-mode-eco"
+                      onClick={() => onUpdate({ qualityMode: 'eco' })}
+                    >
+                      Éco
+                    </Segment>
+                  </div>
+                </section>
               </Tabs.Panel>
 
               <Tabs.Panel value="shortcuts" {...stylex.props(styles.panel)}>

@@ -1,4 +1,4 @@
-import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
+import type { LayoutMode, QualityMode, ThemeMode } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
 import {
@@ -46,6 +46,7 @@ export interface UiPreferences {
   readonly rotationControlsVisible: boolean;
   readonly zoomControlsVisible: boolean;
   readonly zoomSensitivity: number;
+  readonly qualityMode: QualityMode;
   readonly shortcutBindings: ShortcutBindings;
 }
 
@@ -116,6 +117,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   fontScale: 1,
   ...CHROME_PRESETS.minimal,
   zoomSensitivity: 1,
+  qualityMode: 'standard',
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
 };
 
@@ -211,6 +213,7 @@ export function parseUiPreferences(
     zoomSensitivity: Number.isFinite(zoomSensitivity)
       ? Math.min(Math.max(zoomSensitivity, 0.5), 2)
       : DEFAULT_UI_PREFERENCES.zoomSensitivity,
+    qualityMode: Reflect.get(raw, 'qualityMode') === 'eco' ? 'eco' : 'standard',
     shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
   };
 }
@@ -282,6 +285,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     rotationControlsVisible: state.rotationControlsVisible,
     zoomControlsVisible: state.zoomControlsVisible,
     zoomSensitivity: state.zoomSensitivity,
+    qualityMode: state.qualityMode,
     shortcutBindings: state.shortcutBindings,
   };
 }

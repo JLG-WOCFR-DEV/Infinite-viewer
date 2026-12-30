@@ -17,6 +17,14 @@ pub enum ThemeMode {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum QualityMode {
+    #[default]
+    Standard,
+    Eco,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportSyncPayload {
@@ -30,6 +38,9 @@ pub struct ViewportSyncPayload {
     /// Mirrors `prefers-reduced-motion`; programmatic camera moves land instantly.
     #[serde(default)]
     pub reduced_motion: bool,
+    /// Memory and power profile for the native renderer.
+    #[serde(default)]
+    pub quality_mode: QualityMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

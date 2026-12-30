@@ -378,6 +378,7 @@ export function App() {
     rotationControlsVisible: stores.rotationControlsVisible,
     zoomControlsVisible: stores.zoomControlsVisible,
     zoomSensitivity: stores.zoomSensitivity,
+    qualityMode: stores.qualityMode,
     shortcutBindings: stores.shortcutBindings,
   };
 
@@ -475,6 +476,7 @@ export function App() {
           <ViewportRegion
             layoutMode={stores.layoutMode}
             theme={stores.theme}
+            qualityMode={stores.qualityMode}
             assets={stores.assets}
             totalAssets={stores.libraryTotal}
             windowOffset={stores.browseWindowOffset}

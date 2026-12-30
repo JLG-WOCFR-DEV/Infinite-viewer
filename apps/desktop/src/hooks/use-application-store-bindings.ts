@@ -22,6 +22,7 @@ export function useApplicationStoreBindings() {
     rotationControlsVisible: useUiStore((state) => state.rotationControlsVisible),
     zoomControlsVisible: useUiStore((state) => state.zoomControlsVisible),
     zoomSensitivity: useUiStore((state) => state.zoomSensitivity),
+    qualityMode: useUiStore((state) => state.qualityMode),
     shortcutBindings: useUiStore((state) => state.shortcutBindings),
     preferencesOpen: useUiStore((state) => state.preferencesOpen),
     diagnosticConsoleOpen: useUiStore((state) => state.diagnosticConsoleOpen),

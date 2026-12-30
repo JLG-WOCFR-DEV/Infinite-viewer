@@ -51,6 +51,20 @@ describe('ViewportSyncPayloadSchema', () => {
     expect(value.layoutMode).toBe('compare');
   });
 
+  it('accepts an explicit eco quality mode', () => {
+    const value = Schema.decodeUnknownSync(ViewportSyncPayloadSchema)({
+      windowWidth: 1440,
+      windowHeight: 900,
+      viewport: { x: 204, y: 44, width: 968, height: 830 },
+      dpiScale: 1.5,
+      layoutMode: 'grid',
+      theme: 'dark',
+      instanceCount: 120,
+      qualityMode: 'eco',
+    });
+    expect(value.qualityMode).toBe('eco');
+  });
+
   it('keeps hardlink locations distinct while sharing one content asset', () => {
     const firstItem = '00000000-0000-4000-8000-000000000001';
     const secondItem = '00000000-0000-4000-8000-000000000002';

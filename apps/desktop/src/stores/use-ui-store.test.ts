@@ -47,6 +47,7 @@ describe('UI store', () => {
         fontScale: 99,
         toolbarVisible: false,
         zoomSensitivity: 99,
+        qualityMode: 'eco',
         shortcutBindings: { ...DEFAULT_UI_PREFERENCES.shortcutBindings, zoomIn: 'f' },
       }),
     );
@@ -59,14 +60,17 @@ describe('UI store', () => {
       fontScale: 1.3,
       toolbarVisible: false,
       zoomSensitivity: 2,
+      qualityMode: 'eco',
     });
     expect(parsed.shortcutBindings).toEqual(DEFAULT_UI_PREFERENCES.shortcutBindings);
   });
 
-  it('falls back to a safe font and clamps undersized persisted text', () => {
-    const parsed = parseUiPreferences(JSON.stringify({ fontFamily: 'comic-sans', fontScale: -4 }));
+  it('falls back to a safe font, standard quality mode and clamps undersized persisted text', () => {
+    const parsed = parseUiPreferences(
+      JSON.stringify({ fontFamily: 'comic-sans', fontScale: -4, qualityMode: 'ultra' }),
+    );
 
-    expect(parsed).toMatchObject({ fontFamily: 'geist', fontScale: 0.9 });
+    expect(parsed).toMatchObject({ fontFamily: 'geist', fontScale: 0.9, qualityMode: 'standard' });
   });
 
   it('applies minimal, image-only and complete chrome presets atomically', () => {

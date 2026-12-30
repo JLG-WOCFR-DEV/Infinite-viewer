@@ -4,6 +4,7 @@ import type {
   CanvasPositionBatchUpdate,
   LayoutMode,
   NormalizedCrop,
+  QualityMode,
   ThemeMode,
   ViewportAccessibilitySnapshot,
   ViewportScenePayload,
@@ -29,12 +30,12 @@ import {
   syncViewport,
 } from '../services/viewport-service';
 import type { AssetSelectionMode } from '../stores/use-library-store';
-
-const SYNTHETIC_INSTANCES = 50_000;
+import { clampedDpiScale } from './viewport-region-model';
 
 interface ViewportRegionProps {
   readonly layoutMode: LayoutMode;
   readonly theme: ThemeMode;
+  readonly qualityMode: QualityMode;
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly totalAssets: number;
   readonly windowOffset: number;
@@ -178,7 +179,13 @@ const styles = stylex.create({
   },
 });
 
-function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: ThemeMode, instanceCount: number) {
+function buildPayload(
+  element: HTMLElement,
+  layoutMode: LayoutMode,
+  theme: ThemeMode,
+  qualityMode: QualityMode,
+  instanceCount: number,
+) {
   const rect = element.getBoundingClientRect();
 
   return {
@@ -190,11 +197,12 @@ function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: Theme
       width: Math.max(rect.width, 1),
       height: Math.max(rect.height, 1),
     },
-    dpiScale: Math.max(window.devicePixelRatio, 0.25),
+    dpiScale: clampedDpiScale(window.devicePixelRatio, qualityMode),
     layoutMode,
     theme,
     instanceCount: Math.max(instanceCount, 1),
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    qualityMode,
   } as const;
 }
 
@@ -307,6 +315,7 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: Empt
 export function ViewportRegion({
   layoutMode,
   theme,
+  qualityMode,
   assets,
   totalAssets,
   windowOffset,
@@ -406,12 +415,7 @@ export function ViewportRegion({
 
     const performSync = () => {
       animationFrame = null;
-      const payload = buildPayload(
-        element,
-        layoutMode,
-        theme,
-        totalAssets > 0 ? totalAssets : SYNTHETIC_INSTANCES,
-      );
+      const payload = buildPayload(element, layoutMode, theme, qualityMode, Math.max(totalAssets, 1));
       void syncViewport(payload)
         .then(async (result) => {
           if (cancelled) return;
@@ -508,6 +512,7 @@ export function ViewportRegion({
     cropPreview,
     layoutMode,
     onRendererStateChange,
+    qualityMode,
     selectedItemIds,
     theme,
     totalAssets,

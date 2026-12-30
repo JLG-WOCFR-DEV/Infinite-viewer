@@ -36,7 +36,11 @@ impl UploadBudget {
     pub const fn try_reserve(&mut self, bytes: u64) -> bool {
         let next_bytes = self.used_bytes.saturating_add(bytes);
         let next_uploads = self.used_uploads.saturating_add(1);
-        if next_bytes > self.max_bytes_per_frame || next_uploads > self.max_uploads_per_frame {
+        // Always permit the first upload of a frame even if it exceeds the byte cap,
+        // so a single large preview can never permanently stall the upload queue.
+        if next_uploads > self.max_uploads_per_frame
+            || (self.used_uploads > 0 && next_bytes > self.max_bytes_per_frame)
+        {
             self.deferred_uploads = self.deferred_uploads.saturating_add(1);
             return false;
         }
@@ -83,5 +87,21 @@ mod tests {
         budget.begin_frame();
         assert!(budget.try_reserve(50));
         assert_eq!(budget.snapshot().deferred_uploads, 1);
+    }
+
+    #[test]
+    fn allows_first_oversized_upload_per_frame_without_deadlock() {
+        let mut budget = UploadBudget::new(8 * 1_024 * 1_024, 2);
+        assert!(budget.try_reserve(12 * 1_024 * 1_024));
+        assert!(!budget.try_reserve(1_024));
+        assert_eq!(budget.snapshot().used_uploads, 1);
+        assert_eq!(budget.snapshot().deferred_uploads, 1);
+
+        budget.begin_frame();
+        assert!(budget.try_reserve(1_024));
+        assert_eq!(budget.snapshot().used_uploads, 1);
+
+        let mut zero_uploads = UploadBudget::new(8 * 1_024 * 1_024, 0);
+        assert!(!zero_uploads.try_reserve(1_024));
     }
 }
