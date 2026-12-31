@@ -1,0 +1,87 @@
+/// The versioned natural order of a folder's photos (policy v1), ported from `viewer-session`'s `order.rs`.
+///
+/// Digit runs compare as unsigned numbers of any length, text runs byte by byte. Equal numbers put the shorter run
+/// first, so `2` comes before `02`. The caller breaks the remaining ties with the exact path.
+namespace session
+
+fn is_digit(byte: u8) -> bool { byte >= 48 && byte <= 57 }
+
+fn cmp_bytes(left: [u8], right: [u8]) -> i32 {
+    let shared = std.num.min(left.len(), right.len())
+    for i in 0..shared {
+        if left[i] < right[i] { return -1 }
+        if left[i] > right[i] { return 1 }
+    }
+    cmp_len(left.len(), right.len())
+}
+
+fn cmp_len(left: u64, right: u64) -> i32 {
+    if left < right { -1 } else if left > right { 1 } else { 0 }
+}
+
+/// Where the run of digits, or of other bytes, that starts at `from` ends.
+fn run_end(name: [u8], from: u64) -> u64 {
+    let digits = is_digit(name[from])
+    let end = from + 1
+    while end < name.len() && is_digit(name[end]) == digits { end += 1 }
+    end
+}
+
+/// The first digit that counts: zeros before it do not, but one digit always remains.
+fn significant(run: [u8]) -> u64 {
+    let at: u64 = 0
+    while at + 1 < run.len() && run[at] == 48 { at += 1 }
+    at
+}
+
+fn cmp_digits(left: [u8], right: [u8]) -> i32 {
+    let l = left[significant(left)..left.len()]
+    let r = right[significant(right)..right.len()]
+    let by_length = cmp_len(l.len(), r.len())
+    if by_length != 0 { return by_length }
+    let by_value = cmp_bytes(l, r)
+    if by_value != 0 { return by_value }
+    cmp_len(left.len(), right.len())
+}
+
+/// Negative, zero or positive, as `left` comes before, with or after `right`.
+pub fn cmp_names(left: [u8], right: [u8]) -> i32 {
+    let l: u64 = 0
+    let r: u64 = 0
+    while l < left.len() && r < right.len() {
+        let l_end = run_end(left, l)
+        let r_end = run_end(right, r)
+        let l_run = left[l..l_end]
+        let r_run = right[r..r_end]
+        let order = if is_digit(left[l]) && is_digit(right[r]) { cmp_digits(l_run, r_run) } else { cmp_bytes(l_run, r_run) }
+        if order != 0 { return order }
+        l = l_end
+        r = r_end
+    }
+    cmp_len(left.len() - l, right.len() - r)
+}
+
+fn cmp_text(left: str, right: str) -> i32 {
+    let l = std.bytes.of_str(left)
+    let r = std.bytes.of_str(right)
+    cmp_names(l.view_of(), r.view_of())
+}
+
+test "numbers compare as numbers, capitals before small letters" {
+    assert cmp_text("2.jpg", "10.jpg") < 0
+    assert cmp_text("2.jpg", "02.jpg") < 0
+    assert cmp_text("02.jpg", "10.jpg") < 0
+    assert cmp_text("café-2.jpg", "café-10.jpg") < 0
+    assert cmp_text("A.jpg", "a.jpg") < 0
+    assert cmp_text("a.jpg", "a.jpg") == 0
+    assert cmp_text("0", "00") < 0
+}
+
+test "the order is antisymmetric" (seed: u64, mut random: std.Tape) {
+    let alphabet = std.bytes.of_str("019aA")
+    let left: Vec<u8> = []
+    let right: Vec<u8> = []
+    for _ in 0..random.pick(9) { left.push(alphabet[random.pick(5)]) }
+    for _ in 0..random.pick(9) { right.push(alphabet[random.pick(5)]) }
+    assert cmp_names(left.view_of(), right.view_of()) == 0 - cmp_names(right.view_of(), left.view_of())
+}

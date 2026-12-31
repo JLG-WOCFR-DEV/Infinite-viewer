@@ -1,0 +1,17 @@
+/// The C ABI of the session, called by the Rust shell.
+namespace session
+
+@export("iv_cmp_names")
+pub fn c_cmp_names(left: [u8], right: [u8]) -> i32 { cmp_names(left, right) }
+
+@export("iv_navigation_opened")
+pub fn c_opened() -> Navigation { opened() }
+
+@export("iv_navigation_command")
+pub fn c_navigate(mut n: Navigation, command: u32) -> bool { navigate(mut n, command) }
+
+@export("iv_navigation_list")
+pub fn c_list(mut n: Navigation, at: u64, total: u64) -> bool { list(mut n, at, total) }
+
+@export("iv_navigation_preload")
+pub fn c_preload(n: Navigation, mut out: [u64]) -> u64 { preload(n, mut out) }

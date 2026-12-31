@@ -1,0 +1,52 @@
+cargo-features = [ "profile-rustflags" ]
+
+[workspace]
+
+[package]
+name = "infinite-viewer-rune"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[features]
+# `--snap` and `--tree`, and the headless tests.
+tools = [ "rune/devtools" ]
+
+[dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", features = [ "NSEvent", "NSResponder", "NSView", "NSWindow" ] }
+objc2-foundation = "0.3.2"
+raw-window-handle = "0.6"
+# Rune is pre-release: `dev` is never rewritten, so a revision is the pin its README asks for.
+# Only what the app uses: the defaults also bring the developer tools, media, a web browser and CPU rendering.
+rune = { git = "https://github.com/anomalyco/rune", rev = "1c2c3d16594f4b41a3272402ef7e0179fe05d89c", default-features = false, features = [
+  "accessibility",
+  "embedded-fonts",
+  "macos-standard-menus",
+  "metal-backend",
+  "partial-damage",
+  "retained-paint",
+  "text-full",
+] }
+decoded-image = { package = "infinite-viewer-decoded-image", path = "../../crates/decoded-image" }
+media-transport = { package = "infinite-viewer-media-transport", path = "../../crates/media-transport" }
+viewer-controller = { package = "infinite-viewer-controller", path = "../../crates/viewer-controller" }
+viewer-session = { package = "infinite-viewer-viewer-session", path = "../../crates/viewer-session" }
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../../crates/viewport-engine" }
+viewport-renderer = { package = "infinite-viewer-viewport-renderer", path = "../../crates/viewport-renderer" }
+viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../../crates/viewport-surface" }
+
+[dev-dependencies]
+tempfile = "3"
+
+# The product build of the v2 workspace, so that the sizes compare.
+[profile.release-v2-fat]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+rustflags = [ "-Zuse-sync-unwind=yes" ]
